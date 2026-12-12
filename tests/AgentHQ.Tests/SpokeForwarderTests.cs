@@ -102,7 +102,8 @@ public class SpokeForwarderTests : IAsyncLifetime
         StartForwarder(Options());
         await WaitForAsync(() => _hub.Events.Count == 3, "all three events to drain");
         var batch = Assert.Single(_hub.Batches);
-        Assert.Equal(1, batch.fromOriginSeq);
+        // fromOriginSeq is the cursor: a fresh spoke sends from=0 with origins 1..3.
+        Assert.Equal(0, batch.fromOriginSeq);
         Assert.Equal([1, 2, 3], batch.events.Select(e => e.originSeq));
         Assert.Equal("sess-123", batch.events[1].actor);
         Assert.Equal("w-test", batch.events[1].transportedBy);
@@ -117,7 +118,7 @@ public class SpokeForwarderTests : IAsyncLifetime
     {
         await AppendAsync("plan.created", new { slug = "beta" });
         await AppendAsync("plan.updated", new { slug = "beta" });
-        _hub.RejectOnceWith = 1;
+        _hub.RejectOnceWith = 0;
         StartForwarder(Options());
         await WaitForAsync(() => _hub.Events.Count == 2, "both events to land after the rewind");
         Assert.Contains(_hub.Rejects, r => r == 422);
@@ -307,7 +308,7 @@ public class SpokeForwarderTests : IAsyncLifetime
             Requests.Add($"{request.Method} {request.RequestUri!.AbsolutePath}");
             // GET requests carry no content — the command claim is the first contentless call.
             var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct);
-            long nextExpected = Events.Count == 0 ? 1 : Events.Max(e => e.originSeq) + 1;
+            long nextExpected = Events.Count == 0 ? 0 : Events.Max(e => e.originSeq) + 1;
             if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath == "/workers/register")
             {
                 Registered = true;

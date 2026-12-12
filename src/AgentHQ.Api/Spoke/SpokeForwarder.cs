@@ -276,8 +276,11 @@ public sealed class SpokeForwarder
                 .Where(r => r.Seq <= watermark).ToList();
             if (rows.Count == 0) return;
             var deltas = rows.Select(ToDelta).ToArray();
+            // fromOriginSeq is the CURSOR (the origin of the row before the batch), not the
+            // next expected: a fresh spoke sends from=0 — the three-case rule's own first
+            // batch. A fresh hub worker starts at nextExpected 0.
             var (ack, expected, status) = await _client.SendEventsAsync(
-                _workerId!, new EventsBatch(_cursor + 1, deltas), ct);
+                _workerId!, new EventsBatch(_cursor, deltas), ct);
             if (ack is not null)
             {
                 _cursor = ack.nextExpected - 1;
@@ -285,8 +288,8 @@ public sealed class SpokeForwarder
             }
             else if (expected is not null)
             {
-                _log.Information("spoke: drain rewound to the hub cursor {Expected} (was {Cursor}) and resending",
-                    expected, _cursor + 1);
+                _log.Information("spoke: drain rewound to the hub cursor {Expected} and resending",
+                    expected);
                 _cursor = expected.Value - 1;
                 await _workers.SetStateAsync(CursorKey, _cursor.ToString());
             }
