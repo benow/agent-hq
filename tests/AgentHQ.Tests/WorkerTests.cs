@@ -331,6 +331,39 @@ public class WorkerTests(WorkerFixture app) : IClassFixture<WorkerFixture>
 
     // ---- command queue (rule 4) ----
 
+    /// <summary>Part 4 routing: a UI /plan command on a spoke-owned repository queues
+    /// downward (202 + envelope in the leased queue) instead of applying at the hub — the
+    /// spoke's engine owns the files. The envelope carries the prompt + actor passthrough.</summary>
+    [Fact]
+    public async Task PlanCommandRoutesToOwningSpokeInsteadOfApplyingLocally()
+    {
+        var (client, _, workerId, _, repo) = await NewWorkerAsync();
+        var snapshot = new Snapshot(
+            repos: [new SnapshotRepo(repo, "/repos/x")],
+            plans: [], history: [], sessions: [], lessons: [], events: []);
+        (await client.PostAsJsonAsync($"/workers/{workerId}/snapshot", snapshot, Json))
+            .EnsureSuccessStatusCode();
+        var row = await app.Get<IRepositoryStore>().RegisterAsync($"/repos/{repo}", "local", null);
+        await app.Get<IPlanStore>().InsertAsync(new AgentHQ.Models.PlanRow
+        {
+            Id = "pl-route-" + repo, Slug = "routed", Name = "routed", RepositoryId = row.Id,
+            FilePath = "/repos/x/docs/plans/routed.md", Status = "submitted"
+        });
+
+        var resp = await app.Client.PostAsJsonAsync("/plans/pl-route-" + repo + "/commands",
+            new { command = "start", by = "andy" }, Json);
+        Assert.Equal(HttpStatusCode.Accepted, resp.StatusCode);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>(Json);
+        Assert.True(body.GetProperty("routed").GetBoolean());
+        Assert.Equal(workerId, body.GetProperty("workerId").GetString());
+
+        var envelopes = await app.Get<CommandQueueService>().ClaimAsync(workerId, 0, CancellationToken.None);
+        var envelope = Assert.Single(envelopes.Where(e => e.kind == AgentHqContract.CommandKindPlan));
+        Assert.Equal(repo, envelope.repo);
+        Assert.Equal("andy", envelope.actor);
+        Assert.Contains("start routed", envelope.payload.GetProperty("prompt").GetString());
+    }
+
     [Fact]
     public async Task CommandQueueClaimsLeasesAndDedupesResults()
     {

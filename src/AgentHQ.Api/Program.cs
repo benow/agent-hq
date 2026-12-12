@@ -139,7 +139,9 @@ public static class Program
 /// </summary>
 public sealed record AgentHqOptions(string AgentHqDbPath, string ZCodeDbPath, bool StartWatchers,
     string? DataDir = null, string? WorktreesRoot = null, string? DbProvider = null, string? PgConnStr = null,
-    string? AdminUser = null, string? AdminPassword = null, string? EdgeToken = null);
+    string? AdminUser = null, string? AdminPassword = null, string? EdgeToken = null,
+    Func<string, HttpClient>? SpokeHttpClientFactory = null, TimeSpan? SpokeHeartbeatInterval = null,
+    string? SpokeHubUrl = null);
 
 /// <summary>
 /// Host composition shared by the real host and the in-memory TestServer: services, endpoint
@@ -155,6 +157,43 @@ public static class AgentHqHost
             o.SerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
             o.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
         });
+
+        // Spoke mode (distributed part 4): AGENTHQ_HUB_URL set → this process is a spoke
+        // beside an agent implementation. The engine stays (watchers, provider, hook ingest,
+        // PlanService, local SQLite); public surfaces (UI, MCP, REST reads) are withheld —
+        // they belong to the hub, one truth — and the forwarder replicates outcomes upward.
+        // Unset, this is exactly today's hub, which is the rollback plan.
+        // Explicit options win over the environment: an in-memory test host must never be
+        // pushed into (or out of) spoke mode by another fixture's AGENTHQ_HUB_URL.
+        var spokeVersion = typeof(Spoke.SpokeForwarder).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+        var spoke = options.SpokeHubUrl is not null
+            ? new Spoke.SpokeOptions(options.SpokeHubUrl,
+                Environment.GetEnvironmentVariable("AGENTHQ_SPOKE_NAME")
+                    ?? System.Net.Dns.GetHostName().ToLowerInvariant(),
+                Path.Combine(options.DataDir ?? Program.DataDir, "spoke", "worker.json"), spokeVersion)
+            : Spoke.SpokeOptions.FromEnvironment(Environment.GetEnvironmentVariable,
+                options.DataDir ?? Program.DataDir, spokeVersion);
+        if (spoke is not null)
+        {
+            builder.Services.AddSingleton(spoke);
+            // The snapshot builder feeds the hub-wipe rebuild (overview criterion 8): the
+            // markdown read is the plan FILE read — rows and content travel together.
+            builder.Services.AddSingleton(_ => new Spoke.SpokeSnapshotBuilder(
+                _.GetRequiredService<IPlanStore>(), _.GetRequiredService<ISessionStore>(),
+                _.GetRequiredService<IRepositoryStore>(), _.GetRequiredService<IEventStore>(),
+                path => File.Exists(path) ? File.ReadAllText(path) : null));
+            // The factory seam lets an in-memory test hub answer the spoke's client;
+            // production builds the real HttpClient against the configured hub URL.
+            builder.Services.AddSingleton(sp => new Spoke.SpokeForwarder(
+                sp.GetRequiredService<IEventStore>(), sp.GetRequiredService<IWorkerStore>(),
+                sp.GetRequiredService<IRepositoryStore>(), spoke, logger,
+                options.SpokeHeartbeatInterval,
+                sp.GetRequiredService<Spoke.SpokeSnapshotBuilder>(),
+                options.SpokeHttpClientFactory is { } f
+                    ? (Func<HttpClient>)(() => f(spoke.HubUrl))
+                    : null,
+                sp.GetRequiredService<PlanService>()));
+        }
 
         // Store provider selection: the laptop (and the future spoke) runs SQLite; the hub on
         // builds runs PostgreSQL behind the same interfaces. The SQL is never shared — each
@@ -265,14 +304,17 @@ public static class AgentHqHost
             sp.GetRequiredService<IEventStore>(),
             logger));
         builder.Services.AddSingleton<SseHub>();
-        builder.Services.AddMcpServer(o =>
-            {
-                o.ServerInfo = new() { Name = "agent-hq", Version = "1.0.0" };
-                o.ServerInstructions =
-                    "You manage the work; you never replace it — plans can be development, research, operations or writing. Orient with get_overview, stay current with get_events(sinceSeq), herd plans through their lifecycle, and verify from recorded evidence — never your own implementation. The tools are self-describing; get_guide carries the full playbook.";
-            })
-            .WithHttpTransport()
-            .WithToolsFromAssembly();
+        if (spoke is null)
+        {
+            builder.Services.AddMcpServer(o =>
+                {
+                    o.ServerInfo = new() { Name = "agent-hq", Version = "1.0.0" };
+                    o.ServerInstructions =
+                        "You manage the work; you never replace it — plans can be development, research, operations or writing. Orient with get_overview, stay current with get_events(sinceSeq), herd plans through their lifecycle, and verify from recorded evidence — never your own implementation. The tools are self-describing; get_guide carries the full playbook.";
+                })
+                .WithHttpTransport()
+                .WithToolsFromAssembly();
+        }
 
         var app = builder.Build();
 
@@ -291,27 +333,46 @@ public static class AgentHqHost
         var repos = app.Services.GetRequiredService<IRepositoryStore>();
         var hub = app.Services.GetRequiredService<SseHub>();
         var events = app.Services.GetRequiredService<IEventStore>();
-        events.Published += hub.PublishAsync;
+        if (spoke is null)
+        {
+            events.Published += hub.PublishAsync;
+        }
+        else
+        {
+            // Spoke: the forwarder is the sole subscriber — outcomes replicate upward; SSE,
+            // like every public read surface, is the hub's.
+            var forwarder = app.Services.GetRequiredService<Spoke.SpokeForwarder>();
+            events.Published += forwarder.OnLocalEventAsync;
+            forwarder.Start(app.Lifetime.ApplicationStopping);
+            app.Lifetime.ApplicationStopping.Register(() => forwarder.StopAsync());
+        }
 
         // migrations + startup full sync + watchers
         app.Services.GetRequiredService<IAgentHqConnectionFactory>()
             .Migrate(Path.Combine(options.DataDir ?? Program.DataDir, "logs", "migrations.log"));
         await sync.FullSyncAsync();
         // First-start admin bootstrap: idempotent by username; later starts warn and ignore.
-        await app.Services.GetRequiredService<IdentityService>()
-            .BootstrapAdminAsync(options.AdminUser, options.AdminPassword);
+        // Spoke mode has no auth surface — identities live at the hub.
+        if (spoke is null)
+            await app.Services.GetRequiredService<IdentityService>()
+                .BootstrapAdminAsync(options.AdminUser, options.AdminPassword);
         // release.available fan-out (part 3, rule 9): at hub deploy/start, when the hub's own
         // version changed since last run, one event goes out on the global stream. Spokes
-        // compare versions themselves — a redundant signal is a no-op.
+        // compare versions themselves — a redundant signal is a no-op. Spoke mode appends
+        // nothing here: the spoke must learn releases from the hub's stream, and a spoke-local
+        // copy of this event would break the gap-free drain cursor (no row may be skipped).
         var releaseWorkers = app.Services.GetRequiredService<WorkerService>();
         var workerStore = app.Services.GetRequiredService<IWorkerStore>();
         var hubVersion = WorkerService.HubVersion;
-        if (await workerStore.GetStateAsync("release.version") is { } lastRelease
-            && lastRelease != hubVersion)
+        if (spoke is null)
         {
-            await events.AppendAsync("release.available", new { version = hubVersion });
+            if (await workerStore.GetStateAsync("release.version") is { } lastRelease
+                && lastRelease != hubVersion)
+            {
+                await events.AppendAsync("release.available", new { version = hubVersion });
+            }
+            await workerStore.SetStateAsync("release.version", hubVersion);
         }
-        await workerStore.SetStateAsync("release.version", hubVersion);
         foreach (var repo in await repos.ListAsync())
         {
             plans.StartWatcher(repo);
@@ -364,35 +425,43 @@ public static class AgentHqHost
             },
             providerDetail = provider.HealthDetail
         }));
-        app.MapGet("/overview", ApiEndpoints.Overview);
-        app.MapRepositories();
-        app.MapSessions();
-        app.MapPlans();
-        app.MapExchange();
-        app.MapEvents();
-        app.MapWorkers();
+        // Spoke mode keeps only the loopback engine surfaces: /health and the hook endpoints.
+        // Everything below reads or serves the outside world — the hub's job.
         app.MapPost("/hooks/zcode/prompts", HookFeedService.HandleAsync);
-        app.MapAuth();
-        app.MapMcp("/mcp");
-        // The login page (auth middleware lets /login through anonymous; the redirect target
-        // of the browser-negotiated 302). Served from wwwroot like the rest of the UI.
-        app.MapGet("/login", async (HttpContext ctx) =>
+        if (spoke is null)
         {
-            ctx.Response.ContentType = "text/html";
-            await ctx.Response.SendFileAsync(
-                Path.Combine(AppContext.BaseDirectory, "wwwroot", "login.html"));
-        });
+            app.MapGet("/overview", ApiEndpoints.Overview);
+            app.MapRepositories();
+            app.MapSessions();
+            app.MapPlans();
+            app.MapExchange();
+            app.MapEvents();
+            app.MapWorkers();
+            app.MapAuth();
+            app.MapMcp("/mcp");
+            // The login page (auth middleware lets /login through anonymous; the redirect
+            // target of the browser-negotiated 302). Served from wwwroot like the rest of
+            // the UI.
+            app.MapGet("/login", async (HttpContext ctx) =>
+            {
+                ctx.Response.ContentType = "text/html";
+                await ctx.Response.SendFileAsync(
+                    Path.Combine(AppContext.BaseDirectory, "wwwroot", "login.html"));
+            });
 
-        // Web UI: plain static files, no build step (wwwroot/). Falls through to the API routes.
-        app.UseDefaultFiles();
-        app.UseStaticFiles(new StaticFileOptions
-        {
-            // no-cache (revalidate via ETag every time): a browser must never keep a stale
-            // app.js across deploys — heuristic caching served the pre-fix UI for minutes
-            // after the wiring fix shipped (found during the 2026-11-21 LAN verification).
-            OnPrepareResponse = ctx =>
-                ctx.Context.Response.Headers.CacheControl = "no-cache"
-        });
+            // Web UI: plain static files, no build step (wwwroot/). Falls through to the API
+            // routes.
+            app.UseDefaultFiles();
+            app.UseStaticFiles(new StaticFileOptions
+            {
+                // no-cache (revalidate via ETag every time): a browser must never keep a
+                // stale app.js across deploys — heuristic caching served the pre-fix UI for
+                // minutes after the wiring fix shipped (found during the 2026-11-21 LAN
+                // verification).
+                OnPrepareResponse = ctx =>
+                    ctx.Context.Response.Headers.CacheControl = "no-cache"
+            });
+        }
         return app;
     }
 }

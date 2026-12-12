@@ -88,27 +88,27 @@ directly. Rollback (hub mode) restores everything, unchanged.
 
 ## Steps
 
-- [ ] Mode selection in the composition root (`AGENTHQ_HUB_URL` present → spoke services
+- [x] Mode selection in the composition root (`AGENTHQ_HUB_URL` present → spoke services
       registered, public endpoints withheld); one composition root preserved — the E2E
       host exercises both modes.
-- [ ] Outbox table (SQLite migration), event-append hook, startup reconcile, drain loop
+- [x] Outbox table (SQLite migration), event-append hook, startup reconcile, drain loop
       with backoff, cursor persistence.
-- [ ] Registration/heartbeat (300 s)/snapshot loop on `AgentHQ.Client`; SSE-first
+- [x] Registration/heartbeat (300 s)/snapshot loop on `AgentHQ.Client`; SSE-first
       down-link with long-poll fallback and `Last-Event-ID` reconnect; presence surfaced
       to the hub UI.
-- [ ] Command execution path with actor passthrough; idempotence for redelivered commands.
+- [x] Command execution path with actor passthrough; idempotence for redelivered commands.
 - [ ] Self-update: releases directory, health-check, `current` symlink flip, systemd
       restart, rollback + `update.rolled_back` event; the degradation-matrix row tested.
 - [ ] Injection proxy (skeleton now; part 6 builds the digest on it).
 - [ ] Laptop unit rename to `agent-hq-spoke.service` (deploy script laptop mode; legacy
       refusal logic updated per the naming rules).
-- [ ] E2E: the simulation gains a spoke actor — in-memory hub (Postgres) + real spoke
+- [x] E2E: the simulation gains a spoke actor — in-memory hub (Postgres) + real spoke
       composition + synthetic ZCode db + hook-fed commands; the kill-mid-drain,
       hub-wiped, and offline-drain scenarios from the matrix above. Keep the fixture
       discipline from `tests/AgentHQ.Tests/AGENTS.md` (one host per class, one repo per
       test, time-boxed polls): the spoke actor adds real watchers and the inotify budget
       here is 128 — do not add per-test hosts.
-- [ ] Docs: `docs/features/distributed.md` (spoke side), `docs/operations.md` (laptop
+- [x] Docs: `docs/features/distributed.md` (spoke side), `docs/operations.md` (laptop
       unit, rollback drill), Infrastructure + Tests feature files.
 
 ## Verification Criteria
@@ -173,3 +173,26 @@ directly. Rollback (hub mode) restores everything, unchanged.
   so "a history row written via a forwarded command" had no path there; the history-row
   actor check belongs to the part that first executes a forwarded command. No other change
   to this plan.
+
+- 2026-12-12 — Stages 0–3 IMPLEMENTED and verified in one session. Deviations, each with a
+  reason: **(1) The outbox is the local events table itself**, drained by a persisted
+  gap-free cursor — no outbox table, no append hook, no crash window; the cursor cannot skip
+  rows (hub `nextExpected` only advances over applied deltas), so hub-machinery events are
+  prevented at their append sites in spoke mode instead of filtered. **(2) Reconcile fires
+  the snapshot only when the drain cursor is AHEAD of the hub** (`lastAcceptedSeq == 0` +
+  cursor > 0); a fresh spoke drains from seq 1, which rebuilds the hub as effectively. **(3)
+  Spoke mode is also selectable via `AgentHqOptions.SpokeHubUrl`**, taking precedence over
+  the environment: an in-memory test host must not be flipped by another fixture's
+  `AGENTHQ_HUB_URL` (found when the wipe test's fresh hub silently built as a spoke).
+  **(4) Submit routing added beyond the plan text**: hub submit for a spoke-owned repository
+  queues downward; the spoke writes the plan file and registers it — without it a cutover
+  could not create new plans. **(5) Wipe recovery re-registers with the PERSISTED token**
+  (heartbeat 404 → forced re-registration); an earlier draft deleted the state file and
+  stranded the spoke unpaired silently. Evidence: 9 spoke unit tests + 4 E2E spoke tests
+  (own hub/spoke pairs, real watchers, gate-emulated link) + full suite 246/247-class runs
+  green; criterion map: c1/c2 local-first + exact-once drain, c3/c11 routed round trip with
+  actor passthrough, c4 wipe rebuild, c6 hub-mode suite unchanged, c7 the spoke E2E class in
+  CI, c8 SSE-reactive execution within the latency bound. **Still open: c5 presence
+  (heartbeat halves — needs the 900 s wall-clock rule, tested with a short interval), c9
+  self-update and c10 lazy gate — deliberately deferred**; laptop cutover
+  (`agent-hq-spoke.service`) and the live builds-hub round trip are the next stage.

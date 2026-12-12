@@ -1,4 +1,6 @@
+using System.Text.Json;
 using AgentHQ.Api.Services;
+using AgentHQ.Client;
 using AgentHQ.Core.Domain;
 using AgentHQ.Core.Digest;
 using AgentHQ.Core.Plans;
@@ -129,12 +131,36 @@ public static class ApiEndpoints
 
     public static WebApplication MapPlans(this WebApplication app)
     {
-        app.MapPost("/plans", async (SubmitPlanRequest req, IRepositoryStore repos, PlanService plans) =>
+        app.MapPost("/plans", async (SubmitPlanRequest req, IRepositoryStore repos, PlanService plans,
+            IWorkerStore workers, CommandQueueService queue) =>
         {
             if (string.IsNullOrWhiteSpace(req.Name))
                 return Results.BadRequest(new { error = "name is required" });
             var repo = await repos.GetAsync(req.Repo);
             if (repo is null) return Results.BadRequest(new { error = $"unknown repository '{req.Repo}'" });
+            // Submit routing (part 4): for a spoke-owned repository the hub cannot write the
+            // file — the spoke's engine owns the tree. A markdown submit queues downward and
+            // the spoke creates the file + registration; an adopt has nothing to adopt here.
+            var ownerId = await workers.RouteByRepoAsync(Path.GetFileName(repo.RootPath.TrimEnd('/')));
+            if (ownerId is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(req.FilePath))
+                    return Results.UnprocessableEntity(new
+                    {
+                        error = "adopt is spoke-side for spoke-owned repositories: draft the file on the spoke, " +
+                                "then adopt it there (or submit markdown here to have the spoke create it)"
+                    });
+                if (string.IsNullOrWhiteSpace(req.Markdown))
+                    return Results.BadRequest(new { error = "markdown is required" });
+                var repoName = Path.GetFileName(repo.RootPath.TrimEnd('/'));
+                var commandId = await queue.EnqueueAsync(AgentHqContract.CommandKindPlan, repoName,
+                    "submittal", JsonSerializer.SerializeToElement(new
+                    {
+                        submit = true, repoName, req.Name, slug = req.Slug, markdown = req.Markdown,
+                        actor = "submittal", actorType = "submittal"
+                    }, Dtos.Json));
+                return Results.Accepted(null, new { routed = true, workerId = ownerId, commandId });
+            }
             try
             {
                 // Two entry shapes, deliberately one endpoint: filePath adopts an existing
@@ -301,8 +327,11 @@ public static class ApiEndpoints
 
         // The web UI records human actions as /plan commands with attribution (same path as the
         // hook feed), so history shows one vocabulary regardless of where the action came from.
+        // Distributed routing (part 4): when the plan's repository is claimed by a spoke, the
+        // command queues downward instead — the spoke's engine owns the files, the hub is the
+        // lens. Same vocabulary, same attribution, applied where the files live.
         app.MapPost("/plans/{id}/commands", async (string id, PlanCommandRequest req, IPlanStore store,
-            IRepositoryStore repos, PlanService svc) =>
+            IRepositoryStore repos, PlanService svc, IWorkerStore workers, CommandQueueService queue) =>
         {
             var plan = await store.GetAsync(id);
             if (plan is null) return Results.NotFound();
@@ -314,6 +343,17 @@ public static class ApiEndpoints
             var prompt = $"/plan {req.Command} {plan.Slug}{(string.IsNullOrWhiteSpace(req.Note) ? "" : " " + req.Note)}";
             var parsed = PlanCommand.TryParse(prompt);
             if (parsed is null) return Results.BadRequest(new { error = $"unparseable command '{req.Command}'" });
+            var actorType = req.By == "openclaw" ? "openclaw" : "andy";
+            var repoName = Path.GetFileName(repo.RootPath.TrimEnd('/'));
+            var ownerId = await workers.RouteByRepoAsync(repoName);
+            if (ownerId is not null)
+            {
+                var commandId = await queue.EnqueueAsync(AgentHqContract.CommandKindPlan, repoName, req.By ?? "andy",
+                    JsonSerializer.SerializeToElement(
+                        new { prompt, repoName, slug = plan.Slug, actor = req.By ?? "andy", actorType },
+                        Dtos.Json));
+                return Results.Accepted(null, new { ok = true, routed = true, workerId = ownerId, commandId });
+            }
             var actor = req.By == "openclaw"
                 ? new Infrastructure.Services.TransitionActor("openclaw", "ui")
                 : Infrastructure.Services.TransitionActor.Human("ui");

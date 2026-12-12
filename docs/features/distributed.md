@@ -1,143 +1,79 @@
-# Hub and spokes: the wire contract
+# Spokes (part 4): the spoke host, the forwarder, and the failure model
 
-Agent HQ is becoming hub-and-spoke ([plan](../plans/distributed-agent-hq/00-OVERVIEW.md)):
-the hub is the lens — one place where state is visible from every machine that needs it —
-and spokes live beside the agents, keeping everything physically coupled to them (the plan
-engine, the file watchers, the ZCode provider). Spokes talk to the hub over a versioned HTTP
-contract shipped as the `AgentHQ.Client` NuGet package on the private feed
-(`nuget.benow.ca`). The hub implements the contract; a spoke consumes it and nothing else —
-contract-first, or it isn't a contract.
+Extends [the wire contract](distributed-contract.md) (part 3). Where part 3 defined the protocol,
+this page documents the shipped spoke: the same application in a different mode, the
+outbox, and what breaks when.
 
-This page covers the **contract side** (part 3). The spoke host, outbox and offline drain
-extend it in part 4; the build spoke in part 5.
+## The mode switch
 
-## The shape
+`AGENTHQ_HUB_URL` set → the process runs as a **spoke** beside an agent implementation:
+engine, watchers, provider, hook ingest and `PlanService` stay live on loopback; public
+surfaces (web UI, MCP, REST reads, SSE, auth, admin bootstrap) are withheld — they are the
+hub's, one truth. Unset, the process is exactly today's hub: **the rollback plan is
+unsetting one variable and restarting.**
 
-| Direction | Mechanism | Notes |
-|---|---|---|
-| Up (spoke → hub) | `POST /workers/{id}/snapshot`, `POST /workers/{id}/events` | Bulk state once, then small ordered deltas |
-| Down (hub → spoke) | `GET /events` (SSE) first, `GET /workers/{id}/commands?wait=25` as fallback | Signals are advisory; the leased claim is the correctness floor |
-| Presence | `POST /workers/{id}/heartbeat` every 300 s | Offline after 900 s; response carries the self-update signal |
-| Bootstrap | `POST /workers/pairing` → browser approval → poll | No token is ever typed by a human or shown to an LLM |
-| CI | `POST /ci/events` | Hub-origin events with actor `ci:<workflow>/<run>` |
+In tests (and any embedded host), spoke mode can be chosen explicitly through
+`AgentHqOptions.SpokeHubUrl`, which takes precedence over the environment — one fixture's
+`AGENTHQ_HUB_URL` must never push another host into spoke mode.
 
-Every contract request carries `X-AgentHQ-Contract: 1` (middleware on `/workers/` and
-`/ci/`; a missing or unknown major answers 400 naming both versions). One worker identity
-owns exactly one worker record; a `/workers/{id}/…` route answers 404 unless `{id}` is the
-caller's own worker — unknown and foreign ids are indistinguishable. The routes sit on the
-same services REST and MCP use; there is no second path.
+## The forwarder (`SpokeForwarder`)
 
-## Ordering and idempotence (the three cases)
+- **Pairing/registration**: persisted credentials (`<dataDir>/spoke/worker.json`) are
+  adopted on boot; a fresh spoke registers (capabilities claim its repositories by name).
+  A heartbeat that answers 404 means the hub no longer knows this worker (wipe/rebuild):
+  the spoke re-registers **with the same token** and the mid-log cursor then triggers the
+  snapshot rebuild. The token is never discarded on this path — discarding it would strand
+  the spoke unpaired.
+- **The outbox is the local `events` table** — append-only, seq-ordered, committed
+  transactionally with the change each row describes. A persisted drain cursor (worker
+  state kv `spoke.drain.cursor`) walks it; there is no second table and no enqueue hook,
+  so there is no crash window. **The cursor is gap-free by construction**: the hub's
+  `nextExpected` only advances over applied deltas, so no row may ever be skipped —
+  hub-machinery event types are prevented at their append sites in spoke mode
+  (`release.available` is hub-only; the spoke learns releases from the hub's stream).
+- **Drain**: batches of 200, in `originSeq` order, reactive (the event store's `Published`
+  wakes the loop) and swept each heartbeat. A 422 rewind-to-`expected` recovers both
+  ack-lost resends and replays; the origin key makes them no-ops at the hub.
+- **Reconcile**: never assume the hub holds this spoke's history. Heartbeat
+  `lastAcceptedSeq == 0` + a non-empty local log + a non-zero cursor → bulk snapshot
+  (repos, plans **with markdown**, history, sessions, lessons, event tail). A zero cursor
+  (fresh spoke) just drains from seq 1.
+- **SSE-first down-link** (contract rule 0): one `GET /events` stream with the worker
+  token; `commands.pending` triggers an immediate (gated) claim; `Last-Event-ID` replays on
+  reconnect; backoff 1→30 s. The heartbeat long-poll claim loop is the fallback and never
+  depends on the stream.
+- **Commands**: claimed through the leased route, executed through `PlanService` — the same
+  one path the hook feed uses — with the envelope's actor as attribution. `plan.command`
+  payloads: a `prompt` (typed `/plan` command) or `submit: true` (markdown submit — the
+  spoke writes the plan file and registers it, because the tree lives here). Results post
+  back with the contract's result hash; outcome events replicate upward like any others.
 
-Events carry `(workerId, originSeq)`. A batch is judged by its first origin sequence against
-the hub's `nextExpected` for that worker:
+## Command routing (hub side)
 
-| Case | Meaning | Hub behaviour |
-|---|---|---|
-| `fromOriginSeq < nextExpected` | The ordinary ack-lost resend after a crash | Trim the overlapping prefix, apply the tail, acknowledge normally (a fully-duplicate batch applies zero rows) |
-| `fromOriginSeq = nextExpected` | The normal case | Apply the whole batch |
-| `fromOriginSeq > nextExpected` | A gap — the spoke's cursor is ahead of the hub's | Reject `422` with the expected value; the spoke rewinds and resends |
+A UI action (`POST /plans/{id}/commands`) or a submit (`POST /plans`) whose repository is
+claimed by a spoke queues downward (`202 { routed: true, workerId, commandId }`) instead of
+applying at the hub — the spoke's engine owns the files. Repositories no spoke claims apply
+locally exactly as before. Adoption (`filePath`) of a spoke-owned repository is refused:
+the file lives on the spoke.
 
-The rows, the origin key and the cursor commit **together**, which is what turns a lost
-acknowledgement into a trimmed duplicate instead of a double application. Uniqueness is
-enforced by a durable `(worker_id, origin_seq)` key (`worker_event_keys`), not by the cursor
-alone: two batches racing on a stale cursor read would otherwise both apply — the key is the
-rule, the cursor is the fast path. No server-side gap buffering — resend from the cursor is
-the protocol.
+## Degradation (each row backed by named tests)
 
-The hub re-sequences accepted events into its own global stream: origin ids, actors and
-timestamps ride in the payload (`workerId`, `originSeq`, `actor`, `transportedBy`,
-`occurredAt`, then the event's own fields). Every existing cursor — `?sinceSeq=`, MCP
-`get_events`, SSE replay with `Last-Event-ID` — keeps working against the global space,
-with events from all spokes and hub-origin events interleaved in one history. Actor
-passthrough (rule 1) is preserved the whole way: the worker is transport, never the actor.
+- Hub down → `/plan` applies locally; events queue; nothing errors into the hook path.
+- Hub returns → ordered drain, exactly once; a further quiet cycle is a no-op
+  (`SpokeE2eTests.Local_first_when_hub_down_then_exact_once_drain`).
+- Hub wiped → operator re-pairs (same token at the fresh hub) → re-registration + snapshot
+  rebuild + resumed drain (`SpokeE2eTests.Wiped_hub_is_rebuilt_from_the_spoke_snapshot`).
+- SSE drops → long-poll keeps commands flowing; reconnect replays from `Last-Event-ID`.
+- Routed command → executes on the spoke with the ORIGINAL actor in history, result posted,
+  outcome event on the hub stream
+  (`SpokeE2eTests.Routed_command_round_trip_through_sse`,
+  `SpokeForwarderTests.Routed_command_executes_locally_and_the_actor_passes_through_to_history`).
 
-## Snapshots
+## Operations
 
-A registration is followed by a bulk snapshot: repositories, plan rows **with their full
-markdown**, plan history, session mirror metadata (never message content), lessons, and the
-tail of the spoke's event log (last 24 h or 5 000 events, whichever is smaller). The hub
-replaces that worker's projections **transactionally** and sets the cursor to the tail, so
-subsequent deltas with lower `originSeq` trim as duplicates. The projections are stored —
-rows and content — ready for the part-4 read switch; in this part the UI/MCP reads stay
-file-backed for hub-owned repositories.
-
-Ownership is exclusive: a snapshot **or a registration** claiming a repository another worker
-already owns is rejected `409`, naming the other worker (registration still refreshes the
-declaration; only the repository claim is refused). The same-worker re-snapshot is the normal
-idempotent refresh.
-
-Operator-caused collisions are clean conflicts, never 500s: approving a pairing nonce with a
-name already in use answers `422 name_taken` and leaves the nonce pending so the operator can
-retry with another name.
-
-## Commands
-
-Commands are queued, leased envelopes. The hub routes by repository ownership (a `plan.command`
-goes to the worker that owns the repository) or by capability kind (a `health.check` to a
-`build-health` holder). Capabilities are typed (`{kind, …fields}`); unknown kinds are stored
-and surfaced but never routed. Claim returns up to **10** envelopes with a **60 s** visibility
-lease; expiry redelivers; a leased envelope is not returned again before expiry, even to the
-same worker. A heartbeat's `commandsPending` counts **queued (un-leased)** envelopes: a live
-lease does not count, and a crashed spoke's command counts again once its lease expires.
-
-Results are idempotent by `commandId`: the first result records with its canonical
-`resultHash` (sha256 of `{ok, error}` as canonical JSON — `AgentHqClient.ResultHash` applies
-the formula); a duplicate is acknowledged (`duplicate: true`) and ignored, and a **divergent**
-hash raises a `command.result_diverged` warning event instead of double-applying.
-
-The down-signal is SSE-first: a spoke subscribes to `GET /events?types=commands.pending,release.available`
-and claims when signalled. The stream carries the hub's global seq as SSE ids, so
-`Last-Event-ID` replay composes with the `?types=` filter. SSE is not the lease — when the
-stream is down the spoke resumes the long-poll claim loop, which is the correctness floor.
-`release.available` fires once when the hub's own version changes (at deploy/start); the
-heartbeat response carries `serverVersion`/`contractVersion` as the steady self-update signal.
-The hub never writes to machines — the spoke pulls.
-
-## Pairing (credential bootstrap)
-
-1. The spoke (unauthenticated, rate-limited to **10 creates per 10 min per source** → `429`)
-   creates a nonce with a **5-minute TTL** → `{nonce, pairUrl, expiresAt}`.
-2. A browser with an admin session approves it (`POST /workers/pairing/{nonce}/approve`,
-   header and admin cookie required): the hub creates the worker identity, its bound worker
-   record, and attaches a fresh `worker`-role bearer token.
-3. The spoke polls `GET /workers/pairing/{nonce}`: `pending` → `approved` (token delivered
-   **exactly once**) → `consumed`; `expired` after TTL; `unknown` for a bad nonce. Anything
-   but `pending` ends the poll loop.
-
-The raw token lives only in the pairing row until that one delivery and in the spoke's own
-config file afterwards — never logged, never stored elsewhere in clear. The dashboard's
-**Spokes** dialog renders presence and drives the approval.
-
-## CI ingest
-
-`POST /ci/events` (the `ci` role) turns a `notify-agent-hq` payload into a hub-origin event:
-
-```jsonc
-{ "workflow": "deploy.yml", "run": 4412, "repo": "benow/agent-hq",
-  "conclusion": "success", "url": "https://…", "timestamp": "…" }
-// → event type "ci.run", actor "ci:deploy.yml/4412"; response { "accepted": true, "seq": 123 }
-```
-
-The build spoke (part 5) serves the same ingest on its own loopback for co-located runners.
-
-## Degradation
-
-- Hub down: spokes keep working locally (their engine is where the files are); events queue
-  in the spoke's outbox and drain in order on return — the three-case rule makes that drain
-  lossless and duplicate-free.
-- SSE down: the long-poll claim continues; no command is lost, only slightly delayed.
-- A spoke restart: registration is idempotent — the same `workerId` returns, so its
-  projections and queued commands are not orphaned.
-- Hub-on-SQLite remains the rollback topology: every table in this part exists in both
-  migration sets (`0003_Workers.sql` PostgreSQL, `0005_Workers.sql` SQLite) behind the same
-  store interfaces.
-
-## The package
-
-`AgentHQ.Client` (DTOs + typed client, retries with backoff + jitter) and
-`AgentHQ.Client.Conformance` (the kit that proves the contract against any hub) are one
-version = the contract version. `.github/workflows/nuget.yml` publishes on a `v*` tag (the
-tag must match the csproj `<Version>`); CI builds without a tag publish `-build.{run}`
-prereleases. The suite uses ProjectReferences while developing — the feed is exercised by
-the throwaway-consumer round trip (criterion 1), not by the tests.
+- `ops/spoke.env.example` → copy to `~/.local/share/agent-hq/spoke.env` (the unit reads it
+  via `EnvironmentFile=-`, absent file = hub mode). Deploy the unit as
+  `SERVICE=agent-hq-spoke scripts/agent-hq-deploy.sh install`.
+- Diagnostics: the forwarder logs under `Subsystem=provider` — pairing, heartbeats, drain
+  batches, rewind, recovery are all logged; a hub outage degrades the up-link and never
+  blocks prompting.

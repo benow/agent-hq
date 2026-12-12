@@ -1,0 +1,379 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using AgentHQ.Api.Spoke;
+using AgentHQ.Client;
+using AgentHQ.Core.Events;
+using AgentHQ.Infrastructure;
+using AgentHQ.Infrastructure.Events;
+using AgentHQ.Infrastructure.Services;
+using AgentHQ.Infrastructure.Stores;
+using Xunit;
+
+namespace AgentHQ.Tests;
+
+/// <summary>
+/// The spoke forwarder's up-link (distributed part 4, stage 1), against a fake hub handler
+/// that mirrors the server's three-case rule, and real stores on a temporary SQLite file.
+/// No watchers, no in-memory host — the forwarder talks HTTP to the fake and Dapper to the
+/// real store. All spoke tests live in this one class so the AGENTHQ_WORKER_TOKEN
+/// environment probe (registration test) never races a parallel class.
+/// </summary>
+public class SpokeForwarderTests : IAsyncLifetime
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "ahq-spoke-" + Guid.NewGuid().ToString("N"));
+    private AgentHqDb _db = null!;
+    private EventStore _events = null!;
+    private WorkerStore _workers = null!;
+    private PlanStore _plans = null!;
+    private RepositoryStore _repos = null!;
+    private FakeHubHandler _hub = null!;
+    private SpokeForwarder _forwarder = null!;
+
+    public Task InitializeAsync()
+    {
+        _db = new AgentHqDb(Path.Combine(_dir, "spoke.sqlite"));
+        _db.Migrate();
+        _events = new EventStore(_db);
+        _workers = new WorkerStore(_db);
+        _plans = new PlanStore(_db);
+        _repos = new RepositoryStore(_db, Path.Combine(_dir, "worktrees"));
+        _hub = new FakeHubHandler();
+        return Task.CompletedTask;
+    }
+
+    public async Task DisposeAsync()
+    {
+        if (_forwarder is not null) await _forwarder.StopAsync();
+        // AgentHqDb opens per-call connections; no dispose to run. Just drop the temp tree.
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+    }
+
+    private SpokeOptions Options(bool withState = true, string? token = "tok-test")
+    {
+        var options = new SpokeOptions("http://fakehub", "spoke-test",
+            Path.Combine(_dir, "spoke", "worker.json"), "1.0.0");
+        if (withState)
+            options.SaveState(new SpokeOptions.WorkerState("w-test", token ?? throw new ArgumentNullException(nameof(token))));
+        return options;
+    }
+
+    /// <summary>Starts a forwarder wired to the fake hub with a fast heartbeat, and returns
+    /// a poll that waits until <paramref name="until"/> holds (time-boxed, no sleeps).</summary>
+    private SpokeForwarder StartForwarder(SpokeOptions options, TimeSpan? interval = null, bool withSnapshotBuilder = true,
+        PlanService? plans = null)
+    {
+        var builder = withSnapshotBuilder
+            ? new SpokeSnapshotBuilder(new PlanStore(_db), new SessionStore(_db), _repos, _events,
+                path => File.Exists(path) ? File.ReadAllText(path) : null)
+            : null;
+        var sinkLogger = new Serilog.LoggerConfiguration()
+            .MinimumLevel.Debug()
+            .WriteTo.Sink(new XunitLogSink())
+            .CreateLogger();
+        var forwarder = new SpokeForwarder(_events, _workers, _repos, options,
+            sinkLogger, interval ?? TimeSpan.FromMilliseconds(50), builder,
+            httpClientFactory: () => new HttpClient(_hub) { BaseAddress = new Uri("http://fakehub") },
+            plans: plans);
+        forwarder.Start(CancellationToken.None);
+        _forwarder = forwarder;
+        return forwarder;
+    }
+
+    private async Task WaitForAsync(Func<bool> until, string what, int seconds = 5)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(seconds);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (until()) return;
+            await Task.Delay(20);
+        }
+        Assert.True(until(), $"{what} — forwarder log: {string.Join(" | ", XunitLogSink.Drain())}");
+    }
+
+    private Task<AgentHqEvent> AppendAsync(string type, object payload) => _events.AppendAsync(type, payload);
+
+    [Fact]
+    public async Task Drain_forwards_local_events_in_order_and_advances_the_cursor()
+    {
+        await AppendAsync("plan.created", new { slug = "alpha" });
+        await AppendAsync("plan.status_changed", new { slug = "alpha", actor = "sess-123" });
+        await AppendAsync("session.created", new { provider = "zcode" });
+        StartForwarder(Options());
+        await WaitForAsync(() => _hub.Events.Count == 3, "all three events to drain");
+        var batch = Assert.Single(_hub.Batches);
+        Assert.Equal(1, batch.fromOriginSeq);
+        Assert.Equal([1, 2, 3], batch.events.Select(e => e.originSeq));
+        Assert.Equal("sess-123", batch.events[1].actor);
+        Assert.Equal("w-test", batch.events[1].transportedBy);
+        Assert.Equal("3", await _workers.GetStateAsync("spoke.drain.cursor"));
+        // Reactive: an append after the drain flows without a heartbeat tick.
+        await AppendAsync("plan.updated", new { slug = "alpha" });
+        await WaitForAsync(() => _hub.Events.Count == 4, "the late event to drain reactively");
+    }
+
+    [Fact]
+    public async Task Ahead_of_cursor_reject_rewinds_and_resends_without_loss()
+    {
+        await AppendAsync("plan.created", new { slug = "beta" });
+        await AppendAsync("plan.updated", new { slug = "beta" });
+        _hub.RejectOnceWith = 1;
+        StartForwarder(Options());
+        await WaitForAsync(() => _hub.Events.Count == 2, "both events to land after the rewind");
+        Assert.Contains(_hub.Rejects, r => r == 422);
+        // No duplication at the hub: two originSeqs, applied exactly once each.
+        Assert.Equal([1, 2], _hub.Events.Select(e => e.originSeq).Distinct().OrderBy(x => x));
+    }
+
+    [Fact]
+    public async Task Unpaired_spoke_registers_nothing_and_drains_nothing()
+    {
+        StartForwarder(Options(withState: false));
+        await AppendAsync("plan.created", new { slug = "gamma" });
+        await Task.Delay(300); // several heartbeat cycles would have fired at the 50 ms interval
+        Assert.False(_hub.Registered);
+        Assert.Empty(_hub.Events);
+    }
+
+    [Fact]
+    public async Task Fresh_registration_uses_the_worker_token_and_persists_the_pairing()
+    {
+        Environment.SetEnvironmentVariable("AGENTHQ_WORKER_TOKEN", "tok-fresh");
+        try
+        {
+            await _repos.RegisterAsync(Path.Combine(_dir, "repo-one"), "local", null);
+            StartForwarder(Options(withState: false));
+            // Wait on the persisted pairing, not the hub flag: the fake hub flips its
+            // Registered flag inside the request handler, before the spoke saves state.
+            await WaitForAsync(() => Options(withState: false).LoadState() is not null,
+                "the pairing to persist after registration");
+            var persisted = Options(withState: false).LoadState();
+            Assert.NotNull(persisted);
+            Assert.Equal("w-test", persisted!.WorkerId);
+            Assert.Equal("tok-fresh", persisted.Token);
+            Assert.Equal(["repo-one"], Assert.Single(_hub.Registrations).capabilities
+                .Single(c => c.kind == "plan-engine").repositories);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AGENTHQ_WORKER_TOKEN", null);
+        }
+    }
+
+    [Fact]
+    public async Task Hub_with_no_history_holds_a_mid_log_drain_visibly()
+    {
+        // A spoke built WITHOUT a snapshot builder cannot rebuild the hub: the drain must
+        // hold — never resend a mid-log tail at a hub that expects a snapshot.
+        await AppendAsync("plan.created", new { slug = "delta" });
+        await AppendAsync("plan.updated", new { slug = "delta" });
+        await _workers.SetStateAsync("spoke.drain.cursor", "2");
+        _hub.EmptyHistory = true;
+        StartForwarder(Options(), withSnapshotBuilder: false);
+        await Task.Delay(300);
+        Assert.Empty(_hub.Events);
+    }
+
+    [Fact]
+    public async Task Hub_wipe_is_rebuilt_from_a_snapshot_and_the_drain_resumes()
+    {
+        // The spoke drained to seq 2 once; the hub lost its state. The heartbeat discovers
+        // lastAcceptedSeq 0, the snapshot (rows + markdown + tail) rebuilds the hub, the
+        // cursor pins to the snapshot's watermark, and the next local event drains normally.
+        await AppendAsync("plan.created", new { slug = "eps" });
+        await AppendAsync("plan.updated", new { slug = "eps" });
+        await _workers.SetStateAsync("spoke.drain.cursor", "2");
+        _hub.EmptyHistory = true;
+        StartForwarder(Options());
+        await WaitForAsync(() => _hub.Snapshots.Count == 1, "the snapshot to arrive at the hub");
+        Assert.Equal([1, 2], _hub.Snapshots[0].events.Select(e => e.originSeq));
+        Assert.Equal("2", await _workers.GetStateAsync("spoke.drain.cursor"));
+        await WaitForAsync(() => _hub.Events.Count == 2, "the snapshot tail to land as events");
+        // Drain resumes at the watermark, no resend, no gap.
+        await AppendAsync("plan.status_changed", new { slug = "eps", actor = "sess-2" });
+        await WaitForAsync(() => _hub.Events.Count == 3, "the post-rebuild event to drain");
+        Assert.Equal([1, 2, 3], _hub.Events.Select(e => e.originSeq).OrderBy(x => x));
+    }
+
+    [Fact]
+    public async Task Offline_events_drain_in_order_once_the_hub_returns()
+    {
+        // First event lands; the hub goes down; two more events queue locally while the
+        // spoke's loop retries; the hub returns and the offline tail drains in order,
+        // exactly once.
+        await AppendAsync("plan.created", new { slug = "eps" });
+        StartForwarder(Options());
+        await WaitForAsync(() => _hub.Events.Count == 1, "the first event to drain");
+        _hub.FailAll = true;
+        await AppendAsync("plan.status_changed", new { slug = "eps", actor = "sess-9" });
+        await AppendAsync("plan.updated", new { slug = "eps" });
+        await Task.Delay(400); // several failed cycles against the outage
+        _hub.FailAll = false;
+        await WaitForAsync(() => _hub.Events.Count == 3, "the offline tail to drain after recovery");
+        Assert.Equal([1, 2, 3], _hub.Events.Select(e => e.originSeq).OrderBy(x => x));
+    }
+
+    [Fact]
+    public async Task Routed_command_executes_locally_and_the_actor_passes_through_to_history()
+    {
+        // The hub queues a /plan start for a repository this spoke owns; the spoke claims
+        // it, applies it through the SAME PlanService the hook feed uses, and the history
+        // row names the ORIGINAL actor (criterion 11) while the resulting event drains
+        // upward with actor + transportedBy set (criterion 3's outcome flow).
+        var repo = await _repos.RegisterAsync(Path.Combine(_dir, "repo-one"), "local", null);
+        var planPath = Path.Combine(_dir, "repo-one", "docs", "plans", "routed-plan.md");
+        Directory.CreateDirectory(Path.GetDirectoryName(planPath)!);
+        await File.WriteAllTextAsync(planPath, "# routed plan");
+        await _plans.InsertAsync(new AgentHQ.Models.PlanRow
+        {
+            Id = "pl-routed", Slug = "routed-plan", Name = "routed", RepositoryId = repo.Id,
+            FilePath = planPath, Status = "submitted"
+        });
+        var store = new PlanStore(_db);
+        var planService = new PlanService(store, _repos, _events, Serilog.Log.Logger);
+        _hub.PendingCommands.Add(
+            "{\"commandId\":\"c-1\",\"kind\":\"plan.command\",\"repo\":\"repo-one\"," +
+            "\"actor\":\"sess-origin\",\"payload\":{\"prompt\":\"/plan start routed-plan\"," +
+            "\"repoName\":\"repo-one\",\"slug\":\"routed-plan\",\"actor\":\"sess-origin\"," +
+            "\"actorType\":\"session\"},\"issuedAt\":\"2026-01-01T00:00:00Z\",\"leaseUntil\":null}");
+        StartForwarder(Options(), plans: planService);
+        // Wait on the RESULT (the claim request logs before the handler even responds —
+        // asserting right after it raced the executor).
+        await WaitForAsync(() => _hub.Results.Count >= 1, "the command result to reach the hub");
+        Assert.True(_hub.Results.Count == 1, $"results so far {string.Join(" | ", _hub.Results)}; " +
+            $"requests {string.Join(" | ", _hub.Requests.TakeLast(8))}; log {string.Join(" | ", XunitLogSink.Drain())}");
+        var result = _hub.Results[0];
+        Assert.Equal("c-1", result.commandId);
+        Assert.True(result.ok, result.error);
+        var row = await store.GetAsync("pl-routed");
+        Assert.Equal("refining", row!.Status); // start on submitted → refining (the state machine map)
+        var history = await store.HistoryAsync("pl-routed");
+        Assert.Contains(history, h => h.PlanId == "pl-routed" && h.ActorSessionId == "sess-origin" && h.ActorType == "session");
+        // The outcome event flows back through the normal stream.
+        await WaitForAsync(() => _hub.Events.Any(e => e.type == "plan.status_changed"), "the status event to drain");
+        Assert.Contains(_hub.Events, e => e.type == "plan.status_changed" && e.actor == "sess-origin");
+    }
+
+    [Fact]
+    public async Task Routed_submit_creates_the_plan_file_and_registers_it()
+    {
+        // The hub cannot write files on a spoke-owned repository: a markdown submit queues
+        // downward and the spoke writes + registers the plan (part 4 submit routing).
+        var repo = await _repos.RegisterAsync(Path.Combine(_dir, "repo-two"), "local", null);
+        var planService = new PlanService(new PlanStore(_db), _repos, _events, Serilog.Log.Logger);
+        _hub.PendingCommands.Add(
+            "{\"commandId\":\"c-sub\",\"kind\":\"plan.command\",\"repo\":\"repo-two\"," +
+            "\"actor\":\"submittal\",\"payload\":{\"submit\":true,\"repoName\":\"repo-two\"," +
+            "\"name\":\"downward plan\",\"slug\":\"downward\",\"markdown\":\"# Plan\\n\\n## Goal\\nfrom the hub\\n\"," +
+            "\"actor\":\"submittal\",\"actorType\":\"submittal\"},\"issuedAt\":\"2026-01-01T00:00:00Z\",\"leaseUntil\":null}");
+        StartForwarder(Options(), plans: planService);
+        await WaitForAsync(() => _hub.Results.Count >= 1, "the submit result to reach the hub");
+        Assert.True(_hub.Results[0].ok, _hub.Results[0].error);
+        var store = new PlanStore(_db);
+        var plan = await store.FindBySlugAsync(repo.Id, "downward");
+        Assert.NotNull(plan);
+        Assert.True(File.Exists(plan!.FilePath), "the spoke wrote the plan file");
+        Assert.Equal("downward plan", plan.Name);
+    }
+
+    /// <summary>The hub side of the v1 wire contract, minimally mirrored: the three-case
+    /// ordering rule, the ack shape, and 422 with the expected cursor. Batches are recorded
+    /// for the assertions above.</summary>
+    private sealed class FakeHubHandler : HttpMessageHandler
+    {
+        public bool Registered;
+        public readonly List<RegisterRequest> Registrations = [];
+        public readonly List<EventsBatch> Batches = [];
+        public readonly List<EventDelta> Events = [];
+        public readonly List<int> Rejects = [];
+        public bool FailAll;
+        public bool EmptyHistory;
+        public int? RejectOnceWith;
+        public readonly List<Snapshot> Snapshots = [];
+        public readonly List<string> PendingCommands = [];
+        public readonly List<(string commandId, bool ok, string? error)> Results = [];
+        public readonly List<string> Requests = [];
+
+        private static readonly JsonSerializerOptions JsonOpts = new()
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            PropertyNameCaseInsensitive = true
+        };
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken ct)
+        {
+            if (FailAll) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            Requests.Add($"{request.Method} {request.RequestUri!.AbsolutePath}");
+            // GET requests carry no content — the command claim is the first contentless call.
+            var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct);
+            long nextExpected = Events.Count == 0 ? 1 : Events.Max(e => e.originSeq) + 1;
+            if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath == "/workers/register")
+            {
+                Registered = true;
+                Registrations.Add(JsonSerializer.Deserialize<RegisterRequest>(body, JsonOpts)!);
+                return JsonOk("""{"workerId":"w-test","serverTime":"2026-01-01T00:00:00Z","contractVersion":"1"}""");
+            }
+            if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/heartbeat"))
+                return JsonOk($$"""
+                    {"lastAcceptedSeq":{{(EmptyHistory ? 0 : nextExpected - 1)}},"commandsPending":{{PendingCommands.Count}},"serverVersion":"1.0.0","contractVersion":"1"}
+                    """);
+            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith("/commands"))
+            {
+                var pending = PendingCommands.ToList();
+                PendingCommands.Clear();
+                return Json("{\"commands\":[" + string.Join(",", pending) + "]}", HttpStatusCode.OK);
+            }
+            if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.Contains("/commands/"))
+            {
+                var doc = System.Text.Json.Nodes.JsonNode.Parse(body)!.AsObject();
+                var commandId = request.RequestUri!.AbsolutePath.Split('/')[^2];
+                Results.Add((commandId, (bool)doc["ok"]!, (string?)doc["error"]?.ToString()));
+                return JsonOk("{\"ok\":true,\"duplicate\":false}");
+            }
+            if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/snapshot"))
+            {
+                var snapshot = JsonSerializer.Deserialize<Snapshot>(body, JsonOpts)!;
+                Snapshots.Add(snapshot);
+                foreach (var e in snapshot.events) Events.Add(e); // the tail becomes hub history
+                EmptyHistory = false; // the rebuild succeeded; heartbeats report history again
+                var tailNext = Events.Count == 0 ? 1 : Events.Max(e => e.originSeq) + 1;
+                return JsonOk($$"""{"accepted":true,"nextExpected":{{tailNext}}}""");
+            }
+            if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/events"))
+            {
+                var batch = JsonSerializer.Deserialize<EventsBatch>(body, JsonOpts)!;
+                if (RejectOnceWith is { } expect)
+                {
+                    RejectOnceWith = null;
+                    Rejects.Add(422);
+                    return Json($$"""{"ok":false,"error":"batch_ahead_of_cursor","expected":{{expect}}}""",
+                        HttpStatusCode.UnprocessableEntity);
+                }
+                if (batch.fromOriginSeq > nextExpected)
+                {
+                    Rejects.Add(422);
+                    return Json($$"""{"ok":false,"error":"batch_ahead_of_cursor","expected":{{nextExpected}}}""",
+                        HttpStatusCode.UnprocessableEntity);
+                }
+                Batches.Add(batch);
+                foreach (var e in batch.events.Where(e => e.originSeq >= nextExpected))
+                    Events.Add(e);
+                var last = batch.events.Length == 0 ? nextExpected - 1 : batch.events.Max(e => e.originSeq);
+                return JsonOk($$"""{"accepted":true,"globalSeqFrom":1,"nextExpected":{{last + 1}}}""");
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }
+
+        private static HttpResponseMessage JsonOk(string json) => Json(json, HttpStatusCode.OK);
+
+        private static HttpResponseMessage Json(string json, HttpStatusCode code)
+        {
+            var response = new HttpResponseMessage(code)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
+            };
+            return response;
+        }
+    }
+}

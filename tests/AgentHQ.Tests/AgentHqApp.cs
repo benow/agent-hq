@@ -57,6 +57,25 @@ public class AgentHQApp : IAsyncLifetime
     /// the full-suite parallel run is right at the 128-instance inotify budget (lessons.md).</summary>
     public bool StartWatchers { get; init; } = true;
 
+    /// <summary>Spoke-mode host (part 4): set the hub URL the spoke forwards to, a client
+    /// factory so an in-memory hub can answer the spoke's HTTP (production builds a real
+    /// client), and a shortened heartbeat for tests. Spoke mode itself is chosen by the
+    /// AGENTHQ_HUB_URL environment, which InitializeAsync sets from SpokeHubUrl.</summary>
+    public string? SpokeHubUrl { get; init; }
+    public Func<string, HttpClient>? SpokeHttpClientFactory { get; init; }
+    public TimeSpan? SpokeHeartbeatInterval { get; init; }
+    /// <summary>Build the host but do not start it: an unstarted hub answers nothing — the
+    /// hub-down phase of the spoke degradation tests.</summary>
+    public bool DeferStart { get; init; }
+    /// <summary>Per-host logger override (a spoke fixture wants Debug-level forwarder
+    /// traces that the class-wide Warning logger would hide).</summary>
+    public Serilog.ILogger? HostLog { get; init; }
+    public async Task StartAppAsync()
+    {
+        await Host.StartAsync();
+        Client ??= Host.GetTestClient();
+    }
+
     public void SetEnvironment(string name, string? value)
     {
         if (!_savedEnvironment.ContainsKey(name)) _savedEnvironment[name] = Environment.GetEnvironmentVariable(name);
@@ -77,7 +96,7 @@ public class AgentHQApp : IAsyncLifetime
         await ZCode.InitializeAsync();
 
         Host = await StartAsync();
-        Client = Host.GetTestClient();
+        Client ??= Host.GetTestClient();
     }
 
     public async Task<WebApplication> StartAsync(string? worktreesRoot = null)
@@ -87,7 +106,11 @@ public class AgentHQApp : IAsyncLifetime
         var app = await AgentHqHost.BuildAsync(builder, new AgentHqOptions(AgentHqDbPath, ZCode.DbPath,
             StartWatchers: StartWatchers, DataDir: Path.Combine(RootDir, "data"), WorktreesRoot: worktreesRoot,
             DbProvider: DbProvider, PgConnStr: PgConnStr,
-            AdminUser: AdminUser, AdminPassword: AdminPassword, EdgeToken: EdgeToken), Log);
+            AdminUser: AdminUser, AdminPassword: AdminPassword, EdgeToken: EdgeToken,
+            SpokeHttpClientFactory: SpokeHttpClientFactory,
+            SpokeHeartbeatInterval: SpokeHeartbeatInterval,
+            SpokeHubUrl: SpokeHubUrl), HostLog ?? Log);
+        if (DeferStart) return app; // Client connects when StartAppAsync starts the host
         await app.StartAsync();
         return app;
     }
@@ -206,7 +229,8 @@ public sealed class XunitLogSink : Serilog.Core.ILogEventSink
 {
     private static readonly System.Collections.Concurrent.ConcurrentQueue<string> _lines = new();
 
-    public void Emit(Serilog.Events.LogEvent logEvent) => _lines.Enqueue(logEvent.RenderMessage());
+    public void Emit(Serilog.Events.LogEvent logEvent) => _lines.Enqueue(
+        logEvent.RenderMessage() + (logEvent.Exception is { } ex ? " :: " + ex : ""));
 
     /// <summary>Everything captured this process so far, clearing the buffer. Classes run in
     /// parallel, so lines from other classes may interleave.</summary>

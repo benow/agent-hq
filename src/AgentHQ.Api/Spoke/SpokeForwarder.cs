@@ -1,0 +1,480 @@
+using System.Net;
+using System.Text.Json;
+using System.Threading.Channels;
+using AgentHQ.Client;
+using AgentHQ.Core.Events;
+using AgentHQ.Core.Plans;
+using AgentHQ.Infrastructure.Events;
+using AgentHQ.Infrastructure.Services;
+using AgentHQ.Infrastructure.Stores;
+
+namespace AgentHQ.Api.Spoke;
+
+/// <summary>
+/// The spoke's up-link (distributed part 4): registration, heartbeat, and the event drain
+/// that replicates local outcomes to the hub.
+///
+/// The outbox is the local events table itself — no second table. The rows are append-only,
+/// seq-ordered, and committed transactionally with the change each describes, so a drain
+/// cursor over them has the crash-window guarantee the plan's outbox row wanted, without the
+/// duplicate store or the enqueue hook. The drain cursor is gap-free by construction: the
+/// hub's nextExpected only advances over applied deltas, so no row may ever be skipped —
+/// hub-machinery event types (release.available, commands.*) are prevented at their append
+/// sites in spoke mode, not filtered here.
+///
+/// Stage 1 carried the drain; the snapshot rebuild (hub wiped) is here; the SSE-first
+/// down-link with command execution lands with this effort's next stages.
+/// </summary>
+public sealed class SpokeForwarder
+{
+    /// <summary>Local cursor key in the worker state kv (per SQLite file, which is exactly
+    /// the spoke's working copy).</summary>
+    private const string CursorKey = "spoke.drain.cursor";
+
+    private readonly IEventStore _events;
+    private readonly IWorkerStore _workers;
+    private readonly IRepositoryStore _repos;
+    private readonly SpokeOptions _options;
+    private readonly Serilog.ILogger _log;
+    private readonly TimeSpan _heartbeatInterval;
+    private readonly Channel<long> _trigger = Channel.CreateUnbounded<long>(
+        new UnboundedChannelOptions { SingleReader = true });
+    private readonly DateTimeOffset _bootAt = DateTimeOffset.UtcNow;
+
+    private AgentHqClient? _client;
+    private string? _workerId;
+    private long _cursor;
+    private readonly SpokeSnapshotBuilder? _snapshots;
+    private readonly CancellationTokenSource _stop = new();
+    private readonly Func<HttpClient> _newHttpClient;
+    private readonly PlanService? _plans;
+    private readonly SemaphoreSlim _commandGate = new(1, 1);
+    private string? _token;
+    private int _commandsPending;
+    private bool _mustRegister;
+    private Task? _loop;
+    private Task? _sseLoop;
+
+    public SpokeForwarder(IEventStore events, IWorkerStore workers, IRepositoryStore repos,
+        SpokeOptions options, Serilog.ILogger logger, TimeSpan? heartbeatInterval = null,
+        SpokeSnapshotBuilder? snapshotBuilder = null, Func<HttpClient>? httpClientFactory = null,
+        PlanService? plans = null)
+    {
+        _events = events;
+        _workers = workers;
+        _repos = repos;
+        _options = options;
+        _log = logger.ForContext("Subsystem", "provider").ForContext<SpokeForwarder>();
+        _heartbeatInterval = heartbeatInterval ?? AgentHqContract.HeartbeatInterval;
+        _snapshots = snapshotBuilder;
+        _plans = plans;
+        // Injectable so tests can serve the hub URL from a fake handler; production builds
+        // the real client against the configured hub URL.
+        _newHttpClient = httpClientFactory ?? (() => new HttpClient { BaseAddress = new Uri(_options.HubUrl) });
+    }
+
+    /// <summary>Reactive drain signal: the local event store calls this after each commit.
+    /// Cheap by design — it only wakes the loop, which batches.</summary>
+    public Task OnLocalEventAsync(AgentHqEvent evt)
+    {
+        _trigger.Writer.TryWrite(evt.Seq);
+        return Task.CompletedTask;
+    }
+
+    public void Start(CancellationToken stopping)
+    {
+        // The stop must be a cancellation, not just a channel close: ReadAsync on a
+        // completed channel throws ChannelClosedException, which the loop's
+        // transient-failure catch would retry forever.
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(stopping, _stop.Token);
+        _loop = Task.Run(() => RunAsync(linked.Token));
+        _sseLoop = Task.Run(() => SseDownLinkAsync(linked.Token));
+    }
+
+    public async Task StopAsync()
+    {
+        _trigger.Writer.TryComplete();
+        _stop.Cancel();
+        foreach (var task in new[] { _loop, _sseLoop })
+            if (task is not null)
+                try { await task; } catch (OperationCanceledException) { }
+    }
+
+    // ---- the loop ----
+
+    private async Task RunAsync(CancellationToken ct)
+    {
+        _log.Information("spoke: forwarder starting — hub {HubUrl}, spoke name {Name}",
+            _options.HubUrl, _options.SpokeName);
+        var backoff = TimeSpan.FromSeconds(2);
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                if (_client is null)
+                {
+                    await TryPairAsync(ct);
+                    backoff = TimeSpan.FromSeconds(2);
+                }
+                if (_client is not null)
+                {
+                    await HeartbeatAsync(ct);
+                    await DrainAsync(ct);
+                    await RunCommandsAsync(ct);
+                    backoff = TimeSpan.FromSeconds(2);
+                }
+                // Reactive when events arrive; otherwise the next heartbeat at the interval.
+                using var tick = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                tick.CancelAfter(_heartbeatInterval);
+                try { await _trigger.Reader.ReadAsync(tick.Token); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { /* heartbeat tick */ }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                // The hook path never sees this: a hub outage degrades the spoke's up-link,
+                // never prompting (the loop retries with backoff and the heartbeat surfaces
+                // the outage as presence, per the degradation matrix).
+                _log.Warning(ex, "spoke: forwarder cycle failed against {HubUrl} — retrying in {Backoff}",
+                    _options.HubUrl, backoff);
+                try { await Task.Delay(backoff, ct); } catch (OperationCanceledException) { return; }
+                backoff = TimeSpan.FromSeconds(Math.Min(backoff.TotalSeconds * 2, 60));
+            }
+        }
+    }
+
+    // ---- pairing / registration ----
+
+    /// <summary>Pairing: adopt persisted credentials, or register fresh. A spoke that was
+    /// re-registered under a name the hub already owns (name collision) stays unpaired and
+    /// retries — the fix is pairing approval at the hub, not a second registration path.</summary>
+    private async Task TryPairAsync(CancellationToken ct)
+    {
+        var persisted = _options.LoadState();
+        var token = persisted?.Token
+                    ?? Environment.GetEnvironmentVariable("AGENTHQ_WORKER_TOKEN");
+        if (string.IsNullOrWhiteSpace(token))
+            return; // never paired and no token: idle; heartbeat-less presence is honest
+        var http = _newHttpClient();
+        var client = new AgentHqClient(http, token);
+        if (persisted is null || _mustRegister)
+        {
+            _mustRegister = false;
+            var repos = (await _repos.ListAsync()).Select(r => Path.GetFileName(r.RootPath.TrimEnd('/'))).ToArray();
+            var response = await client.RegisterAsync(
+                new RegisterRequest(_options.SpokeName, Environment.MachineName, _options.Version,
+                    [new Capability("plan-engine", repositories: repos)]), ct);
+            persisted = new SpokeOptions.WorkerState(response.workerId, token);
+            _options.SaveState(persisted);
+            _log.Information("spoke: registered with the hub as {WorkerId}", response.workerId);
+        }
+        _workerId = persisted.WorkerId;
+        _token = token;
+        _client = client;
+    }
+
+    // ---- heartbeat + startup reconcile ----
+
+    private long _hubLastAccepted;
+
+    /// <summary>Heartbeat, and the startup reconcile it feeds: never assume the hub still
+    /// holds this spoke's history. A hub with no state gets the bulk snapshot (the rebuild
+    /// path, overview criterion 8); only a spoke built without a snapshot builder holds.</summary>
+    private async Task HeartbeatAsync(CancellationToken ct)
+    {
+        HeartbeatResponse response;
+        try
+        {
+            response = await _client!.HeartbeatAsync(_workerId!, _options.Version, ct);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            // The hub no longer knows this worker — wiped or replaced (the rebuild case,
+            // overview criterion 8): re-register with the SAME persisted token (it is the
+            // pairing secret, re-seeded at the hub by the operator) and let the mid-log
+            // cursor trigger the snapshot rebuild on the next cycle. Deleting the state
+            // file here would forget the token and strand the spoke unpaired.
+            _log.Information("spoke: the hub does not know {WorkerId} — re-registering", _workerId);
+            _client = null;
+            _workerId = null;
+            _mustRegister = true;
+            await TryPairAsync(ct);
+            return;
+        }
+        _hubLastAccepted = response.lastAcceptedSeq;
+        _commandsPending = response.commandsPending;
+        if (response.lastAcceptedSeq == 0)
+        {
+            var lastLocal = await _events.LastSeqAsync();
+            if (lastLocal == 0) return; // fresh spoke, fresh hub: the drain starts from seq 0
+            if (await LoadCursorAsync() == 0)
+                return; // hub empty but we never drained anywhere: batches from seq 1 rebuild it
+            if (_snapshots is null)
+            {
+                _log.Warning(
+                    "spoke: the hub holds no event history for {WorkerId} while the local log reaches seq {LastLocal} — " +
+                    "the drain holds (no snapshot builder wired); pairing state at {StatePath}",
+                    _workerId, lastLocal, _options.StatePath);
+                return;
+            }
+            await RebuildHubAsync(ct);
+        }
+    }
+
+    /// <summary>The rebuild: bulk snapshot (rows + markdown + event tail), then pin the
+    /// drain cursor to the watermark the snapshot was cut at. Parity holds by construction —
+    /// the tail rides in the snapshot, so the hub's nextExpected lands at watermark+1, which
+    /// is the first batch the drain will send. A 409 means a repository name this spoke
+    /// claims is owned by another worker — a pairing problem only the hub can fix; hold
+    /// visibly. (Client 1.0.0 returns void; the cursor parity needs no response.)</summary>
+    private async Task RebuildHubAsync(CancellationToken ct)
+    {
+        var (snapshot, watermark) = await _snapshots!.BuildAsync(ct);
+        try
+        {
+            await _client!.SendSnapshotAsync(_workerId!, snapshot, ct);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Conflict)
+        {
+            _log.Warning(
+                "spoke: snapshot rejected — a repository name this spoke owns is registered to another worker; " +
+                "fix the collision at the hub before this spoke can replicate");
+            return;
+        }
+        _cursor = watermark;
+        await _workers.SetStateAsync(CursorKey, _cursor.ToString());
+        _log.Information(
+            "spoke: snapshot rebuilt the hub's view of {WorkerId} — cursor pinned to {Watermark}",
+            _workerId, watermark);
+    }
+
+    // ---- the drain ----
+
+    /// <summary>Drain everything above the cursor, in order, up to the watermark taken at
+    /// loop entry. Batches of 200 keep a long offline tail bounded. An ack advances the
+    /// cursor; an ahead-of-cursor reject rewinds to the hub's expected value and resends —
+    /// ack-lost resends and replays are no-ops on the hub by the origin key.</summary>
+    internal async Task DrainAsync(CancellationToken ct)
+    {
+        if (_client is null) return;
+        await LoadCursorAsync();
+        // The watermark is purely a batch bound (drain what existed at loop entry); the
+        // hub-has-no-state gate lives in the heartbeat check below.
+        var watermark = await _events.LastSeqAsync();
+        while (_cursor < watermark && !ct.IsCancellationRequested)
+        {
+            if (_hubLastAccepted == 0 && _cursor > 0)
+            {
+                _log.Warning("spoke: drain held — the hub has no history for {WorkerId}; waiting for snapshot rebuild",
+                    _workerId);
+                return;
+            }
+            var rows = (await _events.ReadSinceAsync(_cursor, limit: 200))
+                .Where(r => r.Seq <= watermark).ToList();
+            if (rows.Count == 0) return;
+            var deltas = rows.Select(ToDelta).ToArray();
+            var (ack, expected, status) = await _client.SendEventsAsync(
+                _workerId!, new EventsBatch(_cursor + 1, deltas), ct);
+            if (ack is not null)
+            {
+                _cursor = ack.nextExpected - 1;
+                await _workers.SetStateAsync(CursorKey, _cursor.ToString());
+            }
+            else if (expected is not null)
+            {
+                _log.Information("spoke: drain rewound to the hub cursor {Expected} (was {Cursor}) and resending",
+                    expected, _cursor + 1);
+                _cursor = expected.Value - 1;
+                await _workers.SetStateAsync(CursorKey, _cursor.ToString());
+            }
+            else
+            {
+                throw new AgentHqClientException(
+                    $"spoke: events batch rejected by the hub with {status} and no expected cursor; " +
+                    "check the contract version on both sides");
+            }
+        }
+    }
+
+    /// <summary>Loads the persisted drain cursor once (0 = fresh). _cursor is also the
+    /// written-through cache after every ack.</summary>
+    private async Task<long> LoadCursorAsync()
+    {
+        if (_cursor == 0)
+        {
+            var persisted = await _workers.GetStateAsync(CursorKey);
+            _cursor = persisted is string s && long.TryParse(s, out var v) ? v : 0;
+        }
+        return _cursor;
+    }
+
+
+    // ---- the down-link: command execution ----
+
+    /// <summary>Payload the hub enqueues for a routed /plan command: the exact prompt (one
+    /// vocabulary everywhere), the repository name to resolve it against, and the actor
+    /// passthrough — the original session id or identity, never the worker.</summary>
+    private sealed record PlanCommandPayload(string Prompt, string RepoName, string Actor, string ActorType,
+        bool Submit = false, string? Name = null, string? Slug = null, string? Markdown = null);
+
+    /// <summary>Claim and execute queued commands (the leased route; the SSE down-signal
+    /// makes this reactive in the next stage — the heartbeat's pending count is today's
+    /// trigger). Execution goes through PlanService — the same one path the hook feed uses —
+    /// with the envelope's actor as attribution, so history names the ORIGINAL actor and the
+    /// resulting local events replicate upward like any others. Redelivery is safe: the hub
+    /// dedupes results by id/hash, and a double-applied transition fails the state machine
+    /// visibly rather than corrupting anything.</summary>
+    private async Task RunCommandsAsync(CancellationToken ct)
+    {
+        if (_client is null || _plans is null) return;
+        // Both the SSE down-link and the heartbeat loop trigger claims; the lease makes a
+        // double claim harmless, the gate keeps the two loops from interleaving results.
+        if (!await _commandGate.WaitAsync(0, ct)) return;
+        try
+        {
+            if (_commandsPending == 0) return;
+            _log.Debug("spoke: claiming commands (pending={Pending})", _commandsPending);
+            var envelopes = await _client.ClaimCommandsAsync(_workerId!, waitSeconds: 0, ct);
+            _log.Debug("spoke: claimed {Count} envelope(s)", envelopes.Length);
+            foreach (var envelope in envelopes)
+            {
+                _log.Debug("spoke: executing {CommandId} ({Kind})", envelope.commandId, envelope.kind);
+                string? error = null;
+                var ok = true;
+            try
+            {
+                if (envelope.kind == AgentHqContract.CommandKindHealthCheck)
+                {
+                    // liveness: nothing to do, arriving here proves the loop works
+                }
+                else if (envelope.kind == AgentHqContract.CommandKindPlan)
+                {
+                    var payload = JsonSerializer.Deserialize<PlanCommandPayload>(
+                        envelope.payload.GetRawText(), new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })!;
+                    var repo = (await _repos.ListAsync())
+                        .FirstOrDefault(r => string.Equals(
+                            Path.GetFileName(r.RootPath.TrimEnd('/')), payload.RepoName, StringComparison.OrdinalIgnoreCase))
+                        ?? throw new InvalidOperationException($"repository '{payload.RepoName}' not found on this spoke");
+                    if (payload.Submit)
+                    {
+                        // Downward submit: the spoke writes the plan file (the tree is here)
+                        // and registers it — the same SubmitAsync the hub endpoint would run
+                        // if the files lived on the hub.
+                        var (created, _) = await _plans.SubmitAsync(repo,
+                            payload.Name ?? throw new InvalidOperationException("submit payload without a name"),
+                            payload.Markdown ?? throw new InvalidOperationException("submit payload without markdown"),
+                            string.IsNullOrWhiteSpace(payload.Slug) ? null : payload.Slug);
+                        _log.Information("spoke: routed submit created plan {Slug} at {File}",
+                            created.Slug, created.FilePath);
+                    }
+                    else
+                    {
+                        var command = PlanCommand.TryParse(payload.Prompt)
+                            ?? throw new InvalidOperationException($"unparseable command '{payload.Prompt}'");
+                        var actor = new TransitionActor(payload.ActorType, payload.Actor);
+                        var outcome = await _plans.ApplyCommandByFileAsync(repo, command, actor);
+                        if (outcome.Outcome is null)
+                            throw new InvalidOperationException(outcome.ResolveError ?? "command did not resolve");
+                    }
+                }
+                else
+                {
+                    throw new InvalidOperationException($"unsupported command kind '{envelope.kind}'");
+                }
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                error = ex.Message;
+                _log.Warning("spoke: command {CommandId} ({Kind}) failed — {Error}", envelope.commandId, envelope.kind, ex.Message);
+            }
+                _log.Debug("spoke: posting result for {CommandId} ok={Ok}", envelope.commandId, ok);
+                await _client.PostResultAsync(_workerId!, new CommandResult(
+                    envelope.commandId, ok, error, AgentHqClient.ResultHash(ok, error), DateTimeOffset.UtcNow), ct);
+            }
+        }
+        finally
+        {
+            _commandGate.Release();
+        }
+    }
+
+    /// <summary>The SSE-first down-link (contract rule 0): one GET /events stream with the
+    /// worker token; a commands.pending event triggers an immediate claim, so a
+    /// hub-originated command executes within a second of enqueue while the stream is
+    /// healthy. Last-Event-ID replays from the last seen cursor on reconnect. When the
+    /// stream drops, this loop retries with backoff and the heartbeat/long-poll path keeps
+    /// commands flowing — the fallback never depends on the stream.</summary>
+    private async Task SseDownLinkAsync(CancellationToken ct)
+    {
+        long lastEventId = 0;
+        var backoff = TimeSpan.FromSeconds(1);
+        while (!ct.IsCancellationRequested)
+        {
+            if (_client is null || _token is null)
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(1), ct); } catch (OperationCanceledException) { return; }
+                continue;
+            }
+            try
+            {
+                using var http = _newHttpClient();
+                using var request = new HttpRequestMessage(HttpMethod.Get, "/events");
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _token);
+                request.Headers.TryAddWithoutValidation("Accept", "text/event-stream");
+                if (lastEventId > 0)
+                    request.Headers.TryAddWithoutValidation("Last-Event-ID", lastEventId.ToString());
+                using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+                response.EnsureSuccessStatusCode();
+                backoff = TimeSpan.FromSeconds(1);
+                _log.Debug("spoke: SSE down-link connected");
+                var stream = await response.Content.ReadAsStreamAsync(ct);
+                using var reader = new StreamReader(stream);
+                string? eventType = null;
+                while (!reader.EndOfStream)
+                {
+                    var line = await reader.ReadLineAsync(ct);
+                    if (line is null) break;
+                    if (line.StartsWith("id: ") && long.TryParse(line[4..], out var id)) lastEventId = id;
+                    else if (line.StartsWith("event: ")) eventType = line[7..];
+                    else if (line.Length == 0)
+                    {
+                        if (eventType == AgentHqContract.EventTypeCommandsPending)
+                        {
+                            _log.Debug("spoke: SSE commands.pending at {Id} — claiming now", lastEventId);
+                            await RunCommandsAsync(ct);
+                        }
+                        eventType = null;
+                    }
+                }
+                _log.Information("spoke: SSE down-link ended cleanly — falling back to heartbeat polling");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                _log.Warning("spoke: SSE down-link dropped ({Message}) — reconnecting in {Backoff}; " +
+                             "the heartbeat long-poll keeps commands flowing meanwhile", ex.Message, backoff);
+            }
+            try { await Task.Delay(backoff, ct); } catch (OperationCanceledException) { return; }
+            backoff = TimeSpan.FromSeconds(Math.Min(backoff.TotalSeconds * 2, 30));
+        }
+    }
+
+    /// <summary>Local event → wire delta. actor comes from the payload when the appending
+    /// path recorded one (sessions, commands); otherwise empty — never the worker. The hub
+    /// enriches with workerId/originSeq on merge, which is the transportedBy record.</summary>
+    private EventDelta ToDelta(AgentHqEvent evt)
+    {
+        string actor = "";
+        if (evt.Payload.ValueKind == JsonValueKind.Object
+            && evt.Payload.TryGetProperty("actor", out var a) && a.ValueKind == JsonValueKind.String)
+            actor = a.GetString() ?? "";
+        return new EventDelta(evt.Seq, evt.Type, evt.At, actor, _workerId ?? "", evt.Payload);
+    }
+}
