@@ -52,6 +52,8 @@ public sealed class SpokeForwarder
     private string? _token;
     private int _commandsPending;
     private bool _mustRegister;
+    private bool _snapshotOnStart = true;
+    private bool wipedHolds() => _hubLastAccepted == 0 && _cursor > 0;
     private Task? _loop;
     private Task? _sseLoop;
 
@@ -206,22 +208,31 @@ public sealed class SpokeForwarder
         }
         _hubLastAccepted = response.lastAcceptedSeq;
         _commandsPending = response.commandsPending;
-        if (response.lastAcceptedSeq == 0)
+        // The contract's rule (rule 5), stated as the contract states it: on start, register
+        // then send the bulk snapshot. Projections (plans, history, sessions, lessons) travel
+        // ONLY in snapshots — deltas alone can never seed them — so EVERY start snapshots
+        // once, whether the hub is fresh, wiped, or mid-history. A wiped hub additionally
+        // reports lastAcceptedSeq 0 with a mid-log cursor and would otherwise hold.
+        var wiped = response.lastAcceptedSeq == 0;
+        if (_snapshotOnStart || wiped)
         {
+            _snapshotOnStart = false;
             var lastLocal = await _events.LastSeqAsync();
-            if (lastLocal == 0) return; // fresh spoke, fresh hub: nothing to say yet
-            // The contract's rule (rule 5): a hub with no state for this worker gets the
-            // bulk snapshot — projections (plans, history, sessions, lessons) travel ONLY
-            // in snapshots, so a first pairing must snapshot too, not just a wipe recovery.
+            if (lastLocal == 0) return; // fresh spoke: nothing to say yet
             if (_snapshots is null)
             {
                 _log.Warning(
-                    "spoke: the hub holds no event history for {WorkerId} while the local log reaches seq {LastLocal} — " +
-                    "the drain holds (no snapshot builder wired); pairing state at {StatePath}",
-                    _workerId, lastLocal, _options.StatePath);
+                    "spoke: no snapshot builder wired — projections cannot replicate; pairing state at {StatePath}",
+                    _options.StatePath);
                 return;
             }
             await RebuildHubAsync(ct);
+            return; // the snapshot pinned the cursor; the drain resumes from the next event
+        }
+        if (wipedHolds())
+        {
+            _log.Warning("spoke: drain held — the hub has no history for {WorkerId}; waiting for snapshot rebuild", _workerId);
+            return;
         }
     }
 
@@ -267,7 +278,7 @@ public sealed class SpokeForwarder
         var watermark = await _events.LastSeqAsync();
         while (_cursor < watermark && !ct.IsCancellationRequested)
         {
-            if (_hubLastAccepted == 0 && _cursor > 0)
+            if (wipedHolds())
             {
                 _log.Warning("spoke: drain held — the hub has no history for {WorkerId}; waiting for snapshot rebuild",
                     _workerId);

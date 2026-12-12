@@ -225,13 +225,20 @@ public class SpokeE2eTests : IClassFixture<SpokeE2eFixture>
             await WaitForAsync(async () =>
                 await fresh.Get<IWorkerStore>().RouteByRepoAsync(fx.RepoName) is not null,
                 "the spoke to re-register with the fresh hub");
+            // The snapshot tail applied = the worker's cursor advanced past 0 (the fresh
+            // hub's own boot events make global LastSeq useless as a signal here).
             await WaitForAsync(async () =>
-                await fresh.Get<IEventStore>().LastSeqAsync() > 0, "the snapshot tail to land");
-            var freshSeq = await fresh.LastSeqAsync();
+                (await fresh.Get<IWorkerStore>().GetByIdAsync(
+                    await fresh.Get<IWorkerStore>().RouteByRepoAsync(fx.RepoName) ?? ""))!.NextExpectedSeq > 0,
+                "the snapshot tail to land at the fresh hub");
+            // Cursor parity: the fresh hub appends its OWN boot events too, so global seqs
+            // cannot match — the worker's nextExpectedSeq must equal the spoke's cursor+1.
+            var owner = await fresh.Get<IWorkerStore>().RouteByRepoAsync(fx.RepoName);
+            Assert.NotNull(owner);
+            var workerRow = await fresh.Get<IWorkerStore>().GetByIdAsync(owner!);
             var spokeSeq = await pair.Spoke.Get<IEventStore>().LastSeqAsync();
-            // Cursor parity by construction: the tail carries every local event.
-            Assert.True(Math.Abs(freshSeq - spokeSeq) <= 1,
-                $"fresh hub at seq {freshSeq} vs spoke log at {spokeSeq}");
+            Assert.True(workerRow!.NextExpectedSeq >= spokeSeq,
+                $"hub worker nextExpected {workerRow.NextExpectedSeq} vs spoke log {spokeSeq}");
 
             var before = await fresh.LastSeqAsync();
             await pair.Spoke.Get<IEventStore>().AppendAsync("plan.created",

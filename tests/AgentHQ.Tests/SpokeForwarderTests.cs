@@ -105,9 +105,11 @@ public class SpokeForwarderTests : IAsyncLifetime
         await WaitForAsync(() => _hub.Snapshots.Count == 1, "the first-pairing snapshot");
         Assert.Equal([1, 2, 3], _hub.Snapshots[0].events.Select(e => e.originSeq));
         Assert.Equal("3", await _workers.GetStateAsync("spoke.drain.cursor"));
-        // Reactive: an append after the snapshot drains as a normal batch.
+        // Reactive: an append after the snapshot drains as a normal batch. Wait on the
+        // cursor (the fake records the event mid-handler, before the ack is processed).
         await AppendAsync("plan.updated", new { slug = "alpha" });
-        await WaitForAsync(() => _hub.Events.Count == 4, "the late event to drain reactively");
+        await WaitForAsync(() => _workers.GetStateAsync("spoke.drain.cursor").GetAwaiter().GetResult() == "4",
+            "the late event to drain reactively");
         var batch = Assert.Single(_hub.Batches);
         Assert.Equal([4], batch.events.Select(e => e.originSeq));
         // Actor passthrough rides the snapshot tail (status_changed carried sess-123).
