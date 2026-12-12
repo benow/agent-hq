@@ -24,6 +24,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE_DIR="${BASE_DIR:-$HOME/.local/share/agent-hq}"
 UNIT_BASE_DIR="${UNIT_BASE_DIR:-$BASE_DIR}"
 SERVICE="${SERVICE:-agent-hq}"
+# The laptop cutover renamed the unit to agent-hq-spoke.service: when this machine runs
+# as a spoke (its unit installed, the old hub unit disabled), default to the spoke so a
+# bare deploy never resurrects the disabled hub on top of it.
+if [ "$SERVICE" = "agent-hq" ] && [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agent-hq-spoke.service" ] \
+   && systemctl --user is-enabled agent-hq.service > /dev/null 2>&1; then
+  SERVICE="agent-hq-spoke"
+fi
 PORT="${AGENTHQ_PORT:-5317}"
 HEALTH="http://127.0.0.1:${PORT}/health"
 KEEP_RELEASES="${KEEP_RELEASES:-3}"
