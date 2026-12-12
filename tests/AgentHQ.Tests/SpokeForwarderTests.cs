@@ -94,23 +94,26 @@ public class SpokeForwarderTests : IAsyncLifetime
     private Task<AgentHqEvent> AppendAsync(string type, object payload) => _events.AppendAsync(type, payload);
 
     [Fact]
-    public async Task Drain_forwards_local_events_in_order_and_advances_the_cursor()
+    public async Task First_pairing_snapshots_the_hub_then_drains_reactively()
     {
         await AppendAsync("plan.created", new { slug = "alpha" });
         await AppendAsync("plan.status_changed", new { slug = "alpha", actor = "sess-123" });
         await AppendAsync("session.created", new { provider = "zcode" });
         StartForwarder(Options());
-        await WaitForAsync(() => _hub.Events.Count == 3, "all three events to drain");
-        var batch = Assert.Single(_hub.Batches);
-        // fromOriginSeq is the cursor: a fresh spoke sends from=0 with origins 1..3.
-        Assert.Equal(0, batch.fromOriginSeq);
-        Assert.Equal([1, 2, 3], batch.events.Select(e => e.originSeq));
-        Assert.Equal("sess-123", batch.events[1].actor);
-        Assert.Equal("w-test", batch.events[1].transportedBy);
+        // Fresh hub → bulk snapshot (rule 5): the tail carries the three events, projections
+        // ride along, cursor pins to the watermark.
+        await WaitForAsync(() => _hub.Snapshots.Count == 1, "the first-pairing snapshot");
+        Assert.Equal([1, 2, 3], _hub.Snapshots[0].events.Select(e => e.originSeq));
         Assert.Equal("3", await _workers.GetStateAsync("spoke.drain.cursor"));
-        // Reactive: an append after the drain flows without a heartbeat tick.
+        // Reactive: an append after the snapshot drains as a normal batch.
         await AppendAsync("plan.updated", new { slug = "alpha" });
         await WaitForAsync(() => _hub.Events.Count == 4, "the late event to drain reactively");
+        var batch = Assert.Single(_hub.Batches);
+        Assert.Equal([4], batch.events.Select(e => e.originSeq));
+        // Actor passthrough rides the snapshot tail (status_changed carried sess-123).
+        Assert.Equal("sess-123", _hub.Snapshots[0].events[1].actor);
+        Assert.Equal("w-test", _hub.Snapshots[0].events[1].transportedBy);
+        Assert.Equal("4", await _workers.GetStateAsync("spoke.drain.cursor"));
     }
 
     [Fact]
@@ -118,12 +121,16 @@ public class SpokeForwarderTests : IAsyncLifetime
     {
         await AppendAsync("plan.created", new { slug = "beta" });
         await AppendAsync("plan.updated", new { slug = "beta" });
-        _hub.RejectOnceWith = 0;
         StartForwarder(Options());
-        await WaitForAsync(() => _hub.Events.Count == 2, "both events to land after the rewind");
+        // First pairing snapshots; once the hub holds history, the reject path is exercised
+        // by forcing a rewind on the next real batch.
+        await WaitForAsync(() => _hub.Snapshots.Count == 1, "the first-pairing snapshot");
+        await AppendAsync("plan.status_changed", new { slug = "beta" });
+        _hub.RejectOnceWith = 3;
+        await WaitForAsync(() => _hub.Events.Count == 3, "the third event to land after the rewind");
         Assert.Contains(_hub.Rejects, r => r == 422);
-        // No duplication at the hub: two originSeqs, applied exactly once each.
-        Assert.Equal([1, 2], _hub.Events.Select(e => e.originSeq).Distinct().OrderBy(x => x));
+        // No duplication at the hub: snapshot tail + batch, each origin applied exactly once.
+        Assert.Equal([1, 2, 3], _hub.Events.Select(e => e.originSeq).Distinct().OrderBy(x => x));
     }
 
     [Fact]
@@ -204,7 +211,7 @@ public class SpokeForwarderTests : IAsyncLifetime
         // exactly once.
         await AppendAsync("plan.created", new { slug = "eps" });
         StartForwarder(Options());
-        await WaitForAsync(() => _hub.Events.Count == 1, "the first event to drain");
+        await WaitForAsync(() => _hub.Snapshots.Count == 1, "the first-pairing snapshot");
         _hub.FailAll = true;
         await AppendAsync("plan.status_changed", new { slug = "eps", actor = "sess-9" });
         await AppendAsync("plan.updated", new { slug = "eps" });
@@ -316,8 +323,9 @@ public class SpokeForwarderTests : IAsyncLifetime
                 return JsonOk("""{"workerId":"w-test","serverTime":"2026-01-01T00:00:00Z","contractVersion":"1"}""");
             }
             if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/heartbeat"))
+                // Server semantics: lastAcceptedSeq is 0 until the first accepted event.
                 return JsonOk($$"""
-                    {"lastAcceptedSeq":{{(EmptyHistory ? 0 : nextExpected - 1)}},"commandsPending":{{PendingCommands.Count}},"serverVersion":"1.0.0","contractVersion":"1"}
+                    {"lastAcceptedSeq":{{((EmptyHistory || Events.Count == 0) ? 0 : Events.Count)}},"commandsPending":{{PendingCommands.Count}},"serverVersion":"1.0.0","contractVersion":"1"}
                     """);
             if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith("/commands"))
             {

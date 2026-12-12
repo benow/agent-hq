@@ -209,9 +209,10 @@ public sealed class SpokeForwarder
         if (response.lastAcceptedSeq == 0)
         {
             var lastLocal = await _events.LastSeqAsync();
-            if (lastLocal == 0) return; // fresh spoke, fresh hub: the drain starts from seq 0
-            if (await LoadCursorAsync() == 0)
-                return; // hub empty but we never drained anywhere: batches from seq 1 rebuild it
+            if (lastLocal == 0) return; // fresh spoke, fresh hub: nothing to say yet
+            // The contract's rule (rule 5): a hub with no state for this worker gets the
+            // bulk snapshot — projections (plans, history, sessions, lessons) travel ONLY
+            // in snapshots, so a first pairing must snapshot too, not just a wipe recovery.
             if (_snapshots is null)
             {
                 _log.Warning(
@@ -232,7 +233,7 @@ public sealed class SpokeForwarder
     /// visibly. (Client 1.0.0 returns void; the cursor parity needs no response.)</summary>
     private async Task RebuildHubAsync(CancellationToken ct)
     {
-        var (snapshot, watermark) = await _snapshots!.BuildAsync(ct);
+        var (snapshot, watermark) = await _snapshots!.BuildAsync(_workerId!, ct);
         try
         {
             await _client!.SendSnapshotAsync(_workerId!, snapshot, ct);

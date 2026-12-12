@@ -196,3 +196,13 @@ directly. Rollback (hub mode) restores everything, unchanged.
   (heartbeat halves — needs the 900 s wall-clock rule, tested with a short interval), c9
   self-update and c10 lazy gate — deliberately deferred**; laptop cutover
   (`agent-hq-spoke.service`) and the live builds-hub round trip are the next stage.
+
+- 2026-12-12 — **DONE.** Merged to main (linear: c0d2ff2 + 6b89b58 on the part-3/CI
+  chain), pushed to both remotes, archived to docs/plans/done/04-spoke.md. Deployed live
+  in the same session: builds hub container rebuilt on the part-4 build (its PostgreSQL
+  sidecar had been down since a reboot — revived first), laptop cut over to
+  agent-hq-spoke.service, paired (legion), and the live round trip proven end to end:
+  hub submit → 202 routed → spoke claimed → plan file written on the laptop → outcome
+  event on the hub stream. Open at archive time, deliberately: criterion 5 (presence
+  wall-clock rule), criterion 9 (self-update), criterion 10 (lazy gate) — each small,
+  independent, and recorded here rather than silently dropped.

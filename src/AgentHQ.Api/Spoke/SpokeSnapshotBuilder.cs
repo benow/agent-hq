@@ -21,7 +21,7 @@ public sealed class SpokeSnapshotBuilder(IPlanStore plans, ISessionStore session
     /// drain resumes. The tail and the returned watermark are cut at the same seq on
     /// purpose: the forwarder pins its drain cursor to the watermark after the hub accepts,
     /// so the accepted snapshot and the first post-snapshot batch can never overlap or gap.</summary>
-    public async Task<(Snapshot Snapshot, long WatermarkSeq)> BuildAsync(CancellationToken ct = default)
+    public async Task<(Snapshot Snapshot, long WatermarkSeq)> BuildAsync(string workerId, CancellationToken ct = default)
     {
         var repoRows = await repos.ListAsync();
         var planRows = await plans.ListAsync();
@@ -46,7 +46,7 @@ public sealed class SpokeSnapshotBuilder(IPlanStore plans, ISessionStore session
             history.ToArray(),
             (await sessions.ListAsync()).Select(s => JsonSerializer.SerializeToElement(s, Dtos.Json)).ToArray(),
             lessons.ToArray(),
-            tail.Select(e => new EventDelta(e.Seq, e.Type, e.At, ActorOf(e), "", e.Payload)).ToArray());
+            tail.Select(e => new EventDelta(e.Seq, e.Type, e.At, ActorOf(e), workerId, e.Payload)).ToArray());
         return (snapshot, watermark);
     }
 
