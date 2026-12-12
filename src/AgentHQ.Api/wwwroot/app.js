@@ -799,14 +799,33 @@ async function registerRepo(event) {
 async function loadSpokes() {
   const res = await api("/workers");
   state.workers = res.workers || [];
+  // The lens (part 4): each spoke's plan projections ride /overview — show them under
+  // the presence row so a spoke's work is visible from the hub's dashboard.
+  let byWorker = new Map();
+  try {
+    const overview = await api("/overview");
+    for (const s of overview.spokes || []) byWorker.set(s.workerId, s);
+  } catch { /* presence still renders without the lens */ }
   const list = state.workers;
   $("#spokes-list").innerHTML = list.length
-    ? list.map((w) => `<li title="${escapeHtml(w.id)}">
+    ? list.map((w) => {
+        const spoke = byWorker.get(w.id);
+        const plans = (spoke && spoke.plans) || [];
+        const planList = plans.length
+          ? `<ul class="repos spoke-plans">${plans.map((p) => `<li>
+                <span class="st ${p.blocked ? "offline" : "online"}">${escapeHtml(STATUS_LABEL[p.status] || p.status)}</span>
+                <span class="name">${escapeHtml(p.name)}</span>
+                <span class="muted">${escapeHtml(p.repository || "")} · ${p.progress ? `${p.progress.checkedCount}/${p.progress.total}` : ""}</span>
+              </li>`).join("")}</ul>`
+          : `<span class="muted">no plans projected</span>`;
+        return `<li title="${escapeHtml(w.id)}">
         <span class="st ${w.online ? "online" : "offline"}">${w.online ? "online" : "offline"}</span>
         <span class="name">${escapeHtml(w.name || "(unregistered)")} · ${escapeHtml(w.machine || "?")} · v${escapeHtml(w.version || "?")}</span>
         <span class="muted">${escapeHtml((w.capabilities || []).map((c) => c.kind).join(", ") || "no capabilities")}</span>
         <span class="muted">${escapeHtml((w.repositories || []).join(", "))}</span>
-      </li>`).join("")
+        ${planList}
+      </li>`;
+      }).join("")
     : `<li class="muted">no spokes paired yet — create a pairing code below</li>`;
 }
 
