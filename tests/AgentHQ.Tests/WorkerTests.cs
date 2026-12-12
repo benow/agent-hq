@@ -8,6 +8,7 @@ using AgentHQ.Infrastructure;
 using AgentHQ.Infrastructure.Events;
 using AgentHQ.Infrastructure.Services;
 using AgentHQ.Infrastructure.Stores;
+using AgentHQ.Models;
 using Dapper;
 using Microsoft.AspNetCore.TestHost;
 using Xunit;
@@ -330,6 +331,45 @@ public class WorkerTests(WorkerFixture app) : IClassFixture<WorkerFixture>
     }
 
     // ---- command queue (rule 4) ----
+
+    /// <summary>The lens: a spoke's plan projections surface in /overview, and an action on
+    /// a projected plan id (absent from the hub store) routes to the owning spoke.</summary>
+    [Fact]
+    public async Task OverviewSurfacesSpokePlansAndActionsRouteByProjection()
+    {
+        var (client, _, workerId, _, repo) = await NewWorkerAsync();
+        var projection = new WorkerPlanRow
+        {
+            Id = "pl-proj-1", Slug = "spoke-plan", Name = "spoke plan",
+            RepositoryId = "-" + repo, FilePath = "/repos/x/docs/plans/spoke-plan.md",
+            Status = "submitted", Checked = 1, Total = 2
+        };
+        var snapshot = new Snapshot(
+            repos: [new SnapshotRepo(repo, "/repos/x")],
+            plans: [new SnapshotPlan(JsonSerializer.SerializeToElement(projection, Json), "# spoke plan")],
+            history: [], sessions: [], lessons: [], events: []);
+        (await client.PostAsJsonAsync($"/workers/{workerId}/snapshot", snapshot, Json))
+            .EnsureSuccessStatusCode();
+
+        var overview = await app.Client.GetFromJsonAsync<JsonElement>("/overview");
+        // The class fixture is shared: pick THIS worker's spoke entry, not a class-mate's.
+        var spoke = overview.GetProperty("spokes").EnumerateArray()
+            .First(w => w.GetProperty("workerId").GetString() == workerId);
+        var spokePlan = spoke.GetProperty("plans")
+            .EnumerateArray().First(p => p.GetProperty("slug").GetString() == "spoke-plan");
+        Assert.True(spokePlan.GetProperty("routed").GetBoolean());
+        Assert.Equal(repo, spokePlan.GetProperty("repository").GetString());
+
+        // An action on the PROJECTED id routes downward even though the hub store has no row.
+        var resp = await app.Client.PostAsJsonAsync("/plans/pl-proj-1/commands",
+            new { command = "start", by = "andy" }, Json);
+        Assert.Equal(HttpStatusCode.Accepted, resp.StatusCode);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>(Json);
+        Assert.Equal(workerId, body.GetProperty("workerId").GetString());
+        var envelopes = await app.Get<CommandQueueService>().ClaimAsync(workerId, 0, CancellationToken.None);
+        var envelope = Assert.Single(envelopes.Where(e => e.kind == AgentHqContract.CommandKindPlan));
+        Assert.Contains("start spoke-plan", envelope.payload.GetProperty("prompt").GetString());
+    }
 
     /// <summary>Part 4 routing: a UI /plan command on a spoke-owned repository queues
     /// downward (202 + envelope in the leased queue) instead of applying at the hub — the

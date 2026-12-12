@@ -284,6 +284,15 @@ public sealed class WorkerStorePg : IWorkerStore
         return (int)total;
     }
 
+    public async Task<IReadOnlyList<WorkerPlanRow>> ListPlansAsync(string? workerId = null)
+    {
+        await using var conn = await _db.OpenAsync();
+        var sql = "SELECT " + Columns.WorkerPlan + " FROM worker_plans";
+        if (workerId is not null) sql += " WHERE worker_id = @workerId";
+        sql += " ORDER BY updated_at DESC";
+        return (await conn.QueryAsync<WorkerPlanRow>(sql, new { workerId })).ToList();
+    }
+
     // ---- command queue ----
 
     public async Task<WorkerCommandRow> InsertCommandAsync(WorkerCommandRow row)

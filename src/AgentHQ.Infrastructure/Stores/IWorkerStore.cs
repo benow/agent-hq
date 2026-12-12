@@ -59,6 +59,9 @@ public interface IWorkerStore
         IReadOnlyList<WorkerLessonRow> lessons,
         IReadOnlyList<IncomingEvent> eventTail);
     Task<int> CountProjectionRowsAsync(string workerId);
+    /// <summary>The spoke's plan projections (the lens reads these); a null workerId lists
+    /// every spoke's plans.</summary>
+    Task<IReadOnlyList<WorkerPlanRow>> ListPlansAsync(string? workerId = null);
 
     // ---- command queue (rule 4) ----
     Task<WorkerCommandRow> InsertCommandAsync(WorkerCommandRow row);

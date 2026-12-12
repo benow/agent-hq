@@ -15,7 +15,8 @@ namespace AgentHQ.Api.Endpoints;
 public static class ApiEndpoints
 {
     public static async Task<IResult> Overview(
-        IRepositoryStore repos, IPlanStore plans, ISessionStore sessions, IEventStore events)
+        IRepositoryStore repos, IPlanStore plans, ISessionStore sessions, IEventStore events,
+        IWorkerStore workers)
     {
         var repositories = await repos.ListAsync();
         var byStatus = new Dictionary<string, object>();
@@ -40,10 +41,35 @@ public static class ApiEndpoints
             s.ExternalId, s.Title, s.RepositoryId, updated = s.Updated,
             status = SessionStore.DeriveStatus(s, DateTimeOffset.UtcNow)
         }).ToList();
+        // The lens includes the spokes: each spoke's plan projections (part 4), grouped by
+        // worker, alongside the hub's own store. The repository name rides the worker's
+        // repository claims — the projection's RepositoryId is the SPOKE-local repo id.
+        var spokes = new List<object>();
+        foreach (var w in await workers.ListAsync())
+        {
+            var wPlans = await workers.ListPlansAsync(w.Id);
+            if (wPlans.Count == 0) continue;
+            var claims = (await workers.ListReposAsync(w.Id)).Select(r => r.RepoName).ToList();
+            spokes.Add(new
+            {
+                workerId = w.Id, name = w.Name, online = WorkerService.IsOnline(w),
+                plans = wPlans.Select(p => new
+                {
+                    p.Id, p.Slug, p.Name, status = p.Status, priority = p.Priority,
+                    blocked = p.IsBlocked != 0, blockedReason = p.BlockedReason,
+                    progress = new { checkedCount = p.Checked, total = p.Total },
+                    repository = claims.FirstOrDefault(c =>
+                        p.RepositoryId.EndsWith(c, StringComparison.Ordinal)
+                        || p.RepositoryId.EndsWith("-" + c, StringComparison.Ordinal)) ?? p.RepositoryId,
+                    markdown = p.Markdown, routed = true
+                })
+            });
+        }
         return Results.Json(new
         {
             repositories = repositories.Select(r => new { r.Id, r.RootPath, r.IsDefaultBool }),
             plans = byStatus,
+            spokes,
             blocked,
             verificationQueue,
             recentSessions = recent,
@@ -334,7 +360,27 @@ public static class ApiEndpoints
             IRepositoryStore repos, PlanService svc, IWorkerStore workers, CommandQueueService queue) =>
         {
             var plan = await store.GetAsync(id);
-            if (plan is null) return Results.NotFound();
+            // Lens routing (part 4): a spoke-projected plan is not in the hub store — resolve
+            // it through the projection and route the command to the owning spoke, with the
+            // SPOKE's plan id in the prompt so the spoke resolves it locally.
+            if (plan is null)
+            {
+                var projection = (await workers.ListPlansAsync()).FirstOrDefault(p => p.Id == id);
+                if (projection is null) return Results.NotFound();
+                var spokeRepoName = (await workers.ListReposAsync(projection.WorkerId))
+                    .FirstOrDefault(c => projection.RepositoryId.EndsWith(c.RepoName, StringComparison.Ordinal)
+                                         || projection.RepositoryId.EndsWith("-" + c.RepoName, StringComparison.Ordinal))
+                    ?.RepoName ?? "";
+                var spokePrompt = $"/plan {req.Command} {projection.Slug}{(string.IsNullOrWhiteSpace(req.Note) ? "" : " " + req.Note)}";
+                var commandId = await queue.EnqueueAsync(AgentHqContract.CommandKindPlan, spokeRepoName,
+                    req.By ?? "andy", JsonSerializer.SerializeToElement(new
+                    {
+                        prompt = spokePrompt, repoName = spokeRepoName, slug = projection.Slug, actor = req.By ?? "andy",
+                        actorType = req.By == "openclaw" ? "openclaw" : "andy"
+                    }, Dtos.Json));
+                return Results.Accepted(null, new { ok = true, routed = true,
+                    workerId = projection.WorkerId, commandId });
+            }
             if (string.IsNullOrWhiteSpace(req.Command))
                 return Results.BadRequest(new { error = "command is required" });
             var repo = await repos.GetAsync(plan.RepositoryId);
