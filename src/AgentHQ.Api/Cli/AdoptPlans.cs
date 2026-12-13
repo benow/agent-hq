@@ -11,8 +11,9 @@ namespace AgentHQ.Api.Cli;
 /// `adopt-plans [rootPath]`: bootstrap a repository's drafted plan files into the store
 /// (part 4/8 — the spoke's REST writes are withheld, so a spoke bootstraps through this).
 /// Registers the repository if missing, starts nothing (no watchers in a CLI run — the
-/// service adopts them live next start), and adopts every markdown file in docs/plans
-/// (top level and one directory deep) that is not already registered. Skips lessons.md.
+/// service adopts them live next start), and adopts every markdown file under docs/plans
+/// at any depth (SearchOption.AllDirectories) that is not already registered. Skips
+/// lessons.md. The watcher adoption backstop (PlanService) mirrors these rules live.
 /// </summary>
 public static class AdoptPlans
 {
@@ -78,7 +79,7 @@ public static class AdoptPlans
                     await plansStore.SetStatusAsync(existing.Id, inferredStatus);
                     refreshed++;
                 }
-                await StampTimes(db, existing.Id, mtime);
+                await plansStore.StampTimesAsync(existing.Id, new DateTimeOffset(mtime).ToUnixTimeMilliseconds());
             }
             catch (Exception ex)
             {
@@ -88,16 +89,5 @@ public static class AdoptPlans
         }
         Console.WriteLine($"adopt-plans: {adopted} adopted, {refreshed} status-refreshed, {skipped} skipped in {Path.GetFileName(rootPath.TrimEnd('/'))}");
         return 0;
-    }
-
-    /// <summary>Backdates a plan row to its file's mtime (direct update — the CLI is the
-    /// projection bootstrap, not a lifecycle actor).</summary>
-    private static async Task StampTimes(AgentHqDb db, string planId, DateTimeOffset mtime)
-    {
-        var ms = mtime.ToUnixTimeMilliseconds();
-        await using var conn = db.Open();
-        await Dapper.SqlMapper.ExecuteAsync(conn,
-            "UPDATE plans SET created_at = MIN(created_at, @ms), updated_at = @ms WHERE id = @id",
-            new { ms, id = planId });
     }
 }

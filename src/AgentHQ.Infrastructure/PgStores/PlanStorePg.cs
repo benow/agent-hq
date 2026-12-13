@@ -212,6 +212,15 @@ public sealed class PlanStorePg(AgentHqPgDb db) : IPlanStore
             new { id, status, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
     }
 
+    /// <summary>Mirror of the SQLite StampTimesAsync (LEAST replaces MIN).</summary>
+    public async Task StampTimesAsync(string id, long mtimeMs)
+    {
+        await using var conn = await db.OpenAsync();
+        await conn.ExecuteAsync(
+            "UPDATE plans SET created_at = LEAST(created_at, @mtimeMs), updated_at = @mtimeMs WHERE id = @id",
+            new { id, mtimeMs });
+    }
+
     public async Task SetBlockedAsync(string id, bool blocked, string? reason)
     {
         await using var conn = await db.OpenAsync();

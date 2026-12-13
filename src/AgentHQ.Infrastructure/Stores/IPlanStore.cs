@@ -22,6 +22,9 @@ public interface IPlanStore
     Task<PlanRow?> UpdateContentAsync(string id, string contentHash, PlanProgress progress, bool externalEdit);
     Task UpdateMetaAsync(string id, long? priority = null, string? sessionExternalId = null);
     Task SetStatusAsync(string id, string status);
+    /// <summary>Adoption bootstrap: backdate a freshly registered row to its file's mtime
+    /// (created_at keeps the earlier value; no history row — adoption is not a transition).</summary>
+    Task StampTimesAsync(string id, long mtimeMs);
     Task SetBlockedAsync(string id, bool blocked, string? reason);
     Task SetImplementedByAsync(string id, string? sessionId);
     Task AddBlockAsync(string planId, string reason, string actor);

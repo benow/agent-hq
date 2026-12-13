@@ -128,6 +128,28 @@ public class E2eSimulationTests(AgentHQApp app) : IClassFixture<AgentHQApp>
     }
 
     [Fact]
+    public async Task ColdDraftAdoptionReachesTheOverviewProjection()
+    {
+        // Registration-gap cluster (D2): a session drafts a plan file and issues /plan start
+        // on it cold — no submit, no adopt CLI — and the /overview projection shows the plan,
+        // refining and attributed to the issuing session.
+        await app.RegisterRepositoryAsync();
+        var file = Path.Combine(app.PlansDir, "cold-e2e.md");
+        await File.WriteAllTextAsync(file, AgentHQApp.PlanMarkdown("E2E cold draft"));
+        var before = await app.LastSeqAsync();
+
+        var start = await app.HookAsync("sess1", "/plan start cold-e2e");
+        Assert.Equal(200, (int)start.StatusCode);
+        await app.WaitForEventAsync("plan.status_changed", before);
+
+        var overview = await app.Client.GetFromJsonAsync<JsonElement>("/overview");
+        var refining = overview.GetProperty("plans").GetProperty("refining");
+        Assert.Contains(refining.EnumerateArray(), p =>
+            p.GetProperty("slug").GetString() == "cold-e2e"
+            && p.GetProperty("session").GetString() == "sess1");
+    }
+
+    [Fact]
     public async Task StartedPlanLinksItsSessionInTheOverviewRegistry()
     {
         // C3 (sessions/now truth cluster): /plan start fed through the real hook feed must

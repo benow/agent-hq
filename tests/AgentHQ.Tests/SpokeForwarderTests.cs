@@ -266,8 +266,7 @@ public class SpokeForwarderTests : IAsyncLifetime
 
     [Fact]
     public async Task Routed_submit_creates_the_plan_file_and_registers_it()
-    {
-        // The hub cannot write files on a spoke-owned repository: a markdown submit queues
+    {        // The hub cannot write files on a spoke-owned repository: a markdown submit queues
         // downward and the spoke writes + registers the plan (part 4 submit routing).
         var repo = await _repos.RegisterAsync(Path.Combine(_dir, "repo-two"), "local", null);
         var planService = new PlanService(new PlanStore(_db), _repos, _events, Serilog.Log.Logger);
@@ -284,6 +283,46 @@ public class SpokeForwarderTests : IAsyncLifetime
         Assert.NotNull(plan);
         Assert.True(File.Exists(plan!.FilePath), "the spoke wrote the plan file");
         Assert.Equal("downward plan", plan.Name);
+    }
+
+    [Fact]
+    public async Task LocalAdoptionRefreshesTheHubProjectionReactively()
+    {
+        // Registration-gap cluster C2/V5: the hub's worker_plans refresh ONLY via snapshots,
+        // so the loop must wake for the debounced refresh itself — the old code slept on the
+        // full heartbeat and a single status change sat dirty for up to 300 s. Here the
+        // heartbeat is ten minutes: the second snapshot can only arrive through the reactive
+        // tick, and it must carry the plan the watcher adopted (slug + row), within seconds.
+        var repo = await _repos.RegisterAsync(Path.Combine(_dir, "repo-adopt"), "local", null);
+        var store = new PlanStore(_db);
+        var planService = new PlanService(store, _repos, _events, Serilog.Log.Logger);
+        planService.StartWatcher(repo);
+        // A spoke with a completely empty log never snapshots at startup ("nothing to say
+        // yet") — seed one event so the first pairing produces the baseline snapshot.
+        await AppendAsync("session.created", new { provider = "zcode" });
+        StartForwarder(Options(), interval: TimeSpan.FromMinutes(10));
+        // The host wires events.Published → forwarder.OnLocalEventAsync (the reactive drain
+        // signal); this bare store harness must wire it the same way or nothing is reactive.
+        _events.Published += _forwarder!.OnLocalEventAsync;
+        await WaitForAsync(() => _hub.Snapshots.Count == 1, "the first-pairing snapshot", seconds: 10);
+
+        var file = Path.Combine(_dir, "repo-adopt", "docs", "plans", "adopted-live.md");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        await File.WriteAllTextAsync(file, "# adopted\n\n## Goal\nnone\n");
+
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        Snapshot? refreshed = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            refreshed = _hub.Snapshots.FirstOrDefault(s => s.plans.Any(p =>
+                p.plan.TryGetProperty("slug", out var slug) && slug.GetString() == "adopted-live"));
+            if (refreshed is not null) break;
+            await Task.Delay(50);
+        }
+        Assert.True(refreshed is not null,
+            $"no reactive projection refresh within 15 s; snapshots: {_hub.Snapshots.Count}; " +
+            $"log: {string.Join(" | ", XunitLogSink.Drain().TakeLast(10))}");
+        Assert.True(_hub.Snapshots.Count >= 2, "the refresh must be a second snapshot, not the first");
     }
 
     /// <summary>The hub side of the v1 wire contract, minimally mirrored: the three-case

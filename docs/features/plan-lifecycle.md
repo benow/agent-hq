@@ -65,6 +65,11 @@ files (`01-…md`, `02-…md`) sit beside it.
   deletion.
 - `/plan` commands resolve a directory path the same as a flat one:
   `/plan:start docs/plans/<name>/00-OVERVIEW.md`.
+- The watcher adoption backstop adopts an unregistered plan directory at its
+  alphabetically-first file — which becomes the umbrella — no matter which file was written
+  last. A file added to an already-adopted directory stays an unregistered sibling, tracked
+  by the umbrella's aggregate; register it explicitly (`POST /plans` with `filePath`) when it
+  should track itself.
 
 ## States
 
@@ -261,10 +266,24 @@ also resolves when the prompt is typed inside a ZCode worktree
 
 Two behaviours are worth knowing because they are easy to trip over:
 
-- **Only registered plans are acted on.** A file that exists under `docs/plans/` but was never
-  submitted to Agent HQ is rejected, with a `hook.rejected` event carrying the prompt.
+- **A real file is adopted, not rejected (registration-gap close).** A `/plan` command naming a
+  markdown file that exists under the repository's plans directory but was never registered
+  adopts it first (a `plan.created` event, no history row), then applies the command. A direct
+  subdirectory of the plans directory adopts its alphabetically-first markdown (the
+  `00-OVERVIEW.md` convention). A file adopted through the hook path carries the adopting
+  session: a work command links it as always, and a non-work command links it at adoption
+  time. What is still rejected with a `hook.rejected` event: a path that does not exist, sits
+  outside the plans directory, or is `lessons.md` — never adopted by any path.
+- **The watcher adopts what nobody registered.** A markdown file freshly written under
+  `docs/plans/` with no registered row is adopted by the plan watcher: `lessons.md` never, a
+  file under a `done/` directory registers with status `done`, timestamps are backdated to the
+  file's mtime, and the row carries `session: null` — visible truth over invented attribution;
+  ownership is claimed or linked later. A file inside an already-registered plan directory is
+  not adopted: the directory's aggregator already tracks it. A derived-slug collision
+  registers under a `-2` suffix and the warning (requested slug, chosen slug, file) rides the
+  command response and the `plan.created` payload.
 - **An ambiguous argument is rejected.** If `<file>` resolves to more than one plan, nothing
-  moves and the rejection says how many matched.
+  moves and the rejection names every match.
 
 ## What makes a claim credible
 

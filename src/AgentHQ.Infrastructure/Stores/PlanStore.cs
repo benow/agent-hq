@@ -231,6 +231,17 @@ public sealed class PlanStore : IPlanStore
             new { id, status, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
     }
 
+    /// <summary>The adopt CLI's mtime backdate, shared with the watcher adoption path
+    /// (one SQL shape, both callers): created_at keeps the earlier value, updated_at becomes
+    /// the file's mtime.</summary>
+    public async Task StampTimesAsync(string id, long mtimeMs)
+    {
+        await using var conn = _db.Open();
+        await conn.ExecuteAsync(
+            "UPDATE plans SET created_at = MIN(created_at, @mtimeMs), updated_at = @mtimeMs WHERE id = @id",
+            new { id, mtimeMs });
+    }
+
     public async Task SetBlockedAsync(string id, bool blocked, string? reason)
     {
         await using var conn = _db.Open();

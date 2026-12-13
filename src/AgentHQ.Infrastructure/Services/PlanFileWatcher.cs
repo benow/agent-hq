@@ -18,6 +18,7 @@ public sealed class PlanDirWatcher : IDisposable
     private readonly IPlanStore _plans;
     private readonly Func<PlanRow, Task> _onExternalChange;
     private readonly Func<string, string, Task>? _onMoved;
+    private readonly Func<string, Task>? _onUnregisteredFile;
     private readonly Serilog.ILogger _log;
     private readonly TimeSpan _debounce;
     private FileSystemWatcher? _fsw;
@@ -25,12 +26,13 @@ public sealed class PlanDirWatcher : IDisposable
 
     public PlanDirWatcher(RepositoryRow repo, IPlanStore plans,
         Func<PlanRow, Task> onExternalChange, TimeSpan? debounce = null, Serilog.ILogger? logger = null,
-        Func<string, string, Task>? onMoved = null)
+        Func<string, string, Task>? onMoved = null, Func<string, Task>? onUnregisteredFile = null)
     {
         _repo = repo;
         _plans = plans;
         _onExternalChange = onExternalChange;
         _onMoved = onMoved;
+        _onUnregisteredFile = onUnregisteredFile;
         _debounce = debounce ?? TimeSpan.FromMilliseconds(500);
         _log = (logger ?? Serilog.Log.ForContext<PlanDirWatcher>()).ForContext("Subsystem", "plans");
     }
@@ -75,6 +77,29 @@ public sealed class PlanDirWatcher : IDisposable
             }
             if (!File.Exists(fullPath)) return;
             var all = await _plans.ListAsync(repoId: _repo.Id);
+            // Adoption backstop (registration-gap cluster): a markdown file with no
+            // registered row goes to the host's adoption callback instead of being skipped
+            // silently. Inside the self-write settle window it waits the window out first
+            // (a submit's own file write must not be adopted) and then re-checks the
+            // registration — standing down entirely would strand any file written while a
+            // submit's window was open. Adoption is idempotent by path, so a lost race
+            // against the submit's insert is a no-op, never a duplicate row.
+            if (_onUnregisteredFile is not null && !IsRegisteredAt(all, fullPath))
+            {
+                if (DateTime.UtcNow < _settleUntilUtc)
+                {
+                    var remaining = _settleUntilUtc - DateTime.UtcNow;
+                    if (remaining > _debounce) remaining = _debounce;
+                    await Task.Delay(remaining);
+                    if (!File.Exists(fullPath)) return;
+                    all = await _plans.ListAsync(repoId: _repo.Id);
+                }
+                if (!IsRegisteredAt(all, fullPath))
+                {
+                    await _onUnregisteredFile(fullPath);
+                    return;
+                }
+            }
             var affected = AffectedPlans(all, fullPath, PlansDirAbsolute);
             if (affected.Count == 0) return;
 
@@ -193,6 +218,12 @@ public sealed class PlanDirWatcher : IDisposable
         all.FirstOrDefault(p =>
             string.Equals(p.FilePath, fullPath, StringComparison.OrdinalIgnoreCase))
         ?? all.FirstOrDefault(p => Path.GetFileName(p.FilePath) == Path.GetFileName(fullPath));
+
+    /// <summary>Exact-path registration check for the adoption backstop — no filename
+    /// fallback, unlike <see cref="MatchPlan"/>: an unregistered file whose name coincides
+    /// with a registered row's filename elsewhere in the tree must still be adoptable.</summary>
+    private static bool IsRegisteredAt(IReadOnlyList<PlanRow> all, string fullPath) =>
+        all.Any(p => string.Equals(p.FilePath, fullPath, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Within a plan directory (a direct subdirectory of the plans directory that is not

@@ -92,7 +92,7 @@ a duplicate event (missed NoteSelfWrite) or a lost external edit (skipped hash u
 
 | Watcher | Covers | Trigger | Then |
 |---|---|---|---|
-| `PlanDirWatcher` | `<repo>/docs/plans/**/*.md`, **recursive** (multi-file plans; 64 KB buffer) | changed / created / renamed / deleted | 500 ms debounce → hash → external edit bumps version + emits `plan.updated`; `lessons.md` re-indexes instead |
+| `PlanDirWatcher` | `<repo>/docs/plans/**/*.md`, **recursive** (multi-file plans; 64 KB buffer) | changed / created / renamed / deleted | 500 ms debounce → hash → external edit bumps version + emits `plan.updated`; `lessons.md` re-indexes instead; an unregistered file goes to the adoption callback |
 | `ZCodeDbWatcher` | `db.sqlite*` in the ZCode db directory | changed / created / renamed | 500 ms debounce → `PRAGMA data_version` → only if changed, run the session diff |
 
 - **`data_version` is per-connection.** The probe connection is opened once and held for the
@@ -112,6 +112,26 @@ a duplicate event (missed NoteSelfWrite) or a lost external edit (skipped hash u
   (see docs/features/plan-lifecycle.md, "Multi-file plans"). Recursive watching pairs a move
   into `done/` into one Renamed event (no Deleted for the source) — the archive re-point
   hangs off both the rename and the delete.
+
+### Watcher adoption (registration-gap cluster)
+
+- The watcher calls `onUnregisteredFile` (wired by `PlanService.StartWatcher`) for any
+  markdown file whose **exact path** has no registered row — no filename fallback here, or a
+  file coincidentally named like a registered row could never be adopted.
+- Inside the self-write settle window (`NoteSelfWrite`) the handler **waits the window out
+  and re-checks**, it does not stand down: standing down strands any file written while a
+  submit's window was open. After the wait it re-checks `FindByFilePathAsync` — adoption is
+  idempotent by path, so a lost race against a submit's insert is a no-op.
+- `PlanService.AdoptUnregisteredFileAsync` holds the rules: outside the plans directory or
+  `lessons.md` → Debug log, no adoption; a file in an **already-registered plan directory** →
+  skip (the aggregator covers it — adopting it would tear it out of the aggregate); an
+  **unregistered plan directory** → adopt its alphabetically-first markdown regardless of
+  which file triggered (event order must not choose the umbrella); `done/` and deep paths →
+  adopt the file itself, `done/` also `SetStatusAsync("done")` — no history row (adoption is
+  a projection bootstrap, not a lifecycle actor).
+- **`StampTimesAsync` on `IPlanStore`** (both dialects; `LEAST` in Pg) is the shared mtime
+  backdate — the adopt CLI and the watcher path call the same SQL. Never copy the
+  `MIN(created_at, @mtimeMs)` shape again.
 
 ### Watch out for recursive loops
 

@@ -38,6 +38,12 @@ In tests (and any embedded host), spoke mode can be chosen explicitly through
   `lastAcceptedSeq == 0` + a non-empty local log + a non-zero cursor → bulk snapshot
   (repos, plans **with markdown**, history, sessions, lessons, event tail). A zero cursor
   (fresh spoke) just drains from seq 1.
+- **Projection refresh**: the hub's board and lens (worker projections) travel only in
+  snapshots, so plan/session events also mark the projections dirty and the loop re-snapshots
+  after a 5 s quiet period. The loop's idle wait is bounded by that refresh deadline — not by
+  the heartbeat alone — so an adoption on the spoke is on the hub board within ~10 s without
+  waiting for the next event or the 300 s heartbeat
+  (`SpokeForwarderTests.LocalAdoptionRefreshesTheHubProjectionReactively`).
 - **SSE-first down-link** (contract rule 0): one `GET /events` stream with the worker
   token; `commands.pending` triggers an immediate (gated) claim; `Last-Event-ID` replays on
   reconnect; backoff 1→30 s. The heartbeat long-poll claim loop is the fallback and never

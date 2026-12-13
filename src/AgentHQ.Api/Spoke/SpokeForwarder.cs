@@ -31,6 +31,12 @@ public sealed class SpokeForwarder
     /// the spoke's working copy).</summary>
     private const string CursorKey = "spoke.drain.cursor";
 
+    /// <summary>Quiet period after the last plan/session event before the projection
+    /// re-snapshot fires. The hub's worker_plans refresh ONLY via snapshots, so this quiet
+    /// period bounds how far the hub board can lag a status change — the registration-gap
+    /// cluster's acceptance bar is ~10 s, so it must stay well under the 300 s heartbeat.</summary>
+    internal static readonly TimeSpan ProjectionRefreshQuiet = TimeSpan.FromSeconds(5);
+
     private readonly IEventStore _events;
     private readonly IWorkerStore _workers;
     private readonly IRepositoryStore _repos;
@@ -130,11 +136,11 @@ public sealed class SpokeForwarder
                     await HeartbeatAsync(ct);
                     await DrainAsync(ct);
                     await RunCommandsAsync(ct);
-                    // Debounced projection refresh: 30 s after the last plan/session change,
-                    // re-snapshot so the hub's lens never lags more than a minute.
+                    // Debounced projection refresh: after the quiet period following the last
+                    // plan/session change, re-snapshot so the hub's board and lens follow.
                     if (_projectionsDirtyAt != default
-                        && DateTimeOffset.UtcNow - _projectionsDirtyAt > TimeSpan.FromSeconds(30)
-                        && DateTimeOffset.UtcNow - _lastSnapshotAt > TimeSpan.FromSeconds(30)
+                        && DateTimeOffset.UtcNow - _projectionsDirtyAt > ProjectionRefreshQuiet
+                        && DateTimeOffset.UtcNow - _lastSnapshotAt > ProjectionRefreshQuiet
                         && _snapshots is not null)
                     {
                         _projectionsDirtyAt = default;
@@ -143,11 +149,15 @@ public sealed class SpokeForwarder
                     }
                     backoff = TimeSpan.FromSeconds(2);
                 }
-                // Reactive when events arrive; otherwise the next heartbeat at the interval.
+                // Reactive when events arrive; otherwise the earlier of the next heartbeat or
+                // the moment the debounced projection refresh falls due. Without that second
+                // bound the refresh could only run inside an iteration — i.e. on the NEXT
+                // event or at the heartbeat, which is the staleness the hub board showed
+                // (a single status change then sat dirty for up to a full heartbeat).
                 using var tick = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                tick.CancelAfter(_heartbeatInterval);
+                tick.CancelAfter(NextTickDelay());
                 try { await _trigger.Reader.ReadAsync(tick.Token); }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { /* heartbeat tick */ }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { /* scheduled tick */ }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -164,6 +174,21 @@ public sealed class SpokeForwarder
                 backoff = TimeSpan.FromSeconds(Math.Min(backoff.TotalSeconds * 2, 60));
             }
         }
+    }
+
+    /// <summary>How long the loop may sleep between iterations: the heartbeat interval,
+    /// shortened to the moment the debounced projection refresh falls due when projections
+    /// are dirty. Never below a millisecond — a past-due refresh wakes the loop at once,
+    /// without spinning.</summary>
+    private TimeSpan NextTickDelay()
+    {
+        if (_snapshots is null || _projectionsDirtyAt == default) return _heartbeatInterval;
+        var quietAt = _projectionsDirtyAt + ProjectionRefreshQuiet;
+        var lastSnapshotAt = _lastSnapshotAt + ProjectionRefreshQuiet;
+        var fireAt = quietAt > lastSnapshotAt ? quietAt : lastSnapshotAt;
+        var dueIn = fireAt - DateTimeOffset.UtcNow;
+        if (dueIn >= _heartbeatInterval) return _heartbeatInterval;
+        return dueIn > TimeSpan.FromMilliseconds(1) ? dueIn : TimeSpan.FromMilliseconds(1);
     }
 
     // ---- pairing / registration ----

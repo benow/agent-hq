@@ -156,18 +156,23 @@ public class PlanLifecycleIntegrationTests(AgentHQApp app) : IClassFixture<Agent
     }
 
     [Fact]
-    public async Task UnregisteredPlanFileIsNeverActedOn()
+    public async Task StrayDraftIsAdoptedVisiblyAndTheFileIsNeverRewritten()
     {
-        // A plan-shaped file that exists in docs/plans/ but was never submitted is not a plan.
+        // Registration-gap cluster (supersedes UnregisteredPlanFileIsNeverActedOn): a
+        // plan-shaped file that exists in docs/plans/ but was never submitted IS adopted by
+        // the command path — visible as plan.created, attributed to the issuing session —
+        // and the file itself is never rewritten (adoption registers, it does not edit).
+        // A path that does not exist still rejects (see RegistrationGapTests).
         await app.RegisterRepositoryAsync();
-        await File.WriteAllTextAsync(Path.Combine(app.PlansDir, "stray.md"), AgentHQApp.PlanMarkdown());
+        var markdown = AgentHQApp.PlanMarkdown();
+        await File.WriteAllTextAsync(Path.Combine(app.PlansDir, "stray.md"), markdown);
         var seq = await app.LastSeqAsync();
         var resp = await app.HookAsync("sess1", "/plan start docs/plans/stray.md");
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, resp.StatusCode);
-        await app.WaitForEventAsync("hook.rejected", seq);
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        await app.WaitForEventAsync("plan.created", seq);
         var plans = await app.Client.GetFromJsonAsync<JsonElement>("/plans");
-        Assert.DoesNotContain(plans.EnumerateArray(), p => p.GetProperty("slug").GetString() == "stray");
-        Assert.Equal(AgentHQApp.PlanMarkdown(), await File.ReadAllTextAsync(Path.Combine(app.PlansDir, "stray.md")));
+        Assert.Contains(plans.EnumerateArray(), p => p.GetProperty("slug").GetString() == "stray");
+        Assert.Equal(markdown, await File.ReadAllTextAsync(Path.Combine(app.PlansDir, "stray.md")));
     }
 
     [Fact]

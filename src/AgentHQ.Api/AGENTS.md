@@ -75,6 +75,13 @@ The order is the contract:
    unknown. This race-handling is why a fast `/plan` right after a session starts still attributes.
 4. Parse `/plan <cmd> <file>`; non-matching prompts return `{ok:true, matched:false}` and are ignored.
 5. Apply the command; resolve errors and rule refusals return `422` **and** record `hook.rejected`.
+   Step 5 is where the registration gap closes: the shared resolver
+   (`PlanService.ApplyCommandByFileAsync`) adopts an argument that names a real markdown file
+   (or a direct plans subdirectory's alphabetically-first file) before rejecting it — the
+   rejection now covers only paths that do not exist, sit outside the plans directory, or are
+   `lessons.md`. Adoption links the adopting session for non-work commands (work commands link
+   in `ApplyCommandAsync` as before); a derived-slug collision registers under a suffix and
+   the warning rides the response and `plan.created`.
 
 **Every rejection path calls `RejectAsync`** — the event is how "I ran `/plan` and nothing happened"
 is diagnosed. A new failure mode added here must record one too.

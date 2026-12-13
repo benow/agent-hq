@@ -64,9 +64,89 @@ public sealed class PlanService
                 version = plan.Version, progress = new { checkedCount = plan.Checked, total = plan.Total },
                 reason = "external-edit"
             });
-        }, onMoved: (from, to) => HandleArchiveMoveAsync(repo, from, to));
+        }, onMoved: (from, to) => HandleArchiveMoveAsync(repo, from, to),
+           onUnregisteredFile: path => AdoptUnregisteredFileAsync(repo, path));
         watcher.Start();
         _watchers[repo.Id] = watcher;
+    }
+
+    /// <summary>
+    /// The watcher adoption backstop (registration-gap cluster B1/B2): a freshly written
+    /// markdown file under the plans directory with no registered row is adopted — same
+    /// rules as the adopt CLI, with one refinement the multi-file plan feature demands: a
+    /// file inside an already-registered plan directory is skipped, because the directory's
+    /// aggregator row already tracks it (adopting it would tear it out of the aggregate).
+    /// An unregistered plan directory adopts its alphabetically-first markdown (the
+    /// 00-OVERVIEW convention) no matter which file triggered — event order must not choose
+    /// the umbrella. <c>lessons.md</c> is never adopted; a file under a <c>done/</c>
+    /// directory registers and gets status <c>done</c> (no history row — adoption is a
+    /// projection bootstrap, not a lifecycle actor); the row's timestamps are backdated to
+    /// the file's mtime. Adoption is idempotent by path: the registration is re-checked
+    /// immediately before inserting, so a lost race with a submit is a no-op. Anything
+    /// outside the plans directory is left alone with a Debug line (watcher chatter level;
+    /// the adopt CLI remains the visible escalation).
+    /// </summary>
+    internal async Task AdoptUnregisteredFileAsync(RepositoryRow repo, string path)
+    {
+        try
+        {
+            var plansDir = Path.GetFullPath(Path.Combine(repo.RootPath, repo.PlansDir)).TrimEnd('/');
+            var target = Path.GetFullPath(path);
+            if (!target.StartsWith(plansDir + "/", StringComparison.Ordinal))
+            {
+                _log.Debug("watcher adoption skipped: {Path} is outside the plans directory {PlansDir}",
+                    target, plansDir);
+                return;
+            }
+            if (!target.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
+                || Path.GetFileName(target) == "lessons.md")
+            {
+                _log.Debug("watcher adoption skipped for {Path}: not an adoptable markdown file", target);
+                return;
+            }
+            var dir = Path.GetDirectoryName(target)!;
+            var isPlanDir = string.Equals(Path.GetDirectoryName(dir), plansDir, StringComparison.Ordinal)
+                && !string.Equals(Path.GetFileName(dir), "done", StringComparison.OrdinalIgnoreCase);
+            var all = await _plans.ListAsync(repoId: repo.Id);
+            if (isPlanDir && all.Any(p =>
+                    string.Equals(Path.GetDirectoryName(p.FilePath), dir, StringComparison.Ordinal)))
+            {
+                _log.Debug("watcher adoption skipped for {Path}: sits in registered plan directory {Dir}; the aggregator covers it",
+                    target, dir);
+                return;
+            }
+            // An unregistered plan directory adopts its alphabetically-first markdown — the
+            // file that becomes the umbrella — regardless of which file triggered the event.
+            var file = isPlanDir
+                ? Directory.GetFiles(dir, "*.md")
+                    .Where(f => Path.GetFileName(f) != "lessons.md")
+                    .OrderBy(f => f, StringComparer.Ordinal)
+                    .FirstOrDefault() ?? target
+                : target;
+            if (await _plans.FindByFilePathAsync(repo.Id, file) is not null) return;
+            var name = Path.GetFileNameWithoutExtension(file);
+            if (string.IsNullOrWhiteSpace(name)) return;
+            var (plan, _, _) = await RegisterExistingAsync(repo, file, name);
+            // The file may be months old; its timestamps are its file's (the adopt CLI's rule).
+            var mtimeMs = new DateTimeOffset(File.GetLastWriteTimeUtc(file)).ToUnixTimeMilliseconds();
+            await _plans.StampTimesAsync(plan.Id, mtimeMs);
+            var relative = file[plansDir.Length..].Replace('\\', '/');
+            if ($"/{relative}".Contains("/done/", StringComparison.OrdinalIgnoreCase)
+                && plan.Status != "done")
+            {
+                await _plans.SetStatusAsync(plan.Id, "done");
+                _log.Information("watcher adopted {Slug} from {File} with status done (lived under done/)",
+                    plan.Slug, file);
+                return;
+            }
+            _log.Information("watcher adopted new plan {Slug} from {File} (session: null)", plan.Slug, file);
+        }
+        catch (Exception ex)
+        {
+            // Watcher callbacks must never throw; a failed adoption is visible in the log and
+            // retried on the file's next change (adoption is idempotent by path).
+            _log.Warning(ex, "watcher adoption failed for {Path} in {Repo} — it will retry on the file's next change", path, repo.Id);
+        }
     }
 
     /// <summary>The done/abandon archive move: re-point the registration at the archived copy
@@ -89,7 +169,7 @@ public sealed class PlanService
     public async Task<(PlanRow Plan, IReadOnlyList<string> Warnings)> SubmitAsync(
         RepositoryRow repo, string name, string markdown, string? slug = null)
     {
-        var chosen = await ChooseSlugAsync(repo, name, slug);
+        var (chosen, slugWarning) = await ChooseSlugAsync(repo, name, slug);
         var dir = Path.Combine(repo.RootPath, repo.PlansDir);
         Directory.CreateDirectory(dir);
         var filePath = Path.Combine(dir, $"{chosen}.md");
@@ -127,10 +207,13 @@ public sealed class PlanService
         var warnings = PlanDocument.MissingSections(markdown)
             .Select(s => $"plan is missing the '{s}' section (soft validation)")
             .ToList();
+        var slugWarningFull = slugWarning is null ? null : $"{slugWarning} ({filePath})";
+        if (slugWarningFull is not null) warnings.Add(slugWarningFull);
         await _events.AppendAsync(EventTypes.PlanCreated, new
         {
             planId = plan.Id, slug = chosen, name, repositoryId = repo.Id, status = plan.Status,
-            progress = new { checkedCount = progress.Checked, total = progress.Total }
+            progress = new { checkedCount = progress.Checked, total = progress.Total },
+            slugWarning = slugWarningFull
         });
         _log.Information("plan submitted {Slug} in {Repo}", chosen, repo.Id);
         return (plan, warnings);
@@ -138,9 +221,12 @@ public sealed class PlanService
 
     /// <summary>
     /// D10: a chosen slug is used verbatim and refused when taken — it never gets a -2 suffix
-    /// (the author asked for that name). The derived default keeps the suffix behaviour.
+    /// (the author asked for that name). The derived default keeps the suffix behaviour, and a
+    /// suffix now comes back as a collision warning (A2): a renamed registration is visible,
+    /// never silent.
     /// </summary>
-    private async Task<string> ChooseSlugAsync(RepositoryRow repo, string name, string? slug)
+    private async Task<(string Slug, string? CollisionWarning)> ChooseSlugAsync(
+        RepositoryRow repo, string name, string? slug)
     {
         if (slug is not null)
         {
@@ -150,9 +236,14 @@ public sealed class PlanService
                     nameof(slug));
             if (await _plans.SlugTakenAsync(repo.Id, slug))
                 throw new SlugTakenException(slug);
-            return slug;
+            return (slug, null);
         }
-        return PlanSlug.Derive(name, s => _plans.SlugTakenAsync(repo.Id, s).GetAwaiter().GetResult());
+        var chosen = PlanSlug.Derive(name, s => _plans.SlugTakenAsync(repo.Id, s).GetAwaiter().GetResult());
+        var requested = PlanSlug.Normalize(name);
+        if (requested.Length == 0) requested = "plan";
+        return (chosen, requested != chosen
+            ? $"slug collision: requested slug '{requested}' is already in use; registered as '{chosen}'"
+            : null);
     }
 
     /// <summary>
@@ -201,7 +292,7 @@ public sealed class PlanService
         var holder = await _plans.FindByFilePathAsync(repo.Id, target);
         if (holder is not null) return (holder, Array.Empty<string>(), true);
 
-        var chosen = await ChooseSlugAsync(repo, name, slug);
+        var (chosen, slugWarning) = await ChooseSlugAsync(repo, name, slug);
         var markdown = await File.ReadAllTextAsync(target);
         var all = await _plans.ListAsync(repoId: repo.Id);
         var targetDir = Path.GetDirectoryName(target)!;
@@ -250,10 +341,13 @@ public sealed class PlanService
         var warnings = PlanDocument.MissingSections(markdown)
             .Select(s => $"plan is missing the '{s}' section (soft validation)")
             .ToList();
+        var slugWarningFull = slugWarning is null ? null : $"{slugWarning} ({target})";
+        if (slugWarningFull is not null) warnings.Add(slugWarningFull);
         await _events.AppendAsync(EventTypes.PlanCreated, new
         {
             planId = plan.Id, slug = chosen, name, repositoryId = repo.Id, status = plan.Status,
-            progress = new { checkedCount = progress.Checked, total = progress.Total }, registeredFrom = target
+            progress = new { checkedCount = progress.Checked, total = progress.Total }, registeredFrom = target,
+            slugWarning = slugWarningFull
         });
         _log.Information("plan {Slug} registered from existing file {File} in {Repo}", chosen, target, repo.Id);
         await RefreshPlanDirectoryAsync(repo, targetDir, plan.Id);
@@ -427,6 +521,12 @@ public sealed class PlanService
     /// Resolves the &lt;file&gt; argument against a repository (slug, then repo-relative path, then
     /// absolute path) and applies the command with attribution. This is the one path the hook
     /// feed and the web UI share: both resolve, attribute, and transition identically.
+    /// When the argument resolves to no registered plan but names a real markdown file (or a
+    /// direct subdirectory of the plans directory, whose alphabetically-first markdown is the
+    /// 00-OVERVIEW convention), the file is adopted first — the registration-gap close: a
+    /// drafted plan reaches the lifecycle without a manual registration step. A path that
+    /// does not exist, sits outside the plans directory, or is <c>lessons.md</c> still
+    /// resolves to nothing.
     /// </summary>
     public async Task<CommandOutcome> ApplyCommandByFileAsync(RepositoryRow repo, PlanCommand command,
         TransitionActor actor)
@@ -437,7 +537,8 @@ public sealed class PlanService
         if (candidates.Count == 1)
             return new CommandOutcome(await ApplyCommandAsync(candidates[0], command, actor), null);
         if (candidates.Count > 1)
-            return new CommandOutcome(null, $"'{command.Argument}' resolves to {candidates.Count} plans");
+            return new CommandOutcome(null,
+                $"'{command.Argument}' resolves to {candidates.Count} plans: {string.Join(", ", candidates.Select(c => c.Slug))}");
         if (PlanStateMachine.IsWorkCommand(command.Subcommand) && !string.IsNullOrEmpty(actor.SessionId))
         {
             var sessionRow = await _sessionsOf(actor.SessionId);
@@ -448,10 +549,84 @@ public sealed class PlanService
                 if (inSessionRepo.Count == 1)
                     return new CommandOutcome(await ApplyCommandAsync(inSessionRepo[0], command, actor), null);
                 if (inSessionRepo.Count > 1)
-                    return new CommandOutcome(null, $"'{command.Argument}' resolves to {inSessionRepo.Count} plans in {sessionRepo.Id}");
+                    return new CommandOutcome(null,
+                        $"'{command.Argument}' resolves to {inSessionRepo.Count} plans in {sessionRepo.Id}: " +
+                        string.Join(", ", inSessionRepo.Select(c => c.Slug)));
             }
         }
+        var adopted = await TryAdoptFromFileSystemAsync(repo, command.Argument);
+        if (adopted is not null)
+        {
+            var (plan, adoptionWarnings) = adopted.Value;
+            // Adoption carries the adopting session: a work command links it itself inside
+            // ApplyCommandAsync; a non-work command links it here so the registration is not
+            // left orphaned when a session clearly owns it.
+            if (!PlanStateMachine.IsWorkCommand(command.Subcommand)
+                && !string.IsNullOrEmpty(actor.SessionId) && plan.SessionExternalId is null)
+            {
+                await _plans.UpdateMetaAsync(plan.Id, sessionExternalId: actor.SessionId);
+                await _events.AppendAsync(EventTypes.PlanSessionLinked,
+                    new { planId = plan.Id, slug = plan.Slug, sessionId = actor.SessionId });
+            }
+            var outcome = await ApplyCommandAsync(plan, command, actor);
+            if (outcome.Ok)
+                outcome = outcome with { Warnings = adoptionWarnings.Concat(outcome.Warnings).ToList() };
+            return new CommandOutcome(outcome, null);
+        }
         return new CommandOutcome(null, $"'{command.Argument}' resolves to no plan in {repo.Id}");
+    }
+
+    /// <summary>
+    /// The adoption half of the shared resolver: resolve the argument as a file or directory
+    /// on disk under the repository's plans directory. An existing markdown file is
+    /// registered; an existing direct subdirectory of the plans directory registers its
+    /// alphabetically-first markdown (the 00-OVERVIEW convention). <c>lessons.md</c> is never
+    /// adopted and anything outside the plans directory or not on disk is left for the
+    /// caller's rejection (which records <c>hook.rejected</c> — the visible no-op).
+    /// </summary>
+    private async Task<(PlanRow Plan, IReadOnlyList<string> Warnings)?> TryAdoptFromFileSystemAsync(
+        RepositoryRow repo, string arg)
+    {
+        if (string.IsNullOrWhiteSpace(arg)) return null;
+        var root = Path.GetFullPath(repo.RootPath).TrimEnd('/');
+        var plansDir = Path.GetFullPath(Path.Combine(root, repo.PlansDir)).TrimEnd('/');
+        string target;
+        if (Path.IsPathRooted(arg))
+            target = Path.GetFullPath(arg);
+        else
+        {
+            var asRepo = Path.GetFullPath(Path.Combine(root, arg));
+            target = asRepo.StartsWith(plansDir + "/", StringComparison.Ordinal)
+                ? asRepo
+                : Path.GetFullPath(Path.Combine(plansDir, arg));
+        }
+        if (!target.StartsWith(plansDir + "/", StringComparison.Ordinal)) return null;
+        string? file = null;
+        if (File.Exists(target) && target.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+        {
+            file = Path.GetFileName(target) == "lessons.md" ? null : target;
+        }
+        else if (File.Exists(target + ".md"))
+        {
+            // The argument names the file stem (the slug convention): "cold-draft" adopts
+            // cold-draft.md, the same name the watcher path and the adopt CLI would use.
+            file = Path.GetFileName(target + ".md") == "lessons.md" ? null : target + ".md";
+        }
+        else if (Directory.Exists(target)
+                 && string.Equals(Path.GetDirectoryName(target), plansDir, StringComparison.Ordinal))
+        {
+            // Direct subdirectory of the plans directory: the alphabetically-first markdown
+            // that is not lessons.md is the file the aggregator convention would track.
+            file = Directory.GetFiles(target, "*.md")
+                .Where(f => Path.GetFileName(f) != "lessons.md")
+                .OrderBy(f => f, StringComparer.Ordinal)
+                .FirstOrDefault();
+        }
+        if (file is null) return null;
+        var name = Path.GetFileNameWithoutExtension(file);
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        var (plan, warnings, _) = await RegisterExistingAsync(repo, file, name);
+        return (plan, warnings);
     }
 
     private Func<string, Task<AgentHQ.Models.SessionRow?>> _sessionsOf = _ => Task.FromResult<AgentHQ.Models.SessionRow?>(null);
