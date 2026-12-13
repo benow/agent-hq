@@ -327,3 +327,12 @@ tests by name, and check the contract line the criterion cites before recording 
     excluded from any commit.
   Verdict: **pass**. Next: Andy's word on the commit/push, the param-cleanup pointer, then
   `/plan done`.
+- 2026-12-13 — **Closed out** (Andy's word relayed by Linda; this session `sess_8d9b3dc4`
+  ran it). Committed the verified effort as `5bd278a` — the 16 files named above (14 modified
+  + this plan + `RegistrationGapTests.cs`), explicit pathspecs, the stray untracked
+  `actionlint` binary excluded — and pushed `954d9a4..5bd278a` to `origin/main`; suite re-run
+  on the committed tree: **271 passed, 0 failed**, 4 docker-gated skips. Then
+  `/plan done registration-gap-cluster` through the spoke hook feed returned
+  `status: "done"` (plan id `4a050c08`, no warnings), and the file is archived to
+  `docs/plans/done/` for the watcher to re-point. The param-cleanup pointer is recorded as
+  not actionable: verification found no unused parameter added or touched by this diff.
