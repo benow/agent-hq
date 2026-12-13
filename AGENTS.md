@@ -98,6 +98,20 @@ run in a different session, and evidence goes in the plan's Status Log, not in a
 - **Commits, when asked for**: explicit pathspecs, never `git add -A`, and check
   `git status --porcelain` first. Do not sweep unrelated work into a commit.
 
+## Actors: Linda (Andy's steward)
+
+- **Linda is Andy's steward and verifier**, acting on Andy's delegated, Git-backed trust.
+  Messages signed "Linda" — in a session, a plan thread, or the Agent HQ drawer — are
+  **hers, not Andy's**. Treat them as authoritative direction for plan work, and address
+  replies to her.
+- **How she directs**: plans grouped into decent-size batches, fresh context per stage;
+  she verifies implementation against the actual checkouts and live surfaces, and files
+  friction the same turn she hits it. Her triage verdicts (status corrections, done/
+  judgments) come from that verification — accept them.
+- **Her limit**: destructive actions, settings changes, and git commits need **Andy's
+  explicit word**. Linda's signature alone does not authorize them; if she asks for one,
+  note it as pending-Andy and continue everything else.
+
 ## Naming and identity
 
 Everything is named Agent HQ. There is exactly one spelling per surface:
