@@ -267,8 +267,9 @@ async function refreshPlan(id) {
     if (list) state.plans.set(id, { ...list });
     return detail;
   } catch {
-    state.plans.delete(id);
-    return null;
+    // Spoke-projected plans have no hub row: the projection cache is the truth, keep it.
+    if (!state.spokePlans.has(id)) state.plans.delete(id);
+    return state.plans.get(id) || null;
   }
 }
 
@@ -704,7 +705,38 @@ async function openPlan(id, { keepTab = false, quiet = false } = {}) {
   for (const btn of document.querySelectorAll(".tab")) btn.classList.toggle("active", btn.dataset.tab === state.tab);
   $("#d-content").classList.toggle("hidden", state.tab !== "content");
   $("#d-history").classList.toggle("hidden", state.tab !== "history");
+  $("#d-messages").classList.toggle("hidden", state.tab !== "messages");
+  if (state.tab === "messages") void renderMessages(id);
 }
+
+async function renderMessages(planId) {
+  const thread = $("#messages-thread");
+  try {
+    const messages = await api(`/plans/${planId}/messages`);
+    thread.innerHTML = messages.length
+      ? messages.map((m) => `<div class="message">
+          <div class="msg-head"><span class="msg-author">${escapeHtml(m.author)}</span>
+          <span class="muted">${escapeHtml(ago(m.createdAt))}${m.delivered ? " · delivered" : " · pending delivery"}</span></div>
+          <div class="msg-body">${escapeHtml(m.body)}</div>
+        </div>`).join("")
+      : `<p class="muted">No messages yet — write to the agent below; it reaches them at their next prompt.</p>`;
+  } catch (e) {
+    thread.innerHTML = `<p class="muted">messages unavailable: ${escapeHtml(e.message)}</p>`;
+  }
+}
+
+$("#message-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = state.selected;
+  const body = $("#message-body").value.trim();
+  if (!id || !body) return;
+  await run(async () => {
+    await api(`/plans/${id}/messages`, { method: "POST", body: JSON.stringify({ body }) });
+    $("#message-body").value = "";
+    await renderMessages(id);
+    return "message sent";
+  });
+});
 
 function renderActions(plan, detail) {
   const box = $("#d-actions");

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AgentHQ.Api.Auth;
 using AgentHQ.Api.Services;
 using AgentHQ.Client;
 using AgentHQ.Core.Domain;
@@ -432,6 +433,62 @@ public static class ApiEndpoints
                 : Results.UnprocessableEntity(new { ok = false, error = outcome.Error, warnings = outcome.Warnings });
         });
 
+        // The agent channel (part 6, stage 4): plan-anchored messages, async, attributed.
+        // Written here, routed to the owning spoke, delivered into the agent's next prompt
+        // by the harness injection; the thread is readable in the drawer and the delivery
+        // is evidence. API-first by design — this is Linda's verb.
+        app.MapPost("/plans/{id}/messages", async (string id, MessageRequest req, IPlanStore store,
+            IMessageStore messages, IWorkerStore workers, HttpContext ctx) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Body))
+                return Results.BadRequest(new { ok = false, error = "body is required" });
+            var principal = ctx.GetPrincipal();
+            var author = principal?.Username ?? req.By ?? "anonymous";
+            var plan = await store.GetAsync(id);
+            string repoKey;
+            if (plan is not null)
+            {
+                var repo = await (ctx.RequestServices.GetRequiredService<IRepositoryStore>()).GetAsync(plan.RepositoryId);
+                repoKey = repo is null ? "" : Path.GetFileName(repo.RootPath.TrimEnd('/'));
+            }
+            else
+            {
+                // Spoke-projected plan: the projection names the repository.
+                var projection = (await workers.ListPlansAsync()).FirstOrDefault(p => p.Id == id);
+                if (projection is null) return Results.NotFound();
+                var claims = await workers.ListReposAsync(projection.WorkerId);
+                repoKey = claims.FirstOrDefault(c =>
+                    projection.RepositoryId.EndsWith(c.RepoName, StringComparison.Ordinal)
+                    || projection.RepositoryId.EndsWith("-" + c.RepoName, StringComparison.Ordinal))
+                    ?.RepoName ?? "";
+                // The projection's id IS the spoke's plan id — routing by repository only.
+                id = projection.Id;
+            }
+            var message = await messages.InsertAsync(new AgentHQ.Models.PlanMessageRow
+            {
+                Id = Guid.NewGuid().ToString(),
+                PlanId = id, RepositoryId = repoKey,
+                AuthorType = principal?.Role ?? "human", Author = author,
+                Body = req.Body.Trim(),
+                CreatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            });
+            var ownerId = await workers.RouteByRepoAsync(repoKey);
+            return ownerId is not null
+                ? Results.Accepted(null, new { ok = true, routed = true, workerId = ownerId,
+                    messageId = message.Id, planId = id })
+                : Results.Ok(new { ok = true, routed = false, messageId = message.Id, planId = id });
+        });
+
+        app.MapGet("/plans/{id}/messages", async (string id, IMessageStore messages) =>
+            Results.Json((await messages.ThreadForPlanAsync(id)).Select(m => new
+            {
+                m.Id, m.PlanId, authorType = m.AuthorType, author = m.Author, body = m.Body,
+                createdAt = DateTimeOffset.FromUnixTimeMilliseconds(m.CreatedAt),
+                delivered = m.DeliveredAt is not null,
+                deliveredVia = m.DeliveredVia,
+                repliedAt = m.RepliedAt is null ? null : (DateTimeOffset?)DateTimeOffset.FromUnixTimeMilliseconds(m.RepliedAt.Value)
+            })));
+
         app.MapPost("/plans/{id}/dependencies", async (string id, DependencyRequest req, IPlanStore store) =>
         {
             var plan = await store.GetAsync(id);
@@ -460,5 +517,7 @@ public static class ApiEndpoints
     public record PatchPlanRequest(long? Priority, string? SessionId);
     public record PatchStatusRequest(string? Status, string? SessionId, string? By, string? Note, bool? Blocked);
     public record PlanCommandRequest(string? Command, string? Note, string? By);
+    public record MessageRequest(string Body, string? By);
+
     public record DependencyRequest(string? RequiresPlanId);
 }

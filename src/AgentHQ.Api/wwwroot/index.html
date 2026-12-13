@@ -107,9 +107,17 @@
         <div class="tabs" role="tablist">
           <button class="tab active" data-tab="content">Plan</button>
           <button class="tab" data-tab="history">History</button>
+          <button class="tab" data-tab="messages">Messages</button>
         </div>
         <article id="d-content" class="markdown"></article>
         <div id="d-history" class="history hidden"></div>
+        <div id="d-messages" class="history hidden">
+          <div id="messages-thread"></div>
+          <form id="message-form">
+            <textarea id="message-body" rows="3" placeholder="Message the agent working this plan — delivered at its next prompt…" aria-label="Message body"></textarea>
+            <button class="btn primary" type="submit">Send</button>
+          </form>
+        </div>
       </div>
       <div class="drawer-side">
         <h3>Actions</h3>

@@ -299,3 +299,12 @@ ul.spoke-plans li .name { min-width: 0; overflow: hidden; text-overflow: ellipsi
 #spokes-dialog { width: min(920px, 94vw); }
 #spokes-list li { display: block; }
 #spokes-list .spoke-count-text { display: block; margin: 2px 0 4px; }
+
+/* Plan-anchored messages (part 6) — the drawer thread. */
+#message-form { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+#message-body { width: 100%; resize: vertical; background: var(--panel, #1a1a1a); color: var(--text, #eee);
+  border: 1px solid var(--line, #333); border-radius: 6px; padding: 8px; font: inherit; }
+.message { border: 1px solid var(--line, #333); border-radius: 6px; padding: 6px 10px; margin-bottom: 8px; }
+.msg-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.msg-author { font-weight: 600; }
+.msg-body { margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }

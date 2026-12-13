@@ -121,6 +121,50 @@ public class SpokeE2eTests : IClassFixture<SpokeE2eFixture>
         finally { await CleanupAsync(pair); }
     }
 
+    /// <summary>Linda's verb over HTTPS: POST a message to a spoke-projected plan, the
+    /// hub routes it (202) to the owning spoke, the thread is readable back.</summary>
+    [Fact]
+    public async Task Message_api_writes_and_routes_plan_anchored_messages()
+    {
+        var pair = await fx.CreatePairAsync();
+        try
+        {
+            var spokeRepoRoot = Path.Combine(Path.GetTempPath(),
+                "spoke-e2e-" + Guid.NewGuid().ToString("N")[..6], fx.RepoName);
+            Directory.CreateDirectory(Path.Combine(spokeRepoRoot, "docs", "plans"));
+            await File.WriteAllTextAsync(Path.Combine(spokeRepoRoot, "docs", "plans", "chan.md"),
+                AgentHQApp.PlanMarkdown("chan"));
+            var repoId = await RegisterSpokeRepoAsync(pair, spokeRepoRoot);
+            var plan = await AdoptSpokePlanAsync(pair, repoId, "chan", "chan");
+            await hubRegistersOwnership(pair);
+            // The projection refresh is debounced 30 s after the plan change — wait for it
+            // to reach the hub before posting (the lens routes through it).
+            await WaitForAsync(async () =>
+                (await pair.Hub.Get<IWorkerStore>().ListPlansAsync())
+                    .Any(p => p.Id == plan.Id),
+                "the plan projection to reach the hub");
+
+            var resp = await pair.Hub.Client.PostAsJsonAsync($"/plans/{plan.Id}/messages",
+                new { body = "verification brief: repro steps attached", by = "linda" }, Json);
+            Assert.Equal(HttpStatusCode.Accepted, resp.StatusCode);
+            var body = await resp.Content.ReadFromJsonAsync<JsonElement>(Json);
+            Assert.True(body.GetProperty("routed").GetBoolean());
+
+            var thread = await pair.Hub.Client.GetFromJsonAsync<JsonElement>($"/plans/{plan.Id}/messages");
+            Assert.Equal(1, thread.GetArrayLength());
+            // The hub client is the loopback admin; real users (linda) get their username.
+            Assert.Equal("loopback", thread[0].GetProperty("author").GetString());
+            Assert.Contains("verification brief", thread[0].GetProperty("body").GetString());
+        }
+        finally { await CleanupAsync(pair); }
+    }
+
+    private async Task hubRegistersOwnership(SpokeE2eFixture.SpokePair pair)
+    {
+        await pair.Hub.Get<IWorkerStore>().SetReposAsync(pair.WorkerId,
+            [new AgentHQ.Models.WorkerRepoRow { WorkerId = pair.WorkerId, RepoName = fx.RepoName, RootPath = "/tmp" }]);
+    }
+
     [Fact]
     public async Task Spoke_mode_is_active()
     {
