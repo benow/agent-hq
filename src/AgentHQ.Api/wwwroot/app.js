@@ -205,13 +205,16 @@ async function loadRepos() {
 
 async function loadPlans() {
   const query = state.repoFilter ? `?repo=${encodeURIComponent(state.repoFilter)}` : "";
-  const [plans, ready, blocked] = await Promise.all([
+  const rf = state.repoFilter ? `&repo=${encodeURIComponent(state.repoFilter)}` : "";
+  const [plans, ready, blocked, now] = await Promise.all([
     api(`/plans${query}`),
-    api(`/plans?ready=true${state.repoFilter ? `&repo=${encodeURIComponent(state.repoFilter)}` : ""}`),
-    api(`/plans?blocked=true${state.repoFilter ? `&repo=${encodeURIComponent(state.repoFilter)}` : ""}`),
+    api(`/plans?ready=true${rf}`),
+    api(`/plans?blocked=true${rf}`),
+    api(`/plans?now=true${rf}`),
   ]);
   state.ready = new Set(ready.map((p) => p.id));
   state.blockedSet = new Set(blocked.map((p) => p.id));
+  state.now = new Set(now.map((p) => p.id));
   for (const p of plans) state.plans.set(p.id, { ...state.plans.get(p.id), ...p });
   // The lens (part 4): spoke-projected plans are first-class board citizens — merged with
   // a worker badge, searchable/filterable like any plan. Their detail comes from the
@@ -233,14 +236,16 @@ async function loadPlans() {
     if (!plans.some((p) => p.id === id)) state.plans.delete(id);
   }
   renderTable();
-  // A status change can change readiness or blocking; keep the cached sets current too.
-  if (state.filter === "ready" || state.filter === "blocked") {
+  // A status change can change readiness, blocking, or "now"; keep the cached sets current.
+  if (["ready", "blocked", "__now"].includes(state.filter)) {
     const suffix = state.repoFilter ? `&repo=${encodeURIComponent(state.repoFilter)}` : "";
-    const [r, b] = await Promise.all([
+    const [r, b, n] = await Promise.all([
       api(`/plans?ready=true${suffix}`), api(`/plans?blocked=true${suffix}`),
+      api(`/plans?now=true${suffix}`),
     ]);
     state.ready = new Set(r.map((p) => p.id));
     state.blockedSet = new Set(b.map((p) => p.id));
+    state.now = new Set(n.map((p) => p.id));
     renderTable();
   }
   if (state.selected) await openPlan(state.selected, { keepTab: true, quiet: true });
@@ -248,12 +253,15 @@ async function loadPlans() {
 
 async function loadSessions() {
   try {
-    // The fleet's motion (part 4): /overview's recentSessions merges hub sessions with
-    // spoke projections, each named for the worker running it.
+    // The sessions registry (sessions-now-truth-cluster): /overview's recentSessions is
+    // one recency-ordered pulse across hub and spokes, each entry self-describing —
+    // worker, activity status, started, and the plan it is working (planSlug).
     const overview = await api("/overview");
     const sessions = (overview.recentSessions || []).map((s) => ({
       id: s.externalId, title: s.title, repositoryId: s.repository,
-      updated: s.updated, worker: s.worker, status: s.taskType || s.lastOutcome || "",
+      updated: s.updated, started: s.started, worker: s.worker,
+      status: s.status || "", taskType: s.taskType || "", lastOutcome: s.lastOutcome || "",
+      planSlug: s.planSlug || null,
     }));
     state.sessions = new Map(sessions.map((s) => [s.id, s]));
     renderSessions();
@@ -278,9 +286,7 @@ const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) =>
 
 // ---------- plans table ----------
 
-const NOW_STATUSES = ["implementing", "verifying", "fixing", "in_review"];
-const STALE_AFTER_MS = 14 * 24 * 60 * 60 * 1000;
-const isStale = (p) => p.updated && (Date.now() - new Date(p.updated).getTime()) > STALE_AFTER_MS;
+const NOW_EXCLUDED = ["done", "verified"];
 
 function visiblePlans() {
   let plans = [...state.plans.values()];
@@ -290,9 +296,7 @@ function visiblePlans() {
   } else if (state.filter === "blocked") {
     plans = plans.filter((p) => state.blockedSet.has(p.id));
   } else if (state.filter === "__now") {
-    // The pulse (pass-3): actively moving, blocked, or gone quiet — across hub and spokes.
-    plans = plans.filter((p) => NOW_STATUSES.includes(p.status) || p.blocked
-      || (isStale(p) && !["done", "verified", "abandoned", "deferred"].includes(p.status)));
+    plans = plans.filter((p) => !NOW_EXCLUDED.includes(p.status) && state.now.has(p.id));
   }
   // `implemented` is the verification queue: an implemented plan waits for a verifier.
   if (state.repoFilter?.startsWith("spoke:")) {
@@ -416,17 +420,27 @@ function markSelected() {
 // ---------- sessions ----------
 
 function renderSessions() {
+  // The pulse, not the archive: who, what, activity status, since→last-seen, and the plan
+  // link where the session is the plan's session of record. Entries quiet for over a week
+  // render muted — old noise must not read as motion.
+  const WEEK = 7 * 24 * 60 * 60 * 1000;
+  const quiet = (s) => s.updated && (Date.now() - new Date(s.updated).getTime()) > WEEK;
   const list = [...state.sessions.values()]
     .sort((a, b) => new Date(b.updated || b.timeUpdated) - new Date(a.updated || a.timeUpdated))
     .slice(0, 15);
   $("#sessions").innerHTML = list.length
     ? list.map((s) => {
         const when = ago(s.updated || s.timeUpdated);
+        const since = s.started ? `since ${new Date(s.started).toLocaleDateString()} · ` : "";
         const who = s.worker ? `${s.worker} · ` : "";
-        return `<li title="${escapeHtml(s.repositoryId || "")}">
-          <span class="st online">${escapeHtml(s.worker || "session")}</span>
+        const plan = s.planSlug
+          ? ` · <a href="#" class="session-plan" data-slug="${escapeHtml(s.planSlug)}">${escapeHtml(s.planSlug)}</a>`
+          : "";
+        const cls = quiet(s) ? "st idle" : "st active";
+        return `<li class="${quiet(s) ? "muted" : ""}" title="${escapeHtml(s.repositoryId || "")}">
+          <span class="${cls}">${escapeHtml(who + (s.status || "session"))}</span>
           <span class="name">${escapeHtml(s.title || s.id || "")}</span>
-          <span class="muted">${escapeHtml(s.repositoryId || "")} · ${when}</span></li>`;
+          <span class="muted">${escapeHtml(s.repositoryId || "")} · ${since}${when}${plan}</span></li>`;
       }).join("")
     : `<li class="muted">no sessions yet</li>`;
 }
@@ -1013,14 +1027,23 @@ $("#spokes-form").addEventListener("submit", approvePairing);
 
 // ---------- wiring ----------
 
+// A session's plan link opens the plan it is working (joined on the plan's session id).
+$("#sessions").addEventListener("click", (e) => {
+  const a = e.target.closest(".session-plan");
+  if (!a) return;
+  e.preventDefault();
+  const plan = [...state.plans.values()].find((p) => p.slug === a.dataset.slug);
+  if (plan) openPlan(plan.id);
+});
+
 $("#filters").addEventListener("click", async (e) => {
   const chip = e.target.closest(".chip");
   if (!chip) return;
   // Chips toggle: pressing the active one again returns to the unfiltered table.
   state.filter = chip.classList.contains("active") ? "all" : chip.dataset.filter;
   for (const c of document.querySelectorAll(".chip")) c.classList.toggle("active", c === chip);
-  // ready/blocked are server-side queries; re-ask so the chip always shows the live answer.
-  if (state.filter === "ready" || state.filter === "blocked") {
+  // ready/blocked/now are server-side queries; re-ask so the chip always shows the live answer.
+  if (["ready", "blocked", "__now"].includes(state.filter)) {
     try { await loadPlans(); return; } catch { /* fall back to the cached sets */ }
   }
   renderTable();

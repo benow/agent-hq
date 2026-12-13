@@ -37,42 +37,39 @@ public static class ApiEndpoints
             .Select(p => new { p.Id, p.Slug, reason = p.BlockedReason, status = p.Status }).ToList();
         var verificationQueue = (await plans.ListAsync(status: "implemented"))
             .Select(p => new { p.Id, p.Slug, implementedBy = p.ImplementedBySessionId }).ToList();
-        var recent = (await sessions.ListAsync()).Take(10).Select(s => new
-        {
-            s.ExternalId, s.Title, s.RepositoryId, updated = s.Updated,
-            status = SessionStore.DeriveStatus(s, DateTimeOffset.UtcNow)
-        }).ToList();
         // The fleet's motion: spoke session projections joined with the hub's own, the
         // worker named so "who's working on what, since when" is one glance.
-        var spokeSessions = new List<object>();
+        var spokeSessions = new List<(string ExternalId, string Title, string Worker, string Repository,
+            DateTimeOffset Updated, DateTimeOffset Started, string TaskType, string? LastOutcome)>();
         foreach (var w in await workers.ListAsync())
         {
             if (!WorkerService.IsOnline(w)) continue;
             foreach (var sess in await workers.ListSessionsAsync(w.Id))
             {
                 var claims = (await workers.ListReposAsync(w.Id)).Select(r => r.RepoName).ToList();
-                spokeSessions.Add(new
-                {
-                    externalId = sess.ExternalId, title = sess.Title, worker = w.Name,
-                    repository = claims.FirstOrDefault(c =>
+                spokeSessions.Add((sess.ExternalId, sess.Title, w.Name,
+                    claims.FirstOrDefault(c =>
                         (sess.RepositoryId ?? "").EndsWith(c, StringComparison.Ordinal)
-                        || (sess.RepositoryId ?? "").EndsWith("-" + c, StringComparison.Ordinal)) ?? sess.RepositoryId,
-                    updated = DateTimeOffset.FromUnixTimeMilliseconds(sess.ExternalTimeUpdated),
-                    taskType = sess.TaskType, lastOutcome = sess.LastOutcome
-                });
+                        || (sess.RepositoryId ?? "").EndsWith("-" + c, StringComparison.Ordinal)) ?? sess.RepositoryId ?? "",
+                    DateTimeOffset.FromUnixTimeMilliseconds(sess.ExternalTimeUpdated),
+                    DateTimeOffset.FromUnixTimeMilliseconds(sess.ExternalTimeCreated),
+                    sess.TaskType, sess.LastOutcome));
             }
         }
-        spokeSessions = spokeSessions.OrderByDescending(s => s.GetType()
-            .GetProperty("updated")!.GetValue(s)).Take(10).ToList();
-        // The lens includes the spokes: each spoke's plan projections (part 4), grouped by
-        // worker, alongside the hub's own store. The repository name rides the worker's
-        // repository claims — the projection's RepositoryId is the SPOKE-local repo id.
+        // Spoke plan projections join on session id too (the projection carries the session
+        // that owns the plan) — build the spokes first, then the registry, so the
+        // session→plan link is one map over both stores.
+        var planBySession = (await plans.ListAsync()).Where(p => p.SessionExternalId is not null)
+            .GroupBy(p => p.SessionExternalId!)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(p => p.Version).First().Slug);
         var spokes = new List<object>();
         foreach (var w in await workers.ListAsync())
         {
             var wPlans = await workers.ListPlansAsync(w.Id);
             if (wPlans.Count == 0) continue;
             var claims = (await workers.ListReposAsync(w.Id)).Select(r => r.RepoName).ToList();
+            foreach (var p in wPlans.Where(p => p.SessionExternalId is not null))
+                planBySession[p.SessionExternalId!] = p.Slug;
             spokes.Add(new
             {
                 workerId = w.Id, name = w.Name, online = WorkerService.IsOnline(w),
@@ -89,6 +86,29 @@ public static class ApiEndpoints
                 })
             });
         }
+        // The sessions registry (sessions-now-truth-cluster): ONE recency-ordered pulse,
+        // hub and spokes interleaved, each entry self-describing — who, what, since when,
+        // derived activity status, and the plan it is working (joined from the plan side,
+        // the only direction the link exists in). The panel is a pulse, not an archive.
+        var now = DateTimeOffset.UtcNow;
+        var hubEntries = (await sessions.ListAsync()).Select(s => new
+        {
+            externalId = s.ExternalId, title = s.Title, worker = (string?)null,
+            repository = s.RepositoryId, updated = s.Updated, started = (DateTimeOffset?)s.Created,
+            status = SessionStore.DeriveStatus(s, now),
+            taskType = s.TaskType, lastOutcome = s.LastOutcome ?? "",
+            planSlug = planBySession.TryGetValue(s.ExternalId, out var slug) ? slug : null
+        });
+        var spokeEntries = spokeSessions.Select(s => new
+        {
+            externalId = s.ExternalId, title = s.Title, worker = (string?)s.Worker,
+            repository = (string?)s.Repository, updated = s.Updated, started = (DateTimeOffset?)s.Started,
+            status = now - s.Updated <= TimeSpan.FromMinutes(30) ? "active" : "idle",
+            taskType = s.TaskType, lastOutcome = s.LastOutcome ?? "",
+            planSlug = planBySession.TryGetValue(s.ExternalId, out var slug) ? slug : null
+        });
+        var recentSessions = hubEntries.Concat(spokeEntries)
+            .OrderByDescending(s => s.updated).Take(15).ToList();
         return Results.Json(new
         {
             repositories = repositories.Select(r => new { r.Id, r.RootPath, r.IsDefaultBool }),
@@ -96,7 +116,7 @@ public static class ApiEndpoints
             spokes,
             blocked,
             verificationQueue,
-            recentSessions = recent.Concat(spokeSessions),
+            recentSessions,
             lastEventSeq = await events.LastSeqAsync()
         });
     }
@@ -249,10 +269,10 @@ public static class ApiEndpoints
             }
         });
 
-        app.MapGet("/plans", async (string? repo, string? status, bool? ready, bool? blocked, IPlanStore store) =>
+        app.MapGet("/plans", async (string? repo, string? status, bool? ready, bool? blocked, bool? now, IPlanStore store) =>
         {
             var repoId = repo; // callers pass the repository id
-            var rows = await store.ListAsync(repoId, status, ready, blocked);
+            var rows = await store.ListAsync(repoId, status, ready, blocked, now);
             return Results.Json(rows.Select(p => new
             {
                 p.Id, p.Slug, p.Name, p.Status, priority = p.Priority,

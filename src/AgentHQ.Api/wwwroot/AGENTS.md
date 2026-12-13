@@ -65,3 +65,22 @@ approval (`POST /workers/pairing` create, `POST /workers/pairing/{nonce}/approve
 contract middleware gates the whole `/workers/` group, browsers included. `WebUiContractTests`
 pins the approve route string, the header, the handler wirings and every field the dialog
 reads; changing either side means changing that test deliberately.
+
+## The Now chip and the sessions registry (2026-12-13, sessionsnow-truth-cluster)
+
+- **Now is a server-side query, never a client-side re-derivation.** The rule lives in
+  Core (`PlanNow.IsNow`): active statuses (`implementing`/`verifying`/`fixing`/`in_review`),
+  or blocked, or touched within 7 days — and `done`/`verified` never count however
+  recently they changed. `app.js` fetches `GET /plans?now=true` alongside ready/blocked
+  and filters `state.now.has(p.id)`. Do not reintroduce a staleness arm in the UI: the
+  14-day client-side arm this replaced counted 275/292 board items as "now" and inverted
+  the chip's meaning.
+- **`recentSessions` is one pulse, not two halves.** `/overview` merges hub + spoke
+  sessions into a single recency-ordered list capped at 15; every entry carries
+  `externalId/title/worker/repository/updated/started/status/taskType/lastOutcome`, and
+  `planSlug` when the session is a plan's session of record (joined from the plan's
+  `sessionExternalId` — the only direction the link exists in; build the spoke plan
+  projections BEFORE the registry in `Overview` so the join covers both stores).
+- The renderer mutes entries quiet >7 days and renders the plan slug as a link that opens
+  the plan (`#sessions` delegated click on `.session-plan`). Fields the renderer reads are
+  pinned by `SessionsNowTruthTests.RendererReadsOnlyFieldsTheApiServes`.

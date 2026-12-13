@@ -11,7 +11,7 @@ public interface IPlanStore
     Task<PlanRow?> GetAsync(string id);
     Task<PlanRow?> GetBySlugAsync(string repositoryId, string slug);
     Task<IReadOnlyList<PlanRow>> ListAsync(string? repoId = null, string? status = null,
-        bool? ready = null, bool? blocked = null);
+        bool? ready = null, bool? blocked = null, bool? now = null);
     Task<bool> SlugTakenAsync(string repositoryId, string slug);
     Task<PlanRow?> FindBySlugAsync(string repositoryId, string slug);
     Task<PlanRow?> FindByFilePathAsync(string repositoryId, string filePath);

@@ -94,7 +94,12 @@ worker-agent integration; the service is healthy in all three cases.
 ### `GET /overview`
 
 One-call operational picture: `repositories`, `plans` grouped by status, `blocked` (with
-reasons), `verificationQueue`, `recentSessions`, `lastEventSeq`.
+reasons), `verificationQueue`, `recentSessions`, `lastEventSeq`. `recentSessions` is the
+sessions registry: hub and spoke sessions merged into one recency-ordered list capped at
+15, each entry `externalId`, `title`, `worker` (spokes), `repository`, `updated`,
+`started`, `status` (active = touched within 30 minutes, else idle; hub entries also
+`archived`/`deleted`), `taskType`, `lastOutcome`, and `planSlug` when the session is a
+plan's session of record (joined from the plan side).
 
 ## Repositories
 
@@ -139,6 +144,7 @@ missing (soft validation — the plan is still created).
 | `status` | Any lifecycle code (`in_review`, `implemented`, …) |
 | `ready=true` | `in_review`, not blocked, every dependency `verified` or `done` |
 | `blocked=true` | Only blocked plans (the needs-attention queue) |
+| `now=true` | The Now set: active statuses (`implementing`/`verifying`/`fixing`/`in_review`), blocked, or touched within 7 days — `done`/`verified` never count |
 
 Rows: `id`, `slug`, `name`, `status`, `priority`, `blocked`, `blockedReason`, `session`,
 `implementedBy`, `progress {checkedCount, total}`, `version`, `updated`.

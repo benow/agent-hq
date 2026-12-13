@@ -43,7 +43,7 @@ public sealed class PlanStore : IPlanStore
     }
 
     public async Task<IReadOnlyList<PlanRow>> ListAsync(string? repoId = null, string? status = null,
-        bool? ready = null, bool? blocked = null)
+        bool? ready = null, bool? blocked = null, bool? now = null)
     {
         await using var conn = _db.Open();
         var sql = "SELECT " + Columns.Plan + " FROM plans WHERE 1=1";
@@ -65,6 +65,13 @@ public sealed class PlanStore : IPlanStore
                         conn.ExecuteScalar<string>("SELECT status FROM plans WHERE id = @id", new { id = d.requires })
                             is "verified" or "done"))
                 .ToList();
+        }
+        if (now == true)
+        {
+            // One rule, from Core: the web UI's Now chip asks the server so the answer is
+            // the live, testable definition — not a client-side re-derivation.
+            var at = DateTimeOffset.UtcNow;
+            rows = rows.Where(p => PlanNow.IsNow(p.Status, p.IsBlockedBool, p.Updated, at)).ToList();
         }
         return rows;
     }

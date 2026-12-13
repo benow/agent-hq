@@ -17,6 +17,7 @@ Every column header sorts (click again to reverse). Filters combine freely:
 | Status dropdown | Any lifecycle state, plus *Verification queue* (`implemented`) and *Fixing (rework)* |
 | **Ready** chip | `in_review`, not blocked, every dependency `verified` or `done` — the same set `GET /plans?ready=true` returns |
 | **Blocked** chip | The needs-attention queue (`?blocked=true`) |
+| **Now** chip | Moving (`implementing`/`verifying`/`fixing`/`in_review`), blocked, or touched within the last 7 days — `done` and `verified` never count, however recently they changed. One rule, server-side (`GET /plans?now=true`, `PlanNow.IsNow` in Core); the chip asks the server rather than re-deriving |
 | Repository | Narrow to one registered repository |
 | Search | Text match over the loaded rows |
 
@@ -66,6 +67,14 @@ The **Activity** button in the top bar opens a panel with:
 - a live tail of the event stream — sessions, plan changes, blocks, hook rejections;
 - the most recently active sessions, so "what is running right now" is one click away;
 - a badge counting events that arrived while the panel was closed.
+
+The sessions list is a **pulse, not an archive**: `/overview`'s `recentSessions` is one
+recency-ordered list (hub and spoke sessions interleaved, capped at 15), and each entry
+says who (worker, for spokes), what (title), since when (`started`), activity status
+(active/idle — active means touched in the last 30 minutes), and — when the session is a
+plan's session of record — the plan slug, clickable through to the plan. Entries quiet for
+over a week render muted. Entries older than the cap are gone by design: the board's Now
+chip, not this list, is where "what should I look at" lives.
 
 It closes the same three ways as the fly-out, and has a *clear* action for the visible list.
 
