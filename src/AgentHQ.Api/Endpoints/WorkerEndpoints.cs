@@ -132,6 +132,42 @@ public static class WorkerEndpoints
             Results.Ok(await pairing.PollAsync(nonce)));
 
         // ---- CI ingest (part 3; the build spoke mirrors this on its loopback, part 5) ----
+        // ---- the digest (part 6, stage 1): Linda's channel, worker-scoped ----
+        // The spoke proxies at hook time (never holds hub state); delivery is confirmed
+        // separately so an ack-lost confirm re-delivers rather than loses.
+        app.MapGet("/workers/{id}/digest", async (string id, string? repo, HttpContext ctx,
+            WorkerService workers, IWorkerStore store, IMessageStore messages, IPlanStore plans) =>
+        {
+            var worker = await ResolveScopedAsync(ctx, workers, id);
+            if (worker is null) return NotFoundAmbiguous();
+            var claims = await store.ListReposAsync(id);
+            var target = repo is null
+                ? claims.FirstOrDefault()?.RepoName
+                : claims.FirstOrDefault(c => c.RepoName == repo)?.RepoName;
+            if (target is null) return Results.Ok(Array.Empty<object>());
+            var pending = await messages.PendingForRepositoryAsync(target);
+            var result = new List<object>();
+            foreach (var m in pending)
+            {
+                var plan = await plans.GetAsync(m.PlanId);
+                result.Add(new { messageId = m.Id, planId = m.PlanId,
+                    planSlug = plan?.Slug ?? "", author = m.Author, body = m.Body,
+                    createdAt = DateTimeOffset.FromUnixTimeMilliseconds(m.CreatedAt) });
+            }
+            return Results.Ok(result);
+        });
+
+        app.MapPost("/workers/{id}/messages/delivered", async (string id, DeliveredBody body,
+            HttpContext ctx, WorkerService workers, IMessageStore messages) =>
+        {
+            var worker = await ResolveScopedAsync(ctx, workers, id);
+            if (worker is null) return NotFoundAmbiguous();
+            var delivered = 0;
+            foreach (var mid in body.messageIds ?? [])
+                if (await messages.MarkDeliveredAsync(mid, body.via ?? "injection")) delivered++;
+            return Results.Ok(new { ok = true, delivered });
+        });
+
         app.MapPost("/ci/events", async (CiEvent ciEvent, CiIngestService ci) =>
         {
             var seq = await ci.IngestAsync(ciEvent);
@@ -184,5 +220,6 @@ public static class WorkerEndpoints
     public record WorkerIdentityRequest(string? workerId, string? name, string? machine,
         string? version, Capability[]? capabilities);
     public record HeartbeatBody(string? version);
+    public record DeliveredBody(string[]? messageIds, string? via);
     public record ApproveBody(string? name);
 }

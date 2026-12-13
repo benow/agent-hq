@@ -11,8 +11,7 @@ CREATE TABLE plan_messages (
   created_at BIGINT NOT NULL,
   delivered_at BIGINT,
   delivered_via TEXT,
-  replied_at BIGINT,
-  FOREIGN KEY (plan_id) REFERENCES plans (id)
+  replied_at BIGINT
 );
 CREATE INDEX plan_messages_plan_idx ON plan_messages (plan_id, created_at);
 CREATE INDEX plan_messages_undelivered_idx ON plan_messages (plan_id, delivered_at);

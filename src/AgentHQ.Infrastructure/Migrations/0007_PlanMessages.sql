@@ -13,8 +13,7 @@ CREATE TABLE plan_messages (
   created_at INTEGER NOT NULL,
   delivered_at INTEGER,
   delivered_via TEXT,
-  replied_at INTEGER,
-  FOREIGN KEY (plan_id) REFERENCES plans (id)
+  replied_at INTEGER
 );
 CREATE INDEX plan_messages_plan_idx ON plan_messages (plan_id, created_at);
 CREATE INDEX plan_messages_undelivered_idx ON plan_messages (plan_id, delivered_at);

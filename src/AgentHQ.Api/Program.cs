@@ -195,6 +195,11 @@ public static class AgentHqHost
                     ? (Func<HttpClient>)(() => f(spoke.HubUrl))
                     : null,
                 sp.GetRequiredService<PlanService>()));
+            builder.Services.AddSingleton(sp => new Spoke.PromptDigestService(
+                spoke, Log.Logger,
+                options.SpokeHttpClientFactory is { } pf
+                    ? (Func<HttpClient>)(() => pf(spoke.HubUrl))
+                    : null));
         }
 
         // Store provider selection: the laptop (and the future spoke) runs SQLite; the hub on
@@ -433,6 +438,11 @@ public static class AgentHqHost
         // Spoke mode keeps only the loopback engine surfaces: /health and the hook endpoints.
         // Everything below reads or serves the outside world — the hub's job.
         app.MapPost("/hooks/zcode/prompts", HookFeedService.HandleAsync);
+        // The injection leg (part 6): prompt-time digest for the harness hook. Spoke mode
+        // only — the hook's world is loopback, the spoke decides what is addressable.
+        if (spoke is not null)
+            app.MapPost("/hooks/zcode/prompt-digest",
+                (HookPromptRequest req, Spoke.PromptDigestService svc) => svc.RespondAsync(req.SessionId, req.Cwd, req.Prompt));
         if (spoke is null)
         {
             app.MapGet("/overview", ApiEndpoints.Overview);

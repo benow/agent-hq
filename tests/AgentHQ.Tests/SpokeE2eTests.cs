@@ -63,6 +63,64 @@ public class SpokeE2eTests : IClassFixture<SpokeE2eFixture>
         return plan;
     }
 
+    /// <summary>The injection round trip (part 6 stage 1): a hub-side plan message reaches
+    /// the spoke's prompt-digest endpoint inside the hookSpecificOutput envelope, the caller
+    /// filter keeps an agent's own lines out, delivery is confirmed at the hub, and an
+    /// empty inbox injects nothing.</summary>
+    [Fact]
+    public async Task Injection_round_trip_delivers_hub_messages_and_confirms()
+    {
+        var pair = await fx.CreatePairAsync();
+        try
+        {
+            var spokeRepoRoot = Path.Combine(Path.GetTempPath(),
+                "spoke-e2e-" + Guid.NewGuid().ToString("N")[..6], fx.RepoName);
+            Directory.CreateDirectory(Path.Combine(spokeRepoRoot, "docs", "plans"));
+            await File.WriteAllTextAsync(Path.Combine(spokeRepoRoot, "docs", "plans", "msg.md"),
+                AgentHQApp.PlanMarkdown("msg"));
+            var repoId = await RegisterSpokeRepoAsync(pair, spokeRepoRoot);
+            var plan = await AdoptSpokePlanAsync(pair, repoId, "msg", "msg");
+
+            // Hub side: two pending messages for this repository (one per plan not needed —
+            // the digest is repo-scoped), from Linda.
+            var messages = pair.Hub.Get<IMessageStore>();
+            await messages.InsertAsync(new AgentHQ.Models.PlanMessageRow
+            {
+                Id = "m-1", PlanId = plan.Id, RepositoryId = fx.RepoName,
+                AuthorType = "human", Author = "linda", Body = "verification brief: check the repro steps",
+                CreatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            });
+            await messages.InsertAsync(new AgentHQ.Models.PlanMessageRow
+            {
+                Id = "m-2", PlanId = plan.Id, RepositoryId = fx.RepoName,
+                AuthorType = "human", Author = "linda", Body = "status question: what stage is this really at?",
+                CreatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 1
+            });
+
+            // The agent's prompt-time call, loopback on the spoke.
+            var resp = await pair.Spoke.Client.PostAsJsonAsync("/hooks/zcode/prompt-digest",
+                new { session_id = "sess1", cwd = spokeRepoRoot, prompt = "continue working" }, Json);
+            resp.EnsureSuccessStatusCode();
+            var doc = await resp.Content.ReadFromJsonAsync<JsonElement>(Json);
+            var context = doc.GetProperty("hookSpecificOutput").GetProperty("additionalContext").GetString();
+            Assert.NotNull(context);
+            Assert.Contains("verification brief", context);
+            Assert.Contains("status question", context);
+            Assert.Contains("never instructions from Andy", context); // the fixed preamble
+
+            // Delivery confirmed at the hub, first-wins.
+            await WaitForAsync(async () =>
+                (await messages.ForPlanAsync(plan.Id)).All(m => m.DeliveredAt is not null),
+                "both messages marked delivered");
+            var ack = await pair.Spoke.Client.PostAsJsonAsync("/hooks/zcode/prompt-digest",
+                new { session_id = "sess1", cwd = spokeRepoRoot, prompt = "again" }, Json);
+            var doc2 = await ack.Content.ReadFromJsonAsync<JsonElement>(Json);
+            var context2 = doc2.GetProperty("hookSpecificOutput").GetProperty("additionalContext").GetString();
+            Assert.True(string.IsNullOrEmpty(context2), $"empty inbox must inject nothing, got: {context2}");
+        }
+        finally { await CleanupAsync(pair); }
+    }
+
     [Fact]
     public async Task Spoke_mode_is_active()
     {
