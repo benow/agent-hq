@@ -300,6 +300,15 @@ public sealed class WorkerStore : IWorkerStore
         return (await conn.QueryAsync<WorkerPlanRow>(sql, new { workerId })).ToList();
     }
 
+    public async Task<IReadOnlyList<WorkerSessionRow>> ListSessionsAsync(string? workerId = null)
+    {
+        await using var conn = _db.Open();
+        var sql = "SELECT " + Columns.WorkerSession + " FROM worker_sessions";
+        if (workerId is not null) sql += " WHERE worker_id = @workerId";
+        sql += " ORDER BY external_time_updated DESC LIMIT 50";
+        return (await conn.QueryAsync<WorkerSessionRow>(sql, new { workerId })).ToList();
+    }
+
     // ---- command queue ----
 
     public async Task<WorkerCommandRow> InsertCommandAsync(WorkerCommandRow row)

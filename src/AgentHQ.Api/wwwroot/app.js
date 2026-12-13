@@ -269,6 +269,10 @@ const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) =>
 
 // ---------- plans table ----------
 
+const NOW_STATUSES = ["implementing", "verifying", "fixing", "in_review"];
+const STALE_AFTER_MS = 14 * 24 * 60 * 60 * 1000;
+const isStale = (p) => p.updated && (Date.now() - new Date(p.updated).getTime()) > STALE_AFTER_MS;
+
 function visiblePlans() {
   let plans = [...state.plans.values()];
   if (state.filter === "ready") {
@@ -276,6 +280,9 @@ function visiblePlans() {
     plans = plans.filter((p) => state.ready.has(p.id));
   } else if (state.filter === "blocked") {
     plans = plans.filter((p) => state.blockedSet.has(p.id));
+  } else if (state.filter === "__now") {
+    // The pulse (pass-3): actively moving, blocked, or gone quiet — across hub and spokes.
+    plans = plans.filter((p) => NOW_STATUSES.includes(p.status) || p.blocked || isStale(p));
   }
   // `implemented` is the verification queue: an implemented plan waits for a verifier.
   if (state.repoFilter?.startsWith("spoke:")) {

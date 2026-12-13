@@ -62,6 +62,8 @@ public interface IWorkerStore
     /// <summary>The spoke's plan projections (the lens reads these); a null workerId lists
     /// every spoke's plans.</summary>
     Task<IReadOnlyList<WorkerPlanRow>> ListPlansAsync(string? workerId = null);
+    /// <summary>The spoke's session projections — the fleet's actual motion.</summary>
+    Task<IReadOnlyList<WorkerSessionRow>> ListSessionsAsync(string? workerId = null);
 
     // ---- command queue (rule 4) ----
     Task<WorkerCommandRow> InsertCommandAsync(WorkerCommandRow row);

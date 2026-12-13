@@ -41,6 +41,28 @@ public static class ApiEndpoints
             s.ExternalId, s.Title, s.RepositoryId, updated = s.Updated,
             status = SessionStore.DeriveStatus(s, DateTimeOffset.UtcNow)
         }).ToList();
+        // The fleet's motion: spoke session projections joined with the hub's own, the
+        // worker named so "who's working on what, since when" is one glance.
+        var spokeSessions = new List<object>();
+        foreach (var w in await workers.ListAsync())
+        {
+            if (!WorkerService.IsOnline(w)) continue;
+            foreach (var sess in await workers.ListSessionsAsync(w.Id))
+            {
+                var claims = (await workers.ListReposAsync(w.Id)).Select(r => r.RepoName).ToList();
+                spokeSessions.Add(new
+                {
+                    externalId = sess.ExternalId, title = sess.Title, worker = w.Name,
+                    repository = claims.FirstOrDefault(c =>
+                        (sess.RepositoryId ?? "").EndsWith(c, StringComparison.Ordinal)
+                        || (sess.RepositoryId ?? "").EndsWith("-" + c, StringComparison.Ordinal)) ?? sess.RepositoryId,
+                    updated = DateTimeOffset.FromUnixTimeMilliseconds(sess.ExternalTimeUpdated),
+                    taskType = sess.TaskType, lastOutcome = sess.LastOutcome
+                });
+            }
+        }
+        spokeSessions = spokeSessions.OrderByDescending(s => s.GetType()
+            .GetProperty("updated")!.GetValue(s)).Take(10).ToList();
         // The lens includes the spokes: each spoke's plan projections (part 4), grouped by
         // worker, alongside the hub's own store. The repository name rides the worker's
         // repository claims — the projection's RepositoryId is the SPOKE-local repo id.
@@ -72,7 +94,7 @@ public static class ApiEndpoints
             spokes,
             blocked,
             verificationQueue,
-            recentSessions = recent,
+            recentSessions = recent.Concat(spokeSessions),
             lastEventSeq = await events.LastSeqAsync()
         });
     }
