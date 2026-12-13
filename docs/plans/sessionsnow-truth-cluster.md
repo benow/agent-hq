@@ -255,3 +255,13 @@ registration-gap session's work — it shares this checkout and, since the revie
   carries only this plan's changes: V4 is therefore not fully discharged, and that gap is
   recorded here for the verifier to weigh. Docs were already updated at a8f3a3b; C3 changes
   no documented behaviour.
+- **Commits** — pushed to main on Linda's standing approval (decision 3): `490ff54`
+  (C3 test + this Status Log), `6fa8c6b` (repair). **Incident recorded**: the
+  registration-gap session staged the whole `E2eSimulationTests.cs` while my commit was
+  being assembled (a worktree/index race), sweeping their in-flight cold-draft test —
+  which currently fails — into `490ff54` on main. Repaired in `6fa8c6b`: the committed
+  file is HEAD + this plan's additions only; their 22 lines remain uncommitted in the
+  worktree, exactly as the guard requires. Lesson candidate: parallel sessions sharing a
+  checkout must not run bare `git add <file>` on a file another session is mid-commit on;
+  stage by blob (`git hash-object` + `update-index --cacheinfo`) and commit the index
+  without a pathspec (`git commit -- <path>` commits worktree state, not the index).
