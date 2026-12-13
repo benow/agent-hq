@@ -229,6 +229,8 @@ public static class AgentHqHost
                 sp.GetRequiredService<AgentHqPgDb>()));
             builder.Services.AddSingleton<IWorkerStore>(sp => new Infrastructure.PgStores.WorkerStorePg(
                 sp.GetRequiredService<AgentHqPgDb>()));
+            builder.Services.AddSingleton<IMessageStore>(sp => new Infrastructure.PgStores.MessageStorePg(
+                sp.GetRequiredService<AgentHqPgDb>()));
         }
         else
         {
@@ -244,6 +246,7 @@ public static class AgentHqHost
             builder.Services.AddSingleton<IExchangeStore>(sp => new ExchangeStore(sp.GetRequiredService<AgentHqDb>()));
             builder.Services.AddSingleton<IIdentityStore>(sp => new IdentityStore(sp.GetRequiredService<AgentHqDb>()));
             builder.Services.AddSingleton<IWorkerStore>(sp => new WorkerStore(sp.GetRequiredService<AgentHqDb>()));
+            builder.Services.AddSingleton<IMessageStore>(sp => new MessageStore(sp.GetRequiredService<AgentHqDb>()));
         }
         // Exchange configuration is resolved once here, from the environment and the data dir —
         // services never read environment variables themselves (one composition root).

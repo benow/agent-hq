@@ -117,6 +117,12 @@ internal static class Columns
         source_plan_id AS SourcePlanId, content_hash AS ContentHash, first_seen_at AS FirstSeenAt
         """;
 
+    public const string PlanMessage = """
+        id AS Id, plan_id AS PlanId, repository_id AS RepositoryId,
+        author_type AS AuthorType, author AS Author, body AS Body, created_at AS CreatedAt,
+        delivered_at AS DeliveredAt, delivered_via AS DeliveredVia, replied_at AS RepliedAt
+        """;
+
     public const string WorkerCommand = """
         id AS Id, worker_id AS WorkerId, kind AS Kind, repo AS Repo, actor AS Actor,
         payload AS Payload, issued_at AS IssuedAt, lease_until AS LeaseUntil, result_ok AS ResultOk,

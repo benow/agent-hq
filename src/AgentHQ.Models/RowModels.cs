@@ -335,3 +335,19 @@ public sealed class HubStateRow
     public string Key { get; set; } = "";
     public string Value { get; set; } = "";
 }
+
+// Row model mirrors plan_messages columns (snake_case aliased in Columns.PlanMessage).
+// Lives beside the other row models; Dapper materializes properties only.
+public sealed class PlanMessageRow
+{
+    public string Id { get; set; } = "";
+    public string PlanId { get; set; } = "";
+    public string RepositoryId { get; set; } = "";
+    public string AuthorType { get; set; } = "human";
+    public string Author { get; set; } = "";
+    public string Body { get; set; } = "";
+    public long CreatedAt { get; set; }
+    public long? DeliveredAt { get; set; }
+    public string? DeliveredVia { get; set; }
+    public long? RepliedAt { get; set; }
+}
