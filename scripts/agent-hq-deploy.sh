@@ -27,8 +27,11 @@ SERVICE="${SERVICE:-agent-hq}"
 # The laptop cutover renamed the unit to agent-hq-spoke.service: when this machine runs
 # as a spoke (its unit installed, the old hub unit disabled), default to the spoke so a
 # bare deploy never resurrects the disabled hub on top of it.
-if [ "$SERVICE" = "agent-hq" ] && [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agent-hq-spoke.service" ] \
-   && systemctl --user is-enabled agent-hq.service > /dev/null 2>&1; then
+if [ "$SERVICE" = "agent-hq" ] \
+   && [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agent-hq-spoke.service" ]; then
+  # This machine was cut over (part 4): the spoke unit is the resident service, and
+  # restarting the old hub unit here would fight the spoke for the port. Explicit
+  # SERVICE=agent-hq still wins when you truly mean the rollback.
   SERVICE="agent-hq-spoke"
 fi
 PORT="${AGENTHQ_PORT:-5317}"
