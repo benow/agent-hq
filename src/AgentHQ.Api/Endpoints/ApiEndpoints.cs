@@ -61,7 +61,7 @@ public static class ApiEndpoints
                     repository = claims.FirstOrDefault(c =>
                         p.RepositoryId.EndsWith(c, StringComparison.Ordinal)
                         || p.RepositoryId.EndsWith("-" + c, StringComparison.Ordinal)) ?? p.RepositoryId,
-                    markdown = p.Markdown, routed = true
+                    markdown = p.Markdown, routed = true, updated = p.UpdatedAt, version = p.Version
                 })
             });
         }

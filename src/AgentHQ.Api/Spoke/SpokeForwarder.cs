@@ -53,6 +53,8 @@ public sealed class SpokeForwarder
     private int _commandsPending;
     private bool _mustRegister;
     private bool _snapshotOnStart = true;
+    private DateTimeOffset _projectionsDirtyAt;
+    private DateTimeOffset _lastSnapshotAt;
     private bool wipedHolds() => _hubLastAccepted == 0 && _cursor > 0;
     private Task? _loop;
     private Task? _sseLoop;
@@ -76,9 +78,14 @@ public sealed class SpokeForwarder
     }
 
     /// <summary>Reactive drain signal: the local event store calls this after each commit.
-    /// Cheap by design — it only wakes the loop, which batches.</summary>
+    /// Cheap by design — it only wakes the loop, which batches. Projection-affecting events
+    /// (plans, sessions) also mark the projections dirty: the hub's worker_plans only
+    /// refresh via snapshots, so a status change here must eventually re-snapshot.</summary>
     public Task OnLocalEventAsync(AgentHqEvent evt)
     {
+        if (evt.Type.StartsWith("plan.", StringComparison.Ordinal)
+            || evt.Type.StartsWith("session.", StringComparison.Ordinal))
+            _projectionsDirtyAt = DateTimeOffset.UtcNow;
         _trigger.Writer.TryWrite(evt.Seq);
         return Task.CompletedTask;
     }
@@ -123,6 +130,17 @@ public sealed class SpokeForwarder
                     await HeartbeatAsync(ct);
                     await DrainAsync(ct);
                     await RunCommandsAsync(ct);
+                    // Debounced projection refresh: 30 s after the last plan/session change,
+                    // re-snapshot so the hub's lens never lags more than a minute.
+                    if (_projectionsDirtyAt != default
+                        && DateTimeOffset.UtcNow - _projectionsDirtyAt > TimeSpan.FromSeconds(30)
+                        && DateTimeOffset.UtcNow - _lastSnapshotAt > TimeSpan.FromSeconds(30)
+                        && _snapshots is not null)
+                    {
+                        _projectionsDirtyAt = default;
+                        _lastSnapshotAt = DateTimeOffset.UtcNow;
+                        await RebuildHubAsync(ct);
+                    }
                     backoff = TimeSpan.FromSeconds(2);
                 }
                 // Reactive when events arrive; otherwise the next heartbeat at the interval.
@@ -258,6 +276,7 @@ public sealed class SpokeForwarder
         }
         _cursor = watermark;
         await _workers.SetStateAsync(CursorKey, _cursor.ToString());
+        _lastSnapshotAt = DateTimeOffset.UtcNow;
         _log.Information(
             "spoke: snapshot rebuilt the hub's view of {WorkerId} — cursor pinned to {Watermark}",
             _workerId, watermark);

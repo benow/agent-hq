@@ -257,3 +257,43 @@ dialog textarea { font-family: ui-monospace, monospace; font-size: 12px; backgro
   #topbar { flex-wrap: wrap; row-gap: 6px; padding: 6px 10px; overflow: visible; }
   .scrim, .activity-panel, .drawer { top: var(--topbar-h, 52px); }
 }
+
+
+/* Spoke-projected plans (part 4): worker badge on the board, projection styling in the
+   Spokes dialog. */
+.badge.worker {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: color-mix(in srgb, var(--accent, #4a7dff) 18%, transparent);
+  color: var(--accent, #4a7dff);
+  vertical-align: middle;
+}
+ul.spoke-plans {
+  width: 100%;
+  margin: 6px 0 0;
+  padding-left: 4px;
+}
+ul.spoke-plans li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 2px 0;
+}
+ul.spoke-plans li .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.spoke-count {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--accent, #4a7dff) 18%, transparent);
+}
+
+/* Spokes dialog: full-width plan lists (they were squeezed into a side column). */
+#spokes-dialog { width: min(920px, 94vw); }
+#spokes-list li { display: block; }
+#spokes-list .spoke-count-text { display: block; margin: 2px 0 4px; }

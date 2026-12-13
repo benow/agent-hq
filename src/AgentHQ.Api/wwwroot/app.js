@@ -199,7 +199,25 @@ async function loadPlans() {
   state.ready = new Set(ready.map((p) => p.id));
   state.blockedSet = new Set(blocked.map((p) => p.id));
   for (const p of plans) state.plans.set(p.id, { ...state.plans.get(p.id), ...p });
-  for (const id of [...state.plans.keys()]) if (!plans.some((p) => p.id === id)) state.plans.delete(id);
+  // The lens (part 4): spoke-projected plans are first-class board citizens — merged with
+  // a worker badge, searchable/filterable like any plan. Their detail comes from the
+  // projection (markdown included), their actions route to the owning spoke server-side.
+  state.spokePlans = new Map();
+  try {
+    const overview = await api("/overview");
+    for (const spoke of overview.spokes || []) {
+      for (const p of spoke.plans || []) {
+        const merged = { ...state.plans.get(p.id), ...p, worker: spoke.name,
+          repositoryId: p.repository, updated: p.updated };
+        state.spokePlans.set(p.id, merged);
+        state.plans.set(p.id, merged);
+      }
+    }
+  } catch { /* board renders hub-side only if the lens is unavailable */ }
+  for (const id of [...state.plans.keys()]) {
+    if (state.spokePlans.has(id)) continue;
+    if (!plans.some((p) => p.id === id)) state.plans.delete(id);
+  }
   renderTable();
   // A status change can change readiness or blocking; keep the cached sets current too.
   if (state.filter === "ready" || state.filter === "blocked") {
@@ -297,9 +315,12 @@ function planRow(p) {
   tr.dataset.id = p.id;
   tr.tabIndex = 0;
   tr.setAttribute("aria-label", `${p.name} (${STATUS_LABEL[p.status] || p.status})`);
+  if (p.worker) tr.dataset.worker = p.worker;
 
   const name = el("td", "col-name");
-  name.append(el("div", "plan-title", p.name));
+  const title = el("div", "plan-title", p.name);
+  if (p.worker) title.append(el("span", "badge worker", `⬡ ${p.worker}`));
+  name.append(title);
   name.append(el("div", "plan-sub", p.slug));
 
   const status = el("td", "col-status");
@@ -604,15 +625,24 @@ async function openPlan(id, { keepTab = false, quiet = false } = {}) {
     `v${plan.version}`, `updated ${ago(plan.updated)}`].filter(Boolean).join(" · ");
 
   let detail;
-  try {
-    [detail] = await Promise.all([api(`/plans/${id}`), (async () => {
-      if (state.tab !== "content") return;
-      const content = await api(`/plans/${id}/content`).catch(() => null);
-      $("#d-content").innerHTML = content ? renderMarkdown(content) : "<p class='muted'>no content</p>";
-    })()]);
-  } catch (e) {
-    if (!quiet) toast(e.message, "error");
-    return;
+  if (plan.worker) {
+    // Spoke-projected plan: the hub store has no row — the projection IS the detail
+    // (markdown rides the snapshot), and actions route to the owning spoke server-side.
+    detail = { history: [], dependencies: [] };
+    $("#d-meta").textContent = [plan.slug, `spoke: ${plan.worker}`, plan.repository || "",
+      STATUS_LABEL[plan.status] || plan.status, `updated ${ago(plan.updated)}`].filter(Boolean).join(" · ");
+    $("#d-content").innerHTML = plan.markdown ? renderMarkdown(plan.markdown) : "<p class='muted'>no content in projection</p>";
+  } else {
+    try {
+      [detail] = await Promise.all([api(`/plans/${id}`), (async () => {
+        if (state.tab !== "content") return;
+        const content = await api(`/plans/${id}/content`).catch(() => null);
+        $("#d-content").innerHTML = content ? renderMarkdown(content) : "<p class='muted'>no content</p>";
+      })()]);
+    } catch (e) {
+      if (!quiet) toast(e.message, "error");
+      return;
+    }
   }
 
   renderActions(plan, detail);
@@ -802,11 +832,20 @@ async function loadSpokes() {
   // The lens (part 4): each spoke's plan projections ride /overview — show them under
   // the presence row so a spoke's work is visible from the hub's dashboard.
   let byWorker = new Map();
-  try {
-    const overview = await api("/overview");
-    for (const s of overview.spokes || []) byWorker.set(s.workerId, s);
-  } catch { /* presence still renders without the lens */ }
+  for (let attempt = 0; attempt < 2 && byWorker.size === 0; attempt++) {
+    try {
+      const overview = await api("/overview");
+      for (const s of overview.spokes || []) byWorker.set(s.workerId, s);
+    } catch { /* presence still renders without the lens */ }
+    if (byWorker.size === 0 && attempt === 0) await new Promise((r) => setTimeout(r, 800));
+  }
   const list = state.workers;
+  const withPlans = [...byWorker.values()].filter((s) => (s.plans || []).length).length;
+  const badge = $("#spokes-count");
+  if (badge) {
+    badge.textContent = String(withPlans);
+    badge.classList.toggle("hidden", withPlans === 0);
+  }
   $("#spokes-list").innerHTML = list.length
     ? list.map((w) => {
         const spoke = byWorker.get(w.id);
@@ -818,9 +857,16 @@ async function loadSpokes() {
                 <span class="muted">${escapeHtml(p.repository || "")} · ${p.progress ? `${p.progress.checkedCount}/${p.progress.total}` : ""}</span>
               </li>`).join("")}</ul>`
           : `<span class="muted">no plans projected</span>`;
+        const total = plans.length;
+        const counts = {};
+        for (const p of plans) counts[p.status] = (counts[p.status] || 0) + 1;
+        const countText = total
+          ? `${total} plan${total === 1 ? "" : "s"} — ${Object.entries(counts).map(([k, v]) => `${v} ${STATUS_LABEL[k] || k}`).join(", ")}`
+          : "no plans projected";
         return `<li title="${escapeHtml(w.id)}">
         <span class="st ${w.online ? "online" : "offline"}">${w.online ? "online" : "offline"}</span>
         <span class="name">${escapeHtml(w.name || "(unregistered)")} · ${escapeHtml(w.machine || "?")} · v${escapeHtml(w.version || "?")}</span>
+        <span class="muted spoke-count-text">${escapeHtml(countText)}</span>
         <span class="muted">${escapeHtml((w.capabilities || []).map((c) => c.kind).join(", ") || "no capabilities")}</span>
         <span class="muted">${escapeHtml((w.repositories || []).join(", "))}</span>
         ${planList}
