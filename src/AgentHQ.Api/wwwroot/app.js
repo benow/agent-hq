@@ -702,11 +702,17 @@ async function openPlan(id, { keepTab = false, quiet = false } = {}) {
   $("#d-priority").value = plan.priority ?? 0;
   renderHistory(detail.history || []);
   renderDeps(detail.dependencies || [], detail);
-  for (const btn of document.querySelectorAll(".tab")) btn.classList.toggle("active", btn.dataset.tab === state.tab);
-  $("#d-content").classList.toggle("hidden", state.tab !== "content");
-  $("#d-history").classList.toggle("hidden", state.tab !== "history");
-  $("#d-messages").classList.toggle("hidden", state.tab !== "messages");
-  if (state.tab === "messages") void renderMessages(id);
+  showTab(id, state.tab);
+}
+
+/// One tab authority: openPlan and the click handler must agree, or a new tab silently
+/// renders blank (Linda found it — the click path predating the Messages tab).
+function showTab(id, tab) {
+  for (const btn of document.querySelectorAll(".tab")) btn.classList.toggle("active", btn.dataset.tab === tab);
+  $("#d-content").classList.toggle("hidden", tab !== "content");
+  $("#d-history").classList.toggle("hidden", tab !== "history");
+  $("#d-messages").classList.toggle("hidden", tab !== "messages");
+  if (tab === "messages") void renderMessages(id);
 }
 
 async function renderMessages(planId) {
@@ -1041,9 +1047,8 @@ $("#btn-close-drawer").addEventListener("click", closeDrawer);
 for (const tab of document.querySelectorAll(".tab")) {
   tab.addEventListener("click", () => {
     state.tab = tab.dataset.tab;
-    for (const t of document.querySelectorAll(".tab")) t.classList.toggle("active", t === tab);
-    $("#d-content").classList.toggle("hidden", state.tab !== "content");
-    $("#d-history").classList.toggle("hidden", state.tab !== "history");
+    if (state.selected) showTab(state.selected, state.tab);
+    else showTab(null, state.tab);
   });
 }
 $("#priority-form").addEventListener("submit", async (e) => {

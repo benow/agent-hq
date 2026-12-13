@@ -180,4 +180,22 @@ public class WebUiContractTests(AgentHQApp app) : IClassFixture<AgentHQApp>
                      "btn-create-pairing", "btn-approve-pairing" })
             Assert.Contains(id, indexHtml);
     }
+
+    /// <summary>Regression (Linda, 2026-12-12): the drawer tab click handler predated the
+    /// Messages tab and silently rendered blank. Every drawer tab must have a pane the
+    /// app knows how to show — and the pane list must include all three.</summary>
+    [Fact]
+    public async Task DrawerTabsHavePanesAndAppKnowsMessages()
+    {
+        var html = await app.Client.GetStringAsync("/index.html");
+        var js = await app.Client.GetStringAsync("/app.js");
+        foreach (var tab in new[] { "content", "history", "messages" })
+        {
+            Assert.Contains($"data-tab=\"{tab}\"", html);
+            Assert.Contains($"d-{tab}", html);
+        }
+        Assert.Contains("showTab", js);
+        Assert.Contains("renderMessages", js);
+        Assert.Contains("d-messages", js);
+    }
 }
