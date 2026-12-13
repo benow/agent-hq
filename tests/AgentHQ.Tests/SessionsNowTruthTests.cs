@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using AgentHQ.Core.Domain;
+using AgentHQ.Infrastructure.Services;
 using AgentHQ.Infrastructure.Stores;
 using AgentHQ.Models;
 using Xunit;
@@ -81,6 +82,99 @@ public class SessionsNowTruthTests(AgentHQApp app) : IClassFixture<AgentHQApp>
             Assert.True(entry.TryGetProperty(field, out _), $"recentSessions[].{field}");
         Assert.Equal("active", entry.GetProperty("status").GetString());
         Assert.Equal("registry-link", entry.GetProperty("planSlug").GetString());
+    }
+
+    [Fact]
+    public async Task OverviewRegistryIsOneRecencyOrderedPulseAcrossHubAndSpoke()
+    {
+        // V2, the load-bearing half: recentSessions is ONE recency-ordered pulse over hub and
+        // spoke sessions, not two concatenated halves. The previous shape
+        // (hub.Take(10) + spoke.Take(10)) puts every hub entry before every spoke entry, so the
+        // strict interleaving asserted here is what tells the two apart — the self-describing
+        // test alone stays green under that revert.
+        var repoId = await app.RegisterRepositoryAsync();
+        var sessionStore = app.Get<ISessionStore>();
+        var workers = app.Get<IWorkerStore>();
+        var workerService = app.Get<WorkerService>();
+        var t = DateTimeOffset.UtcNow;
+
+        const string hubNewer = "sess_pulse_hub_newer";
+        const string hubOlder = "sess_pulse_hub_older";
+        await sessionStore.UpsertAsync(new SessionInfo(
+            hubNewer, app.RepoRoot, "Hub newer", "build", null,
+            t.AddMinutes(-40), t.AddMinutes(-5), Archived: false, Deleted: false), repoId, excerpt: null);
+        await sessionStore.UpsertAsync(new SessionInfo(
+            hubOlder, app.RepoRoot, "Hub older", "build", null,
+            t.AddHours(-1), t.AddMinutes(-20), Archived: false, Deleted: false), repoId, excerpt: null);
+
+        // A fresh online spoke worker with a fresh (active) session that a spoke plan projection
+        // links, plus a quiet (idle) session — both halves of the 30-minute activity rule.
+        var identity = await app.Get<IdentityService>().CreateIdentityAsync(
+            "pulse-" + Guid.NewGuid().ToString("N")[..8], "pw-pulse", "worker");
+        var worker = await workerService.EnsureForIdentityAsync(identity.Id);
+        const string workerName = "pulse-spoke";
+        await workerService.RegisterAsync(worker.Id,
+            new AgentHQ.Client.RegisterRequest(workerName, "test-machine", "1.0.0", []));
+        await workers.TouchHeartbeatAsync(worker.Id, "1.0.0", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+        const string spokeFresh = "sess_pulse_spoke_fresh";
+        const string spokeQuiet = "sess_pulse_spoke_quiet";
+        var spokeRepo = "pulse-" + Guid.NewGuid().ToString("N")[..8];
+        WorkerSessionRow SpokeSession(string id, string title, DateTimeOffset created, DateTimeOffset updated) => new()
+        {
+            WorkerId = worker.Id, Provider = "zcode", ExternalId = id, RepositoryId = spokeRepo,
+            Title = title, TaskType = "build", LastOutcome = "running",
+            ExternalTimeCreated = created.ToUnixTimeMilliseconds(),
+            ExternalTimeUpdated = updated.ToUnixTimeMilliseconds(),
+            IngestedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+        };
+        await workers.ApplySnapshotAsync(worker.Id,
+            [new WorkerRepoRow { WorkerId = worker.Id, RepoName = spokeRepo, RootPath = "/spoke/pulse" }],
+            [new WorkerPlanRow
+            {
+                WorkerId = worker.Id, Id = "spoke-plan-1", Slug = "spoke-linked", Name = "Spoke linked",
+                RepositoryId = spokeRepo, FilePath = "/spoke/docs/plans/spoke-linked.md",
+                Status = "implementing", SessionExternalId = spokeFresh, ContentHash = "h-spoke",
+                Checked = 1, Total = 2, Version = 1,
+                CreatedAt = t.AddHours(-2).ToUnixTimeMilliseconds(),
+                UpdatedAt = t.AddMinutes(-1).ToUnixTimeMilliseconds(),
+            }],
+            [],
+            [SpokeSession(spokeFresh, "Spoke fresh", t.AddHours(-1), t.AddMinutes(-1)),
+             SpokeSession(spokeQuiet, "Spoke quiet", t.AddHours(-4), t.AddHours(-3))],
+            [], []);
+
+        var overview = await app.Client.GetFromJsonAsync<JsonElement>("/overview");
+        var list = overview.GetProperty("recentSessions").EnumerateArray().ToList();
+
+        // One pulse: the whole list descends by recency, hub and spoke entries mixed in.
+        for (var i = 1; i < list.Count; i++)
+            Assert.True(
+                list[i - 1].GetProperty("updated").GetDateTimeOffset()
+                >= list[i].GetProperty("updated").GetDateTimeOffset(),
+                $"recentSessions must be recency-ordered; entry {i - 1} precedes {i} out of order");
+
+        int IndexOf(string externalId) =>
+            list.FindIndex(s => s.GetProperty("externalId").GetString() == externalId);
+        var spokeFreshIdx = IndexOf(spokeFresh);
+        var hubNewerIdx = IndexOf(hubNewer);
+        var hubOlderIdx = IndexOf(hubOlder);
+        var spokeQuietIdx = IndexOf(spokeQuiet);
+        Assert.True(spokeFreshIdx >= 0 && hubNewerIdx > spokeFreshIdx
+                    && hubOlderIdx > hubNewerIdx && spokeQuietIdx > hubOlderIdx,
+            $"hub and spoke interleave by recency (spoke {spokeFreshIdx}, hub {hubNewerIdx}, "
+            + $"hub {hubOlderIdx}, spoke {spokeQuietIdx}), not as two concatenated halves");
+
+        var fresh = list[spokeFreshIdx];
+        Assert.Equal(workerName, fresh.GetProperty("worker").GetString());
+        Assert.Equal("active", fresh.GetProperty("status").GetString());
+        Assert.True(fresh.TryGetProperty("started", out _), "spoke entries carry started");
+        Assert.Equal("spoke-linked", fresh.GetProperty("planSlug").GetString());
+
+        Assert.Equal("idle", list[spokeQuietIdx].GetProperty("status").GetString());
+        Assert.False(list[spokeQuietIdx].TryGetProperty("planSlug", out var quietSlug)
+                     && quietSlug.ValueKind == JsonValueKind.String,
+            "an unlinked session carries no planSlug");
     }
 
     [Fact]

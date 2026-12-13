@@ -61,7 +61,7 @@ can finish it.
       This is the cross-actor proof that the join in decision 2 works end to end — the
       unit-level join is already pinned in `SessionsNowTruthTests`; do not duplicate it,
       prove it through the hook-fed path. Keep the existing E2E behaviour unchanged.
-- [ ] D1. Run the gate: `scripts/test.sh` (builds once, runs with `--no-build`, redirects
+- [x] D1. Run the gate: `scripts/test.sh` (builds once, runs with `--no-build`, redirects
       output — never pipe `dotnet test`; the CLR-abort lesson). Bound long runs with
       `timeout --kill-after`. If a watcher-heavy test fails with an inotify `IOException`,
       re-run that class alone before debugging (known contention, see lessons).
@@ -265,3 +265,111 @@ registration-gap session's work — it shares this checkout and, since the revie
   checkout must not run bare `git add <file>` on a file another session is mid-commit on;
   stage by blob (`git hash-object` + `update-index --cacheinfo`) and commit the index
   without a pathspec (`git commit -- <path>` commits worktree state, not the index).
+
+### 2026-12-13 — /plan:verify (fresh session `sess_101f1cc6…`, Linda driving)
+
+Adversarial pass; implementation never touched (mutations reverted byte-identically). Tree:
+clean at HEAD `5bd278a`, only untracked `actionlint` (not this plan's). D1 gate applies.
+
+**Entry friction, re-confirming the dead-letter finding.** The plan was still `implemented`
+when this session started: the typed `/plan:verify docs/plans/sessionsnow-truth-cluster.md …`
+produced only `session.created` — no `plan.status_changed`, no `hook.rejected`. The command
+reached the agent but not the hook feed. The `implemented → verifying` transition was
+recorded through the documented ingest path (`POST /hooks/zcode/prompts`, same session id,
+`/plan verify docs/plans/sessionsnow-truth-cluster.md`).
+
+#### Verification Evidence
+
+| Criterion | Evidence | Verdict |
+|---|---|---|
+| V1 | `PlanNowTests` 10/10 green by name (4 active statuses, 6 d in / 8 d out, `done`/`verified` never, blocked always, ±7-day boundary); `SessionsNowTruthTests.NowQueryExcludesOldAndTerminalPlans` green (endpoint side of `/plans?now=true`). Mutation re-run: `PlanNow.RecentWindow` 7 d → 30 d turns `EightDayOldPlannedPlanIsNotNow` **and** `NowQueryExcludesOldAndTerminalPlans` red (2 failed / 11 passed); restore → green. Source: `PlanNow.IsNow` matches decision 1 exactly. | **PASS** |
+| V2 | `SessionsNowTruthTests.OverviewRegistryIsSelfDescribingAndLinksPlans` green, but proves only: `recentSessions` is an array, cap ≤ 15, a hub entry carries `title/repository/updated/started/status/taskType/lastOutcome`, `status=active`, and `planSlug` joins. It seeds **no spoke session** and asserts **no ordering** — so it cannot distinguish the one merged, recency-ordered pulse (B1) from the previous `hub.Take(10) + spoke.Take(10)` shape. Mutation: reverting `ApiEndpoints.Overview` to `hubEntries.Take(10).Concat(spokeEntries.Take(10)).ToList()` leaves the class **3/3 green**. Code inspection confirms the correct `OrderByDescending(s => s.updated).Take(15)` merge: the gap is the missing assertion, not the implementation. Also unasserted: spoke-entry `status`/`worker`/`started`. | **FAIL** |
+| V3 | `SessionsNowTruthTests.RendererReadsOnlyFieldsTheApiServes` green: every field `renderSessions` reads exists in `app.js`'s consumed shape, the plan link is wired (`#sessions` delegated `.session-plan` click), the chip consumes `state.now.has(p.id)`, and `STALE_AFTER_MS` is gone. `loadSessions` maps `repository` → `repositoryId` — the one field whose wire name differs — so the renderer's use is backed. | **PASS** |
+| V4 | `E2eSimulationTests.StartedPlanLinksItsSessionInTheOverviewRegistry` green by name (real hook feed `/plan start`, then `/overview` `planSlug` equals the plan's slug; event cursor baselined before the hook). Mutation re-run: corrupting the hub join key (`s.ExternalId` → `s.Title ?? s.ExternalId`) turns it red (`KeyNotFoundException`); restore → green. Full suite via `scripts/test.sh` on the clean tree: **271 passed / 0 failed / 4 live-skipped (41 s)**. | **PASS** |
+| V5 | No receipts. `https://192.168.0.178:5317/health` and `/overview` answer **401** without credentials, and the recent deploy runs are cancelled (the `5bd278a` deploy was still pending at verification time). Human-gated on the CI runner / Andy's token; per Linda's brief, not blocking. | **PENDING-Andy** |
+
+**Non-blocking observations.** (a) The PostgreSQL `now` arm (`PlanStorePg.ListAsync`) is
+implemented (in-memory `PlanNow.IsNow` predicate, same shape as `ready`/`blocked`) but has no
+adapter test — `PostgresHubTests` never exercises `/plans?now=true`; a SQLite-only endpoint
+test is the only proof. (b) `loadSessions` retains a bare `catch { /* non-fatal */ }`; that
+pattern predates this plan and was not introduced by it.
+
+**Documentation** re-checked: `docs/features/web-ui.md` (Now chip row + pulse section),
+`docs/features/api.md` (`/plans?now=true`, `recentSessions` shape), `wwwroot/AGENTS.md`; both
+docs pages are linked from `docs/README.md`.
+
+**Verdict: 3 PASS, 1 FAIL (V2), 1 PENDING-user (V5).** Failure is implementation-fixable: the
+V2 registry test must seed a spoke session and assert the merged recency order across hub and
+spoke, so a revert to two concatenated halves goes red. Next: `/plan implement
+docs/plans/sessionsnow-truth-cluster.md`, then re-verify.
+
+### 2026-12-13 — /plan implement, V2 fix + D1 gate (fresh session, Linda driving)
+
+Linda's brief: V1/V3/V4 PASS, V2 FAIL, V5 pending-Andy, D2 parked — do not block. (The brief's
+V2 parenthetical, "live --help still prints --agent/--tool", belongs to a different plan; this
+plan's V2 is the registry-shape gap recorded in the verify entry, and that is what was fixed.)
+
+- **V2 — fixed, test-only.** New
+  `SessionsNowTruthTests.OverviewRegistryIsOneRecencyOrderedPulseAcrossHubAndSpoke`:
+  seeds two hub sessions and a fresh online spoke worker (identity → `EnsureForIdentityAsync` →
+  `RegisterAsync` → `TouchHeartbeatAsync`) whose `ApplySnapshotAsync` carries an active session
+  (1 min, joined to a spoke plan projection), an idle session (3 h — both sides of the 30-minute
+  activity rule), and the worker's plan projection. Asserts: the whole `recentSessions` array
+  descends by `updated`; the four entries appear in strict interleaving order
+  (spoke-fresh < hub-newer < hub-older < spoke-quiet), which the old `hub.Take(10) ++
+  spoke.Take(10)` shape cannot produce; the spoke entry's `worker`/`status`/`started`/`planSlug`;
+  the unlinked session carries no `planSlug`. The existing self-describing test is unchanged.
+  No product code touched.
+- **Mutation check.** Reverting `ApiEndpoints.Overview` to
+  `hubEntries.Take(10).Concat(spokeEntries.Take(10))` turns the new test red
+  ("recentSessions must be recency-ordered; entry 4 precedes 5 out of order"); restore is
+  byte-identical (`cmp`) → green.
+- **D1 — green on re-run.** First full run: 270 passed / **2 failed** / 4 skipped
+  (`RegistrationGapTests.SlugCollision…`, `MultiFilePlanTests.PartFileEditBumps…`) — both pass
+  in isolation and the full re-run is **272 passed / 0 failed / 4 live-skipped (37 s)**, i.e.
+  watcher/inotify contention (lessons 2026-11-16), not a regression. Tree carried only this
+  plan's paths (this file + the test) plus the pre-existing untracked `actionlint` binary; no
+  other session's work was staged or committed.
+- **V5/D2 stay parked** pending Andy's CI token (per brief). Not blocking.
+- Lessons: appended the 2026-12-13 entry ("a criterion that names a shape needs an assertion on
+  the shape") to `docs/plans/lessons.md`; recorded the spoke-seeding pattern in
+  `tests/AgentHQ.Tests/AGENTS.md`. Feature docs were already updated at a8f3a3b; this stage
+  changes no documented behaviour.
+
+### 2026-12-13 — /plan:verify, second pass (fresh session `sess_f9ac86c4…`, Linda driving)
+
+Adversarial pass on the V2 fix. Product code untouched: every mutation below was restored
+byte-identically (`cmp`), and `git status --porcelain` is unchanged. Tree: HEAD `33ee872` +
+this plan's uncommitted paths (`sessionsnow-truth-cluster.md`, the `SessionsNowTruthTests` V2
+fix, `lessons.md`, `tests/AGENTS.md`) + the pre-existing untracked `actionlint` — the D1 tree
+guard is satisfied (no other session's work).
+
+Entry friction, re-confirming the dead-letter finding: the plan was still `implemented` when
+this session started and `events` shows only `session.created` for `sess_f9ac86c4…` — the
+typed `/plan:verify` reached the agent, not the hook feed. The `implemented → verifying`
+transition below is recorded through `POST /hooks/zcode/prompts`.
+
+#### Verification Evidence
+
+| Criterion | Evidence | Verdict |
+|---|---|---|
+| V1 | `PlanNowTests` 10/10 green by name (4 active statuses, 6 d in / 8 d out, `done`/`verified` never, blocked always, exactly-7-day boundary); `SessionsNowTruthTests.NowQueryExcludesOldAndTerminalPlans` green. Mutation: `PlanNow.RecentWindow` 7 d → 30 d turns `EightDayOldPlannedPlanIsNotNow` **and** `NowQueryExcludesOldAndTerminalPlans` red (2 failed / 9 passed); restore `cmp` byte-identical. `PlanNow.IsNow` matches decision 1. | **PASS** |
+| V2 | `OverviewRegistryIsOneRecencyOrderedPulseAcrossHubAndSpoke` green: seeds two hub (5/20 min) and two spoke sessions (active 1 min, idle 3 h — both sides of the 30-minute rule) with distinct recencies, asserts the whole list descends by `updated` **and** the strict interleaving the old `hub.Take(10) ++ spoke.Take(10)` shape cannot produce, plus spoke `worker`/`status`/`started`/`planSlug` and no `planSlug` on the unlinked one. Mutation: reverting `ApiEndpoints.Overview` to `hubEntries.Take(10).Concat(spokeEntries.Take(10)).ToList()` turns the new test red ("entry 4 precedes 5 out of order") while the other three stay green; restore `cmp` byte-identical. | **PASS** |
+| V3 | `RendererReadsOnlyFieldsTheApiServes` green. Source check: `renderSessions` reads `title/status/worker/planSlug/started/updated/repositoryId`, `loadSessions` maps each from `externalId/title/repository/updated/started/worker/status/planSlug`; the `#sessions` delegated `.session-plan` click opens the plan by slug; the chip consumes `/plans?now=true` (`state.now.has(p.id)`); `STALE_AFTER_MS` absent. | **PASS** |
+| V4 | `StartedPlanLinksItsSessionInTheOverviewRegistry` green (real hook-fed `/plan start`, then `/overview` `planSlug` = the started plan's slug). Mutation: corrupting the hub join lookup (`s.ExternalId` → `s.Title ?? s.ExternalId`) turns it red (`KeyNotFoundException`); restore `cmp` byte-identical. Full suite via `scripts/test.sh`: **272 passed / 0 failed / 4 live-skipped (41 s)**. Two preceding full runs failed only watcher-event timeouts in `RegistrationGapTests`/`MultiFilePlanTests`; both classes green in isolation (14/14) and the third full run green — contention (lesson 2026-11-16), not a regression. | **PASS** |
+| V5 | No receipts. `https://192.168.0.178:5317/health` answers **401**. Gated on the CI runner (expired registration token; minting needs Andy's admin credential). Per Linda's brief: parked, not blocking; the operator question is raised below. | **PENDING-Andy** |
+
+**Non-blocking observation.** The `capped at 15` half of V2 is asserted only as `length <= 15`
+over ≤5 seeded sessions: removing `Take(15)` from `ApiEndpoints.Overview` leaves
+`SessionsNowTruthTests` 4/4 green. The code does cap (source-verified
+`OrderByDescending(...).Take(15)`); the gap is evidence, not implementation — a truncation test
+needs 16+ seeded sessions. Not treated as a reopen: the prior verify's FAIL was the missing
+interleaving/spoke assertion, and the count bound is not the load-bearing shape.
+
+**Verdict: 4 PASS, 1 PENDING (V5, Andy).** No `/plan fail` — nothing here is implementation-
+fixable. The plan stays in `verifying`: V5 gates `verified` per this plan, and Linda's brief
+parks it rather than flagging blocked. **Question for Andy:** can the CI runner's expired
+registration token be re-minted (or the deploy run by hand) so the builds hub serves this
+build for the D2 live receipts? No `verified` claim until then. Operator answer the same
+turn: **leave it parked** — V5 stays PENDING-Andy, the plan stays `verifying`, no `blocked`
+flag, no `pass`/`fail`.

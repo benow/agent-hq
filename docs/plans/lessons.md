@@ -4,6 +4,15 @@ The repository's accumulated lessons. Consult when drafting verification criteri
 deciding how to avoid known mistakes. Append new lessons at the top; one lesson per entry, with
 the date and the evidence that taught it.
 
+- **2026-12-13 — A criterion that names a shape needs an assertion on the shape, not on its
+  contents.** sessions-now-truth-cluster's V2 said "one recency-ordered list (hub and spoke
+  interleaved)" and its test checked the array, the cap and a hub entry's fields — green. Reverting
+  `ApiEndpoints.Overview` to the old `hub.Take(10) ++ spoke.Take(10)` shape left it 3/3 green,
+  because nothing asserted either the spoke half or the ordering. Evidence is a test that fails
+  under the revert: seed both sides with distinct recencies and assert the interleaving (and, for
+  a rule with a numeric edge, both sides of it — here active at 1 min, idle at 3 h). Mutation-check
+  the shape a criterion names, not only the value.
+
 - **2026-11-23 — A plan that fails verify twice is a verification-method defect, not new
   evidence.** Part 3 failed verification three times; each pass tested one half of a
   behaviour and credited the other, and the second pass accused the code of a bug the

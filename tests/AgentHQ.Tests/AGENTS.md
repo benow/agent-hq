@@ -34,6 +34,11 @@ xUnit, one assembly. `dotnet test` is the gate for every change.
   assertion message.
 - **Trigger watchers by writing files, then poll time-boxed** for the observable result (an event,
   a version bump). Never sleep a fixed time and assert once.
+- **The `/overview` registry needs both sides to test its shape.** Seed a spoke session by
+  creating a worker identity (`WorkerService.EnsureForIdentityAsync` / `RegisterAsync`) and writing
+  its projections with `IWorkerStore.ApplySnapshotAsync` (repos, plans, sessions), then heartbeat so
+  `WorkerService.IsOnline` is true — otherwise `/overview` skips the worker's sessions entirely.
+  Give each worker a unique repo claim (`worker_repos.repo_name` is UNIQUE).
 - Nothing may touch `$HOME` or the live ZCode database: the provider path is always explicit
   (`AGENTHQ_ZCODE_DB` is never defaulted in tests), and the installer tests run against a fake
   `HOME`.
