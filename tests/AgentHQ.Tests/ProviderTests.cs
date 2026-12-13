@@ -18,6 +18,9 @@ public class ZCodeProviderTests : IClassFixture<ZCodeFixture>
     }
 
     [Fact]
+    /// <summary>Schema-ahead keeps the amber warning but reads BEST-EFFORT: the db opens,
+    /// so the mirror stays live. Full amnesia on a readable db silently froze session
+    /// visibility for weeks when the real ZCode schema bumped past tested (2026-12-12).</summary>
     public async Task SchemaAheadDegrades()
     {
         var fx = new ZCodeFixture();
@@ -27,8 +30,9 @@ public class ZCodeProviderTests : IClassFixture<ZCodeFixture>
             await fx.InsertMigrationAsync("0099_future_schema");
             var p = new ZCodeAgentProvider(fx.DbPath);
             Assert.Equal(ProviderHealth.SchemaAhead, p.Health);
-            Assert.Empty(await p.ListSessionsAsync(new SessionQuery()));
-            Assert.Null(await p.GetSessionAsync("sess1"));
+            var sessions = await p.ListSessionsAsync(new SessionQuery());
+            Assert.NotEmpty(sessions);
+            Assert.NotNull(await p.GetSessionAsync("sess1"));
         }
         finally { await fx.DisposeAsync(); }
     }

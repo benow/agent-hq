@@ -24,6 +24,13 @@ public sealed class ZCodeAgentProvider : IAgentProvider
     public ProviderHealth Health { get; private set; }
     public string? HealthDetail { get; private set; }
 
+    /// <summary>Schema-ahead keeps reading: the db opens and the columns we select exist,
+    /// so the mirror stays live with an amber warning. Only an UNREADABLE database (Missing)
+    /// short-circuits — returning empty on a readable db silently amputated session
+    /// visibility for weeks when the ZCode schema bumped past tested (found 2026-12-12:
+    /// sessions frozen at Nov 21 while the live db held 1466 current rows).</summary>
+    private bool _readable;
+
     /// <summary>
     /// Reads the db at <paramref name="dbPath"/>. There is deliberately no fallback to the
     /// user's real ~/.zcode db: a misconfigured or test host must never mirror live sessions.
@@ -51,20 +58,24 @@ public sealed class ZCodeAgentProvider : IAgentProvider
             var ids = conn.Query<string>("SELECT id FROM schema_migration").ToList();
             if (ids.Count == 0)
             {
+                _readable = false;
                 Degraded(ProviderHealth.Missing, "schema_migration table empty");
                 return;
             }
             var version = ids.Select(ParseVersion).Max();
             if (version > TestedZCodeSchemaVersion)
             {
+                _readable = true; // read best-effort; the amber warning stays
                 Degraded(ProviderHealth.SchemaAhead, $"schema version {version} > tested {TestedZCodeSchemaVersion}");
                 return;
             }
+            _readable = true;
             Health = ProviderHealth.Ok;
             HealthDetail = $"schema version {version}";
         }
         catch (Exception ex)
         {
+            _readable = false;
             Degraded(ProviderHealth.Missing, ex.Message);
         }
     }
@@ -90,7 +101,7 @@ public sealed class ZCodeAgentProvider : IAgentProvider
 
     public async Task<IReadOnlyList<RepositoryInfo>> ListRepositoriesAsync()
     {
-        if (Health != ProviderHealth.Ok) return Array.Empty<RepositoryInfo>();
+        if (!_readable) return Array.Empty<RepositoryInfo>();
         await using var conn = Open();
         // A project_id maps to the root path most recently seen among its sessions.
         var rows = await conn.QueryAsync<(string projectId, string directory, long updated)>(
@@ -111,7 +122,7 @@ public sealed class ZCodeAgentProvider : IAgentProvider
 
     public async Task<IReadOnlyList<SessionInfo>> ListSessionsAsync(SessionQuery q)
     {
-        if (Health != ProviderHealth.Ok) return Array.Empty<SessionInfo>();
+        if (!_readable) return Array.Empty<SessionInfo>();
         await using var conn = Open();
         var sql = "SELECT id, project_id, directory, title, task_type, last_outcome, time_created, time_updated, time_archived, time_deleted FROM session WHERE 1=1";
         var parameters = new DynamicParameters();
@@ -140,7 +151,7 @@ public sealed class ZCodeAgentProvider : IAgentProvider
 
     public async Task<SessionDetail?> GetSessionAsync(string externalId)
     {
-        if (Health != ProviderHealth.Ok) return null;
+        if (!_readable) return null;
         await using var conn = Open();
         var s = await conn.QuerySingleOrDefaultAsync(
             "SELECT id, project_id, directory, title, task_type, last_outcome, time_created, time_updated, time_archived, time_deleted FROM session WHERE id = @id",
@@ -157,7 +168,7 @@ public sealed class ZCodeAgentProvider : IAgentProvider
 
     public async Task<SessionDelta> GetMessagesAsync(string externalId, SessionMessageQuery q)
     {
-        if (Health != ProviderHealth.Ok) return new SessionDelta(externalId, Array.Empty<SessionMessage>(), 0);
+        if (!_readable) return new SessionDelta(externalId, Array.Empty<SessionMessage>(), 0);
         await using var conn = Open();
 
         var messages = (await conn.QueryAsync<(string id, string data, long sequence)>(

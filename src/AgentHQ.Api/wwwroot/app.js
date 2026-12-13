@@ -290,7 +290,8 @@ function visiblePlans() {
     plans = plans.filter((p) => state.blockedSet.has(p.id));
   } else if (state.filter === "__now") {
     // The pulse (pass-3): actively moving, blocked, or gone quiet — across hub and spokes.
-    plans = plans.filter((p) => NOW_STATUSES.includes(p.status) || p.blocked || isStale(p));
+    plans = plans.filter((p) => NOW_STATUSES.includes(p.status) || p.blocked
+      || (isStale(p) && !["done", "verified", "abandoned", "deferred"].includes(p.status)));
   }
   // `implemented` is the verification queue: an implemented plan waits for a verifier.
   if (state.repoFilter?.startsWith("spoke:")) {
@@ -383,7 +384,7 @@ function planRow(p) {
   priority.textContent = p.priority ? `P${p.priority}` : "—";
 
   const session = el("td", "col-session");
-  const sid = p.session || p.implementedBy;
+  const sid = p.session || p.implementedBy || (p.worker ? "spoke" : null);
   if (sid) {
     // ZCode ids are "session_<hex>": the kind is the same for every row, the hex tail differs.
     const chip = el("span", "session-chip", sid.replace(/^session_/, "").slice(0, 8));
@@ -471,8 +472,9 @@ async function backfillActivity() {
   try {
     const last = state.lastSeq || 0;
     const from = Math.max(0, last - 50);
-    const rows = await api(`/events?sinceSeq=${from}`);
-    for (const evt of rows.slice().reverse()) addActivity({ ...evt, at: evt.at, quiet: true }, { silent: true });
+    const doc = await api(`/events?sinceSeq=${from}`);
+    const rows = Array.isArray(doc) ? doc : (doc.events || []);
+    for (const evt of rows.slice().reverse()) addActivity({ ...evt, quiet: true }, { silent: true });
   } catch { /* live events still fill the panel */ }
 }
 
@@ -678,6 +680,7 @@ async function openPlan(id, { keepTab = false, quiet = false } = {}) {
     // Spoke-projected plan: the hub store has no row — the projection IS the detail
     // (markdown rides the snapshot), and actions route to the owning spoke server-side.
     detail = { history: [], dependencies: [] };
+    if (!quiet) toast(`This plan lives on spoke ${plan.worker} — actions below execute there, attributed to you.`, "info");
     $("#d-meta").textContent = [plan.slug, `spoke: ${plan.worker}`, plan.repository || "",
       STATUS_LABEL[plan.status] || plan.status, `updated ${ago(plan.updated)}`].filter(Boolean).join(" · ");
     $("#d-content").innerHTML = plan.markdown ? renderMarkdown(plan.markdown) : "<p class='muted'>no content in projection</p>";
