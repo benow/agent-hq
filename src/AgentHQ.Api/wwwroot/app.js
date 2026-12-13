@@ -28,6 +28,8 @@ const ACTIONS = [
 
 const state = {
   plans: new Map(),
+  spokePlans: new Map(),
+  workers: [],
   repos: [],
   sessions: new Map(),
   health: null,
@@ -182,7 +184,7 @@ async function loadRepos() {
   state.repos = await api("/repositories");
   // Spoke repositories (part 4): their projections carry a repository NAME (the spoke's
   // own repo), not a hub repo id — offer them in the same dropdown, filtered client-side.
-  const spokeRepos = [...new Set([...state.spokePlans.values()].map((p) => p.repository).filter(Boolean))];
+  const spokeRepos = [...new Set([...(state.spokePlans || new Map()).values()].map((p) => p.repository).filter(Boolean))];
   const spokeOptions = spokeRepos
     .filter((r) => !state.repos.some((h) => h.rootPath.endsWith("/" + r)))
     .map((r) => `<option value="spoke:${r}">${escapeHtml(r)} (spoke)</option>`)
@@ -246,7 +248,13 @@ async function loadPlans() {
 
 async function loadSessions() {
   try {
-    const sessions = await api("/sessions");
+    // The fleet's motion (part 4): /overview's recentSessions merges hub sessions with
+    // spoke projections, each named for the worker running it.
+    const overview = await api("/overview");
+    const sessions = (overview.recentSessions || []).map((s) => ({
+      id: s.externalId, title: s.title, repositoryId: s.repository,
+      updated: s.updated, worker: s.worker, status: s.taskType || s.lastOutcome || "",
+    }));
     state.sessions = new Map(sessions.map((s) => [s.id, s]));
     renderSessions();
   } catch { /* non-fatal */ }
@@ -407,15 +415,16 @@ function markSelected() {
 
 function renderSessions() {
   const list = [...state.sessions.values()]
-    .sort((a, b) => new Date(b.timeUpdated) - new Date(a.timeUpdated))
+    .sort((a, b) => new Date(b.updated || b.timeUpdated) - new Date(a.updated || a.timeUpdated))
     .slice(0, 15);
   $("#sessions").innerHTML = list.length
     ? list.map((s) => {
-        const repo = (state.repos.find((r) => s.rootPath && s.rootPath.startsWith(r.rootPath)) || {}).rootPath || s.rootPath;
-        return `<li title="${escapeHtml(repo || "")}">
-          <span class="st ${s.status}">${s.status}</span>
-          <span class="name">${escapeHtml(s.title)}</span>
-          <span class="muted">${ago(s.timeUpdated)}</span></li>`;
+        const when = ago(s.updated || s.timeUpdated);
+        const who = s.worker ? `${s.worker} · ` : "";
+        return `<li title="${escapeHtml(s.repositoryId || "")}">
+          <span class="st online">${escapeHtml(s.worker || "session")}</span>
+          <span class="name">${escapeHtml(s.title || s.id || "")}</span>
+          <span class="muted">${escapeHtml(s.repositoryId || "")} · ${when}</span></li>`;
       }).join("")
     : `<li class="muted">no sessions yet</li>`;
 }
@@ -890,12 +899,15 @@ async function loadSpokes() {
     ? list.map((w) => {
         const spoke = byWorker.get(w.id);
         const plans = (spoke && spoke.plans) || [];
+        const visible = plans.slice(0, 25);
         const planList = plans.length
-          ? `<ul class="repos spoke-plans">${plans.map((p) => `<li>
+          ? `<ul class="repos spoke-plans">${visible.map((p) => `<li>
                 <span class="st ${p.blocked ? "offline" : "online"}">${escapeHtml(STATUS_LABEL[p.status] || p.status)}</span>
                 <span class="name">${escapeHtml(p.name)}</span>
                 <span class="muted">${escapeHtml(p.repository || "")} · ${p.progress ? `${p.progress.checkedCount}/${p.progress.total}` : ""}</span>
-              </li>`).join("")}</ul>`
+              </li>`).join("")}${plans.length > visible.length
+                ? `<li class="muted">…and ${plans.length - visible.length} more (use the board's search and filters)</li>`
+                : ""}</ul>`
           : `<span class="muted">no plans projected</span>`;
         const total = plans.length;
         const counts = {};

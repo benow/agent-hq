@@ -276,7 +276,9 @@ ul.spoke-plans {
   width: 100%;
   margin: 6px 0 0;
   padding-left: 4px;
+  display: block; /* override ul.repos columns — the plans take the whole dialog */
 }
+#spokes-list > li { border-bottom: 1px solid var(--line, #333); padding-bottom: 8px; margin-bottom: 8px; }
 ul.spoke-plans li {
   display: flex;
   gap: 10px;
