@@ -167,6 +167,11 @@ async function loadHealth() {
     $("#health-text").textContent =
       ok ? `zcode · schema ${String(state.health.providerDetail || "").replace(/[^0-9.]/g, "")}`
          : `provider ${state.health.providerSchema}`;
+    // "provider missing" on a HUB is normal: the hub runs no local agent — agents report
+    // from their spokes. Say so where the amber chip is, not in a doc.
+    $("#health").title = state.health.providerSchema === "missing"
+      ? "This hub runs no local agent (its ZCode provider has nothing to read) — agent sessions report from spokes like legion."
+      : "";
   } catch {
     $("#health-dot").className = "dot bad";
     $("#health-text").textContent = "service unreachable";
@@ -175,10 +180,17 @@ async function loadHealth() {
 
 async function loadRepos() {
   state.repos = await api("/repositories");
+  // Spoke repositories (part 4): their projections carry a repository NAME (the spoke's
+  // own repo), not a hub repo id — offer them in the same dropdown, filtered client-side.
+  const spokeRepos = [...new Set([...state.spokePlans.values()].map((p) => p.repository).filter(Boolean))];
+  const spokeOptions = spokeRepos
+    .filter((r) => !state.repos.some((h) => h.rootPath.endsWith("/" + r)))
+    .map((r) => `<option value="spoke:${r}">${escapeHtml(r)} (spoke)</option>`)
+    .join("");
   const options = state.repos
     .map((r) => `<option value="${r.id}">${escapeHtml(r.rootPath)}${r.default ? " (default)" : ""}</option>`)
     .join("");
-  $("#repo-filter").innerHTML = `<option value="">All repositories</option>${options}`;
+  $("#repo-filter").innerHTML = `<option value="">All repositories</option>${options}${spokeOptions}`;
   $("#repo-filter").value = state.repoFilter;
   $("#s-repo").innerHTML = options || `<option value="">register a repository first</option>`;
   const def = state.repos.find((r) => r.default) || state.repos[0];
@@ -266,6 +278,10 @@ function visiblePlans() {
     plans = plans.filter((p) => state.blockedSet.has(p.id));
   }
   // `implemented` is the verification queue: an implemented plan waits for a verifier.
+  if (state.repoFilter?.startsWith("spoke:")) {
+    const name = state.repoFilter.slice(6);
+    plans = plans.filter((p) => p.repository === name);
+  }
   if (state.statusFilter) plans = plans.filter((p) => p.status === state.statusFilter);
   if (state.search) {
     const q = state.search.toLowerCase();
@@ -321,7 +337,7 @@ function planRow(p) {
   const title = el("div", "plan-title", p.name);
   if (p.worker) title.append(el("span", "badge worker", `⬡ ${p.worker}`));
   name.append(title);
-  name.append(el("div", "plan-sub", p.slug));
+  name.append(el("div", "plan-sub", p.worker ? `${p.slug} · ${p.repository || ""}` : p.slug));
 
   const status = el("td", "col-status");
   status.append(el("span", `status status-${p.status}`, STATUS_LABEL[p.status] || p.status));
@@ -403,6 +419,9 @@ function describe(evt) {
   const p = evt.payload || {};
   const type = evt.type;
   const detail = [];
+  // Enriched spoke events carry the worker: name the actor machine, not just the slug.
+  const who = p.workerId ? (state.workers.find((w) => w.id === p.workerId)?.name || p.workerId.slice(0, 8)) : null;
+  if (who) detail.push(`${who}:`);
   if (type.startsWith("plan.")) {
     if (type === "plan.status_changed") {
       detail.push(`${p.slug || p.name}: ${p.from} → ${p.to}`);
@@ -429,7 +448,19 @@ function describe(evt) {
   return detail.filter(Boolean).join(" · ");
 }
 
-function addActivity(evt) {
+let lastEventAt = Date.now();
+
+async function backfillActivity() {
+  // Reload-proof history: fetch the recent tail once at boot so the panel survives reloads.
+  try {
+    const last = state.lastSeq || 0;
+    const from = Math.max(0, last - 50);
+    const rows = await api(`/events?sinceSeq=${from}`);
+    for (const evt of rows.slice().reverse()) addActivity({ ...evt, at: evt.at, quiet: true }, { silent: true });
+  } catch { /* live events still fill the panel */ }
+}
+
+function addActivity(evt, { silent = false } = {}) {
   const list = $("#activity-list");
   const kind = evt.type.startsWith("plan.") ? "plan"
     : evt.type.startsWith("session.") ? "session"
@@ -447,7 +478,7 @@ function addActivity(evt) {
   li.append(head, body, details);
   list.prepend(li);
   while (list.children.length > 200) list.lastChild.remove();
-  if (isClosed($("#activity-panel"))) setUnread(state.unread + 1);
+  if (!silent && isClosed($("#activity-panel"))) setUnread(state.unread + 1);
 }
 
 // ---------- panels (activity slide-over + plan fly-out) ----------
@@ -492,6 +523,7 @@ function applyEvent(evt, { silent = false } = {}) {
     if (existing) return;
   }
   state.lastSeq = Math.max(state.lastSeq, evt.seq);
+  lastEventAt = Date.now();
   $("#conn-seq").textContent = `seq ${state.lastSeq}`;
   if (!silent) addActivity(evt);
 
@@ -513,6 +545,7 @@ function applyEvent(evt, { silent = false } = {}) {
     case "session.created":
     case "session.updated":
       loadSessions();
+      void backfillActivity();
       break;
     default:
       break;
@@ -1029,4 +1062,14 @@ new ResizeObserver(syncTopbarHeight).observe($("#topbar"));
   } catch { /* stream will catch up */ }
   connectStream();
   setInterval(loadHealth, 30_000);
+  // Reload-proof activity: backfill the recent tail so the panel survives a reload.
+  void backfillActivity();
+  // Quiet-vs-stalled: show the age of the last event next to the sequence number.
+  let lastEventAt = Date.now();
+  const bumpAge = () => { lastEventAt = Date.now(); };
+  setInterval(() => {
+    const age = Math.round((Date.now() - lastEventAt) / 1000);
+    const el = $("#conn-seq");
+    if (el) el.textContent = `seq ${state.lastSeq} · quiet ${age < 90 ? `${age}s` : `${Math.round(age / 60)}m`}`;
+  }, 15_000);
 })();

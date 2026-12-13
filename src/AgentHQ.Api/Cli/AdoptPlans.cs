@@ -16,7 +16,7 @@ namespace AgentHQ.Api.Cli;
 /// </summary>
 public static class AdoptPlans
 {
-    public static int Run(string[] args)
+    public static async Task<int> RunAsync(string[] args)
     {
         var rootPath = args.Length > 0 ? Path.GetFullPath(args[0]) : null;
         if (rootPath is null || !Directory.Exists(rootPath))
@@ -35,8 +35,8 @@ public static class AdoptPlans
         var plansStore = new PlanStore(db);
         var plans = new PlanService(plansStore, repos, events, Log.Logger);
 
-        var repo = repos.ResolveByCwdAsync(rootPath).GetAwaiter().GetResult()
-                   ?? repos.RegisterAsync(rootPath, "zcode", null).GetAwaiter().GetResult();
+        var repo = await repos.ResolveByCwdAsync(rootPath)
+                   ?? await repos.RegisterAsync(rootPath, "zcode", null);
 
         var plansDir = Path.Combine(rootPath, repo.PlansDir);
         if (!Directory.Exists(plansDir))
@@ -50,26 +50,54 @@ public static class AdoptPlans
             .ToList();
 
         var adopted = 0;
+        var refreshed = 0;
         var skipped = 0;
         foreach (var file in files)
         {
             var name = Path.GetFileNameWithoutExtension(file);
             if (string.IsNullOrWhiteSpace(name)) { skipped++; continue; }
-            var existing = plansStore.FindByFilePathAsync(repo.Id, file).GetAwaiter().GetResult();
-            if (existing is not null) { skipped++; continue; }
+            var relative = Path.GetRelativePath(rootPath, file);
+            // Bootstrap heuristics: files under a done/ directory are DONE (they were
+            // finished outside the lifecycle), and a plan's timestamps are its file's —
+            // it may be months old and "43m ago" for all of them misleads everyone.
+            var mtime = File.GetLastWriteTimeUtc(file);
+            var inferredStatus = file.Replace('\\', '/').Contains("/done/", StringComparison.OrdinalIgnoreCase)
+                ? "done" : null;
             try
             {
-                plans.RegisterExistingAsync(repo, file, name).GetAwaiter().GetResult();
-                adopted++;
-                Console.WriteLine($"adopted: {Path.GetRelativePath(rootPath, file)}");
+                var existing = await plansStore.FindByFilePathAsync(repo.Id, file);
+                if (existing is null)
+                {
+                    var (plan, _, _) = await plans.RegisterExistingAsync(repo, file, name);
+                    adopted++;
+                    Console.WriteLine($"adopted: {relative}");
+                    existing = plan;
+                }
+                if (inferredStatus is not null && existing.Status != inferredStatus)
+                {
+                    await plansStore.SetStatusAsync(existing.Id, inferredStatus);
+                    refreshed++;
+                }
+                await StampTimes(db, existing.Id, mtime);
             }
             catch (Exception ex)
             {
                 skipped++;
-                Console.WriteLine($"skipped:  {Path.GetRelativePath(rootPath, file)} — {ex.Message}");
+                Console.WriteLine($"skipped:  {relative} — {ex.Message}");
             }
         }
-        Console.WriteLine($"adopt-plans: {adopted} adopted, {skipped} skipped in {Path.GetFileName(rootPath.TrimEnd('/'))}");
+        Console.WriteLine($"adopt-plans: {adopted} adopted, {refreshed} status-refreshed, {skipped} skipped in {Path.GetFileName(rootPath.TrimEnd('/'))}");
         return 0;
+    }
+
+    /// <summary>Backdates a plan row to its file's mtime (direct update — the CLI is the
+    /// projection bootstrap, not a lifecycle actor).</summary>
+    private static async Task StampTimes(AgentHqDb db, string planId, DateTimeOffset mtime)
+    {
+        var ms = mtime.ToUnixTimeMilliseconds();
+        await using var conn = db.Open();
+        await Dapper.SqlMapper.ExecuteAsync(conn,
+            "UPDATE plans SET created_at = MIN(created_at, @ms), updated_at = @ms WHERE id = @id",
+            new { ms, id = planId });
     }
 }

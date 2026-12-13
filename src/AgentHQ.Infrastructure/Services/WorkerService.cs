@@ -189,6 +189,10 @@ public sealed class WorkerService
         }).ToList();
         var plans = snapshot.plans.Select(p => JsonSerializer.Deserialize<WorkerPlanRow>(p.plan.GetRawText(), Dtos.Json))
             .Select(p => { p!.WorkerId = workerId; return p; }).ToList();
+        // Rule 5: rows AND content travel together — the projection's markdown rides the
+        // dedicated field, not the row JSON (the spoke's PlanRow has no markdown property).
+        foreach (var (row, plan) in plans.Zip(snapshot.plans))
+            row.Markdown = plan.markdown;
         var history = snapshot.history.Select(h => JsonSerializer.Deserialize<WorkerHistoryRow>(h.GetRawText(), Dtos.Json))
             .Select(h => { h!.WorkerId = workerId; return h; }).ToList();
         var sessions = snapshot.sessions.Select(s => JsonSerializer.Deserialize<WorkerSessionRow>(s.GetRawText(), Dtos.Json))
