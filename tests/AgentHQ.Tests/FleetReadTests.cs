@@ -231,6 +231,49 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
     }
 
     [Fact]
+    public async Task SpokePlanRepoFilterDoesNotLeakSiblingRepoPlans()
+    {
+        var identities = app.Get<IdentityService>();
+        var workers = app.Get<WorkerService>();
+        var username = "spoke-" + Guid.NewGuid().ToString("N")[..8];
+        var identity = await identities.CreateIdentityAsync(username, "pw-" + username, "worker");
+        var worker = await workers.EnsureForIdentityAsync(identity.Id);
+        var repoA = "sib-" + Guid.NewGuid().ToString("N")[..8];
+        var repoB = repoA + "-player";
+        await workers.RegisterAsync(worker.Id, new RegisterRequest("legion-sibling", "m", "1.0.0",
+            [new Capability("plan-engine", repositories: [repoA, repoB])]));
+
+        var rootBase = Path.Combine(app.RootDir, "sibling-" + Guid.NewGuid().ToString("N")[..6]);
+        var rootA = Path.Combine(rootBase, repoA);
+        var rootB = Path.Combine(rootBase, repoB);
+        var idA = PlanSlug.ForRootPath(rootA);
+        var idB = PlanSlug.ForRootPath(rootB);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        WorkerPlanRow Plan(string id, string slug, string repoId) => new()
+        {
+            WorkerId = worker.Id, Id = id, Slug = slug, Name = slug, RepositoryId = repoId,
+            FilePath = $"docs/plans/{slug}.md", Status = "submitted", CreatedAt = now, UpdatedAt = now
+        };
+        await app.Get<IWorkerStore>().ApplySnapshotAsync(worker.Id,
+            repos:
+            [
+                new WorkerRepoRow { WorkerId = worker.Id, RepoName = repoA, RootPath = rootA },
+                new WorkerRepoRow { WorkerId = worker.Id, RepoName = repoB, RootPath = rootB }
+            ],
+            plans: [Plan("sibling-a", "sibling-a", idA), Plan("sibling-b", "sibling-b", idB)],
+            history: [], sessions: [], lessons: [], eventTail: []);
+
+        var fleet = app.Get<FleetService>();
+        var onlyA = await fleet.ListPlansAsync(repo: repoA);
+        Assert.Equal(["sibling-a"], onlyA.Select(p => p.Id).ToList());
+        var onlyB = await fleet.ListPlansAsync(repo: idB);
+        Assert.Equal(["sibling-b"], onlyB.Select(p => p.Id).ToList());
+        var all = await fleet.ListPlansAsync();
+        Assert.Contains(all, p => p.Id == "sibling-a");
+        Assert.Contains(all, p => p.Id == "sibling-b");
+    }
+
+    [Fact]
     public async Task RestReadsAndWritesUseTheSameLens()
     {
         var planId = "spoke-plan-" + Guid.NewGuid().ToString("N")[..8];

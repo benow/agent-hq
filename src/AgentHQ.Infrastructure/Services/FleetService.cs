@@ -169,10 +169,11 @@ public sealed class FleetService
         if (Path.IsPathRooted(repoRef)
             && string.Equals(p.RepositoryId, PlanSlug.ForRootPath(repoRef), StringComparison.Ordinal))
             return true;
-        return claims.Where(c => c.WorkerId == p.WorkerId).Any(c =>
-            ClaimMatches(c, repoRef)
-            || p.RepositoryId.EndsWith("-" + c.RepoName, StringComparison.Ordinal)
-            || p.RepositoryId.EndsWith(c.RepoName, StringComparison.Ordinal));
+        // Match the plan against the SPECIFIC claim named by repoRef — never "the worker has
+        // a claim matching repoRef" (that would return every repository's plans on the spoke).
+        return claims.Where(c => c.WorkerId == p.WorkerId && ClaimMatches(c, repoRef))
+            .Any(c => string.Equals(p.RepositoryId, c.RepoId, StringComparison.Ordinal)
+                || p.RepositoryId.EndsWith("-" + c.RepoName, StringComparison.Ordinal));
     }
 
     /// <summary>One plan's detail from either store: hub file-backed rows (with content,
