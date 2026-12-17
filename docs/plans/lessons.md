@@ -4,6 +4,15 @@ The repository's accumulated lessons. Consult when drafting verification criteri
 deciding how to avoid known mistakes. Append new lessons at the top; one lesson per entry, with
 the date and the evidence that taught it.
 
+- **2026-12-17 — A hub read that only queries hub tables is blind to every spoke.** The builds
+  hub held 19 `worker_repos` claims and 313 `worker_plans` rows from the laptop spoke while
+  `list_repositories` returned two hub-local demo rows and `list_plans` returned two demo plans
+  — the UI merged `/overview.spokes` but the MCP/REST façade never did the read switch. Evidence:
+  the empty-looking registry existed only because the read path skipped projections. Route
+  repository/plan reads and spoke-owned writes through `FleetService`; also note the MCP SDK
+  binding failure on the old `string?`/`bool?` optional parameters — required sentinel parameters
+  are the contract.
+
 - **2026-12-13 — A criterion that names a shape needs an assertion on the shape, not on its
   contents.** sessions-now-truth-cluster's V2 said "one recency-ordered list (hub and spoke
   interleaved)" and its test checked the array, the cap and a hub entry's fields — green. Reverting

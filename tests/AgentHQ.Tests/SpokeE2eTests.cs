@@ -251,6 +251,44 @@ public class SpokeE2eTests : IClassFixture<SpokeE2eFixture>
         finally { await CleanupAsync(pair); }
     }
 
+    /// <summary>The routed metadata update (update_plan from the hub): a meta command claims
+    /// and lands on the spoke's own row — priority changes there and the next snapshot
+    /// refreshes the hub's projection.</summary>
+    [Fact]
+    public async Task Routed_meta_update_applies_on_the_spoke()
+    {
+        var pair = await fx.CreatePairAsync();
+        try
+        {
+            var (hub, spoke, workerId) = (pair.Hub, pair.Spoke, pair.WorkerId);
+            var queue = hub.Get<CommandQueueService>();
+            var repoName = fx.RepoName;
+            await hub.Get<IWorkerStore>().SetReposAsync(workerId,
+                [new AgentHQ.Models.WorkerRepoRow { WorkerId = workerId, RepoName = repoName, RootPath = "/tmp" }]);
+
+            var spokeRepoRoot = Path.Combine(Path.GetTempPath(),
+                "spoke-e2e-" + Guid.NewGuid().ToString("N")[..6], repoName);
+            Directory.CreateDirectory(Path.Combine(spokeRepoRoot, "docs", "plans"));
+            await File.WriteAllTextAsync(Path.Combine(spokeRepoRoot, "docs", "plans", "meta.md"),
+                AgentHQApp.PlanMarkdown("meta"));
+            var spokeRepoId = await RegisterSpokeRepoAsync(pair, spokeRepoRoot);
+            var spokePlan = await AdoptSpokePlanAsync(pair, spokeRepoId, "meta", "meta");
+
+            await queue.EnqueueAsync(AgentHqContract.CommandKindPlan, repoName, "andy",
+                JsonSerializer.SerializeToElement(new
+                {
+                    meta = true, repoName, slug = "meta", priority = 7L,
+                    actor = "andy", actorType = "andy"
+                }, Json));
+
+            var plans = spoke.Get<IPlanStore>();
+            await WaitForAsync(async () => (await plans.GetAsync(spokePlan.Id))!.Priority == 7,
+                "the routed meta update to execute on the spoke");
+            Assert.Equal(7, (await plans.GetAsync(spokePlan.Id))!.Priority);
+        }
+        finally { await CleanupAsync(pair); }
+    }
+
     /// <summary>Criterion 1 + 2: with the link down, a hook-fed /plan applies locally with
     /// the ORIGINAL session id and queues; when the hub returns, everything drains exactly
     /// once, and a further quiet drain cycle is a no-op.</summary>

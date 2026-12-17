@@ -105,7 +105,9 @@ plan's session of record (joined from the plan side).
 
 ### `GET /repositories`
 
-List: `id`, `rootPath`, `provider`, `externalId`, `plansDir`, `default`, `firstSeen`.
+List: `id`, `rootPath`, `provider`, `externalId`, `plansDir`, `default`, `firstSeen`, `worker`.
+Hub-local repositories and the repositories claimed by paired spokes are merged into one list;
+`worker` names the owning spoke for a projected claim (omitted for hub-local rows).
 
 ### `POST /repositories`
 
@@ -113,16 +115,20 @@ List: `id`, `rootPath`, `provider`, `externalId`, `plansDir`, `default`, `firstS
 {"rootPath": "/home/me/projects/my-app", "isDefault": false}
 ```
 
-Registers an existing directory, starts its plans watcher and indexes its lessons file. Returns
-`201` with `{id, rootPath}`. `400` if the path is not an existing directory.
+Registers an existing directory on the hub, starts its plans watcher and indexes its lessons
+file. Returns `201` with `{id, rootPath}`. `400` if the path is not an existing directory.
+Spoke-owned repositories are not registered here — they arrive through the spoke's
+registration/snapshot (`worker_repos`).
 
 Repositories are also auto-registered when a worker session or a `/plan` hook reports a working
 directory Agent HQ has not seen before.
 
 ### `GET /repositories/{id}/lessons`
 
-Parsed entries from `docs/plans/lessons.md`: `entryId` (`L-<n>`), `title`, `category`,
-`sourcePlanId`, `contentHash`, `firstSeenAt`.
+Parsed entries from `docs/plans/lessons.md`: `repositoryId`, `entryId` (`L-<n>`), `title`,
+`category`, `sourcePlanId`, `contentHash`, `firstSeenAt`. Accepts a hub repository id or a
+spoke repository reference (claim name, repo id, root path); spoke entries come from the
+projection's attributed `worker_lessons` rows.
 
 ## Plans
 
@@ -134,27 +140,37 @@ Parsed entries from `docs/plans/lessons.md`: `entryId` (`L-<n>`), `title`, `cate
 
 Writes `docs/plans/<slug>.md`, indexes it at status `submitted`, emits `plan.created`. Returns
 `201` with `{id, slug, status, warnings, file}`. `warnings` lists convention sections that are
-missing (soft validation — the plan is still created).
+missing (soft validation — the plan is still created). For a spoke-owned repository (by hub
+repo id/path or spoke claim name) a markdown submit is queued to the owning spoke and returns
+`202 {routed: true, workerId, commandId}`; `filePath` adopt is refused `422` for spoke-owned
+repositories (the file lives on the spoke).
 
 ### `GET /plans`
 
 | Parameter | Effect |
 |---|---|
-| `repo` | Repository id |
+| `repo` | Repository id, root path, or spoke repo name |
 | `status` | Any lifecycle code (`in_review`, `implemented`, …) |
 | `ready=true` | `in_review`, not blocked, every dependency `verified` or `done` |
 | `blocked=true` | Only blocked plans (the needs-attention queue) |
 | `now=true` | The Now set: active statuses (`implementing`/`verifying`/`fixing`/`in_review`), blocked, or touched within 7 days — `done`/`verified` never count |
 
-Rows: `id`, `slug`, `name`, `status`, `priority`, `blocked`, `blockedReason`, `session`,
-`implementedBy`, `progress {checkedCount, total}`, `version`, `updated`.
-Ordered by priority desc, then last update desc.
+Hub-local plans and spoke plan projections are merged into one list (spoke rows carry
+`worker` and their `repositoryId` is the spoke's repository id). Rows: `id`, `slug`, `name`,
+`status`, `priority`, `blocked`, `blockedReason`, `session`, `implementedBy`,
+`progress {checkedCount, total}`, `version`, `updated`, `repositoryId`, `worker`.
+Ordered by priority desc, then last update desc. Projected plans have no replicated
+dependencies, so their `ready` check applies status + blocked only.
 
 ### `GET /plans/{id}`
 
 Metadata plus `dependencies {id, slug, status}` and `history` — one row per transition: `fromStatus`,
 `toStatus`, `actorType`, `actorSessionId`, `command`, `gitHead`, `note`, `separationOfDutiesWarning`,
-`at`.
+`at`. A spoke-projected plan answers too: `worker` names the spoke, the content and history come
+from the projection (`dependencies` is empty). `PATCH /plans/{id}` (priority/session link) and
+`PATCH /plans/{id}/status` (status or blocked toggle) on a spoke-projected plan return `202`
+with `{routed: true, workerId, commandId}` — the spoke applies the change and the next snapshot
+refreshes the projection.
 
 ### `GET /plans/{id}/content` — markdown
 ### `PUT /plans/{id}/content`

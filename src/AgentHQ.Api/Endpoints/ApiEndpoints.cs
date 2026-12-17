@@ -123,10 +123,11 @@ public static class ApiEndpoints
 
     public static WebApplication MapRepositories(this WebApplication app)
     {
-        app.MapGet("/repositories", async (IRepositoryStore store) =>
-            Results.Json((await store.ListAsync()).Select(r => new
+        app.MapGet("/repositories", async (FleetService fleet) =>
+            Results.Json((await fleet.ListRepositoriesAsync()).Select(r => new
             {
-                r.Id, r.RootPath, r.Provider, r.ExternalId, r.PlansDir, @default = r.IsDefaultBool, firstSeen = r.FirstSeen
+                r.Id, r.RootPath, r.Provider, r.ExternalId, r.PlansDir, @default = r.IsDefault,
+                firstSeen = r.FirstSeen, worker = r.Worker
             })));
 
         app.MapPost("/repositories", async (RegisterRepoRequest req, IRepositoryStore store, PlanService plans) =>
@@ -201,125 +202,80 @@ public static class ApiEndpoints
 
     public static WebApplication MapPlans(this WebApplication app)
     {
-        app.MapPost("/plans", async (SubmitPlanRequest req, IRepositoryStore repos, PlanService plans,
-            IWorkerStore workers, CommandQueueService queue) =>
+        app.MapPost("/plans", async (SubmitPlanRequest req, FleetService fleet) =>
         {
-            if (string.IsNullOrWhiteSpace(req.Name))
-                return Results.BadRequest(new { error = "name is required" });
-            var repo = await repos.GetAsync(req.Repo);
-            if (repo is null) return Results.BadRequest(new { error = $"unknown repository '{req.Repo}'" });
-            // Submit routing (part 4): for a spoke-owned repository the hub cannot write the
-            // file — the spoke's engine owns the tree. A markdown submit queues downward and
-            // the spoke creates the file + registration; an adopt has nothing to adopt here.
-            var ownerId = await workers.RouteByRepoAsync(Path.GetFileName(repo.RootPath.TrimEnd('/')));
-            if (ownerId is not null)
-            {
-                if (!string.IsNullOrWhiteSpace(req.FilePath))
-                    return Results.UnprocessableEntity(new
-                    {
-                        error = "adopt is spoke-side for spoke-owned repositories: draft the file on the spoke, " +
-                                "then adopt it there (or submit markdown here to have the spoke create it)"
-                    });
-                if (string.IsNullOrWhiteSpace(req.Markdown))
-                    return Results.BadRequest(new { error = "markdown is required" });
-                var repoName = Path.GetFileName(repo.RootPath.TrimEnd('/'));
-                var commandId = await queue.EnqueueAsync(AgentHqContract.CommandKindPlan, repoName,
-                    "submittal", JsonSerializer.SerializeToElement(new
-                    {
-                        submit = true, repoName, req.Name, slug = req.Slug, markdown = req.Markdown,
-                        actor = "submittal", actorType = "submittal"
-                    }, Dtos.Json));
-                return Results.Accepted(null, new { routed = true, workerId = ownerId, commandId });
-            }
-            try
-            {
-                // Two entry shapes, deliberately one endpoint: filePath adopts an existing
-                // drafted file (single- or multi-file plan) without writing anything; markdown
-                // submits and the hub writes docs/plans/<slug>.md.
-                if (!string.IsNullOrWhiteSpace(req.FilePath))
+            // One path for REST and MCP: hub-local write/adopt or downward routing to the
+            // owning spoke (the tree lives there). Status-code semantics live in FleetService.
+            var outcome = await fleet.SubmitAsync(req.Repo ?? "", req.Name, req.Markdown, req.Slug, req.FilePath);
+            if (!outcome.Ok)
+                return outcome.StatusCode == 422
+                    ? Results.Json(new { ok = false, error = outcome.Error, detail = outcome.Detail }, statusCode: 422)
+                    : Results.Json(new { error = outcome.Error, detail = outcome.Detail }, statusCode: outcome.StatusCode);
+            if (outcome.Routed)
+                return Results.Accepted(null, new
                 {
-                    var warnings = new List<string>();
-                    if (!string.IsNullOrWhiteSpace(req.Markdown))
-                        warnings.Add("markdown ignored: an existing file was adopted (filePath)");
-                    var (plan, adoptWarnings, existing) =
-                        await plans.RegisterExistingAsync(repo, req.FilePath.Trim(), req.Name, req.Slug);
-                    warnings.AddRange(adoptWarnings);
-                    return Results.Json(
-                        new { plan.Id, plan.Slug, plan.Status, adopted = true, existing, warnings, file = plan.FilePath },
-                        statusCode: existing ? 200 : 201);
-                }
-                if (string.IsNullOrWhiteSpace(req.Markdown))
-                    return Results.BadRequest(new { error = "markdown is required when filePath is not supplied" });
-                var (created, createWarnings) = await plans.SubmitAsync(repo, req.Name, req.Markdown, req.Slug);
-                return Results.Created($"/plans/{created.Id}",
-                    new { created.Id, created.Slug, created.Status, warnings = createWarnings, file = created.FilePath });
-            }
-            catch (PlanService.SlugTakenException ex)
-            {
-                // D10: a chosen slug is refused, never suffixed — the author asked for that name.
-                return Results.UnprocessableEntity(new
-                {
-                    ok = false,
-                    error = $"slug '{ex.Slug}' is already used by plan '{(await plans.FindBySlugAsync(repo.Id, ex.Slug))?.Id}'"
+                    routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId
                 });
-            }
-            catch (ArgumentException ex)
-            {
-                return Results.UnprocessableEntity(new { ok = false, error = ex.Message });
-            }
+            var plan = outcome.Plan!;
+            if (outcome.Adopted)
+                return Results.Json(
+                    new { plan.Id, plan.Slug, plan.Status, adopted = true, existing = outcome.Existing,
+                        warnings = outcome.Warnings, file = plan.FilePath },
+                    statusCode: outcome.StatusCode);
+            return Results.Created($"/plans/{plan.Id}",
+                new { plan.Id, plan.Slug, plan.Status, warnings = outcome.Warnings, file = plan.FilePath });
         });
 
-        app.MapGet("/plans", async (string? repo, string? status, bool? ready, bool? blocked, bool? now, IPlanStore store) =>
+        app.MapGet("/plans", async (string? repo, string? status, bool? ready, bool? blocked, bool? now,
+            FleetService fleet) =>
         {
-            var repoId = repo; // callers pass the repository id
-            var rows = await store.ListAsync(repoId, status, ready, blocked, now);
+            var rows = await fleet.ListPlansAsync(repo, status, ready, blocked, now);
             return Results.Json(rows.Select(p => new
             {
                 p.Id, p.Slug, p.Name, p.Status, priority = p.Priority,
-                blocked = p.IsBlockedBool, blockedReason = p.BlockedReason,
+                blocked = p.IsBlocked, blockedReason = p.BlockedReason,
                 session = p.SessionExternalId, implementedBy = p.ImplementedBySessionId,
                 progress = new { checkedCount = p.Checked, total = p.Total },
-                p.Version, updated = p.Updated
+                p.Version, updated = p.Updated, repositoryId = p.RepositoryId, worker = p.Worker
             }));
         });
 
-        app.MapGet("/plans/{id}", async (string id, IPlanStore store, PlanService svc) =>
+        app.MapGet("/plans/{id}", async (string id, FleetService fleet) =>
         {
-            var plan = await store.GetAsync(id);
-            if (plan is null) return Results.NotFound(new { ok = false, error = "not_found", detail = $"no plan {id}" });
+            var detail = await fleet.GetPlanAsync(id);
+            if (detail is null)
+                return Results.NotFound(new { ok = false, error = "not_found", detail = $"no plan {id}" });
+            var plan = detail.Plan;
             // D12: a registration whose file is gone is reported, not thrown. The registration
             // itself is still readable — it names the missing path and the remedy.
-            var content = await svc.TryReadContentAsync(plan);
-            var history = await store.HistoryAsync(id);
-            var deps = await store.DependenciesAsync(id);
             return Results.Json(new
             {
                 plan.Id, plan.Slug, plan.Name, plan.Status, priority = plan.Priority,
-                plan.RepositoryId,
-                blocked = plan.IsBlockedBool, blockedReason = plan.BlockedReason,
+                plan.RepositoryId, worker = plan.Worker,
+                blocked = plan.IsBlocked, blockedReason = plan.BlockedReason,
                 session = plan.SessionExternalId, implementedBy = plan.ImplementedBySessionId,
                 progress = new { checkedCount = plan.Checked, total = plan.Total },
                 plan.Version, updated = plan.Updated, file = plan.FilePath,
-                fileMissing = content.IsFound ? (bool?)null : true,
-                fileError = content.IsFound ? null : content.Detail,
-                dependencies = deps.Select(d => new { d.Id, d.Slug, d.Status }),
-                history = history.Select(h => new
+                fileMissing = detail.FileMissing ? (bool?)true : null,
+                fileError = detail.ContentError,
+                dependencies = detail.Dependencies.Select(d => new { d.Id, d.Slug, d.Status }),
+                history = detail.History.Select(h => new
                 {
                     h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId, h.Command,
-                    h.GitHead, h.Note, separationOfDutiesWarning = h.SodWarning,
-                    viaShortcut = h.ViaShortcutBool, at = h.At
+                    h.GitHead, h.Note, separationOfDutiesWarning = h.SeparationOfDutiesWarning,
+                    viaShortcut = h.ViaShortcut, at = h.At
                 })
             });
         });
 
-        app.MapGet("/plans/{id}/content", async (string id, IPlanStore store, PlanService svc) =>
+        app.MapGet("/plans/{id}/content", async (string id, FleetService fleet) =>
         {
-            var plan = await store.GetAsync(id);
-            if (plan is null) return Results.NotFound(new { ok = false, error = "not_found", detail = $"no plan {id}" });
-            var content = await svc.TryReadContentAsync(plan);
-            return content.IsFound
-                ? Results.Text(content.Markdown, "text/markdown")
-                : Results.NotFound(new { ok = false, error = "not_found", detail = content.Detail });
+            var detail = await fleet.GetPlanAsync(id);
+            if (detail is null)
+                return Results.NotFound(new { ok = false, error = "not_found", detail = $"no plan {id}" });
+            return detail.Content is not null
+                ? Results.Text(detail.Content, "text/markdown")
+                : Results.NotFound(new { ok = false, error = "not_found", detail = detail.ContentError });
         });
 
         // D11: re-point a registration at another file (admin: andy from the browser, openclaw
@@ -357,10 +313,26 @@ public static class ApiEndpoints
         });
 
 
-        app.MapPatch("/plans/{id}", async (string id, PatchPlanRequest req, IPlanStore store, PlanService svc, IEventStore events) =>
+        app.MapPatch("/plans/{id}", async (string id, PatchPlanRequest req, IPlanStore store,
+            PlanService svc, IEventStore events, FleetService fleet) =>
         {
             var plan = await store.GetAsync(id);
-            if (plan is null) return Results.NotFound();
+            if (plan is null)
+            {
+                // Spoke-projected plan: route the metadata update to its owning spoke.
+                var projection = await fleet.GetProjectionAsync(id);
+                if (projection is null) return Results.NotFound();
+                var claim = await fleet.FindClaimAsync(projection.WorkerId, projection.RepositoryId);
+                if (claim is null)
+                    return Results.UnprocessableEntity(new { ok = false,
+                        error = $"repository for plan '{projection.Slug}' is not claimed by a spoke" });
+                var commandId = await fleet.RouteMetaAsync(claim, projection.Slug, req.Priority,
+                    req.SessionId, "andy", "andy");
+                return Results.Accepted(null, new
+                {
+                    ok = true, routed = true, workerId = projection.WorkerId, commandId
+                });
+            }
             await store.UpdateMetaAsync(id, req.Priority, req.SessionId);
             if (req.SessionId is not null && plan.SessionExternalId is null)
                 await events.AppendAsync(EventTypes.PlanSessionLinked, new
@@ -370,10 +342,50 @@ public static class ApiEndpoints
             return Results.Ok(new { ok = true });
         });
 
-        app.MapPatch("/plans/{id}/status", async (string id, PatchStatusRequest req, IPlanStore store, PlanService svc) =>
+        app.MapPatch("/plans/{id}/status", async (string id, PatchStatusRequest req, IPlanStore store,
+            PlanService svc, FleetService fleet) =>
         {
             var plan = await store.GetAsync(id);
-            if (plan is null) return Results.NotFound();
+            if (plan is null)
+            {
+                var projection = await fleet.GetProjectionAsync(id);
+                if (projection is null) return Results.NotFound();
+                var claim = await fleet.FindClaimAsync(projection.WorkerId, projection.RepositoryId);
+                if (claim is null)
+                    return Results.UnprocessableEntity(new { ok = false,
+                        error = $"repository for plan '{projection.Slug}' is not claimed by a spoke" });
+                var by = req.By ?? "andy";
+                if (req.Blocked is not null)
+                {
+                    if (req.Blocked.Value && string.IsNullOrWhiteSpace(req.Note))
+                        return Results.UnprocessableEntity(new { ok = false, error = "'block' requires a reason." });
+                    var blockCmd = req.Blocked.Value ? "block" : "unblock";
+                    var blockId = await fleet.RoutePlanCommandAsync(claim, projection.Slug, blockCmd,
+                        req.Note, by, by);
+                    return Results.Accepted(null, new
+                    {
+                        ok = true, routed = true, workerId = projection.WorkerId, commandId = blockId
+                    });
+                }
+                PlanStatus target;
+                try { target = PlanStatusCodes.FromCode(req.Status ?? ""); }
+                catch (ArgumentException) { return Results.BadRequest(new { error = $"unknown status '{req.Status}'" }); }
+                var from = PlanStatusCodes.FromCode(projection.Status);
+                var validation = PlanStateMachine.Validate(from, target);
+                if (!validation.IsAllowed)
+                    return Results.UnprocessableEntity(new { ok = false, error = validation.Error });
+                var command = PlanStateMachine.CommandFor(from, target);
+                if (command is null)
+                    return Results.UnprocessableEntity(new { ok = false,
+                        error = $"no /plan command moves {from.Code()} to {target.Code()}" });
+                var routedId = await fleet.RoutePlanCommandAsync(claim, projection.Slug, command,
+                    req.Note, by, by);
+                return Results.Accepted(null, new
+                {
+                    ok = true, routed = true, workerId = projection.WorkerId, commandId = routedId,
+                    status = target.Code(), warnings = validation.Warnings
+                });
+            }
 
             // Blocking is the orthogonal flag, not a lifecycle move: {blocked: true|false}.
             if (req.Blocked is not null)
@@ -521,11 +533,11 @@ public static class ApiEndpoints
                 : Results.UnprocessableEntity(new { ok = false, error = "dependency rejected: self-reference or cycle" });
         });
 
-        app.MapGet("/repositories/{id}/lessons", async (string id, IPlanStore store) =>
-            Results.Json((await store.LessonsAsync(id)).Select(l => new
+        app.MapGet("/repositories/{id}/lessons", async (string id, FleetService fleet) =>
+            Results.Json((await fleet.ListLessonsAsync(id)).Select(l => new
             {
-                l.EntryId, l.Title, l.Category, l.SourcePlanId, l.ContentHash,
-                firstSeenAt = DateTimeOffset.FromUnixTimeMilliseconds(l.FirstSeenAt)
+                repositoryId = l.RepositoryId, l.EntryId, l.Title, l.Category, l.SourcePlanId,
+                l.ContentHash, firstSeenAt = DateTimeOffset.FromUnixTimeMilliseconds(l.FirstSeenAt)
             })));
         return app;
     }

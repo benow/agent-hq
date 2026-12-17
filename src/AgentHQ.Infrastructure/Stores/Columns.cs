@@ -35,8 +35,8 @@ internal static class Columns
         """;
 
     public const string Lesson = """
-        entry_id AS EntryId, title AS Title, category AS Category, source_plan_id AS SourcePlanId,
-        content_hash AS ContentHash, first_seen_at AS FirstSeenAt
+        repository_id AS RepositoryId, entry_id AS EntryId, title AS Title, category AS Category,
+        source_plan_id AS SourcePlanId, content_hash AS ContentHash, first_seen_at AS FirstSeenAt
         """;
 
     public const string ExchangeItem = """
@@ -113,8 +113,9 @@ internal static class Columns
         """;
 
     public const string WorkerLesson = """
-        worker_id AS WorkerId, entry_id AS EntryId, title AS Title, category AS Category,
-        source_plan_id AS SourcePlanId, content_hash AS ContentHash, first_seen_at AS FirstSeenAt
+        worker_id AS WorkerId, repository_id AS RepositoryId, entry_id AS EntryId, title AS Title,
+        category AS Category, source_plan_id AS SourcePlanId, content_hash AS ContentHash,
+        first_seen_at AS FirstSeenAt
         """;
 
     public const string PlanMessage = """

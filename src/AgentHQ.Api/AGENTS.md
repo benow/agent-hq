@@ -91,7 +91,13 @@ is diagnosed. A new failure mode added here must record one too.
 - Tools live in `Mcp/AgentHqTools.cs`; `WithToolsFromAssembly()` discovers them.
 - **No optional parameters.** Required parameters with empty-string sentinels (and `long.MinValue`
   for numbers) are converted in the body — the SDK's binding fails on missing optional arguments.
-  The sentinel is documented in the description.
+  The sentinel is documented in the description. Boolean filters (`ready`, `blocked`) are
+  required strings (`"true"`/`"false"`/`""`), parsed in the tool body.
+- **Fleet reads go through `FleetService`** (`Infrastructure/Services/FleetService.cs`): it
+  merges hub-local repositories/plans with spoke projections (`worker_repos`/`worker_plans`/
+  `worker_history`/`worker_lessons`) and routes submits/status/metadata to spoke-owned repos.
+  A new read or write path that touches repositories/plans must use it, not `IRepositoryStore`/
+  `IPlanStore` directly, or the MCP/REST façade goes blind to paired spokes again.
 - **Descriptions are the interface**: each carries the contract and the etiquette (use
   `updatedSince`, use `ready=true`, prefer `get_events(sinceSeq)` over re-listing).
 - **`JsonElement` payloads must be serialized to text** in tool results (see `GetEvents`), or the

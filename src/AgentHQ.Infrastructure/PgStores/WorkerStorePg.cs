@@ -238,9 +238,9 @@ public sealed class WorkerStorePg : IWorkerStore
         foreach (var l in lessons)
             await conn.ExecuteAsync(
                 """
-                INSERT INTO worker_lessons (worker_id, entry_id, title, category, source_plan_id,
-                content_hash, first_seen_at) VALUES (@WorkerId, @EntryId, @Title, @Category,
-                @SourcePlanId, @ContentHash, @FirstSeenAt)
+                INSERT INTO worker_lessons (worker_id, repository_id, entry_id, title, category,
+                source_plan_id, content_hash, first_seen_at) VALUES (@WorkerId, @RepositoryId,
+                @EntryId, @Title, @Category, @SourcePlanId, @ContentHash, @FirstSeenAt)
                 """, l, tx);
 
         long lastGlobal = 0, lastOrigin = 0;
@@ -291,6 +291,22 @@ public sealed class WorkerStorePg : IWorkerStore
         if (workerId is not null) sql += " WHERE worker_id = @workerId";
         sql += " ORDER BY updated_at DESC";
         return (await conn.QueryAsync<WorkerPlanRow>(sql, new { workerId })).ToList();
+    }
+
+    public async Task<IReadOnlyList<WorkerHistoryRow>> ListHistoryAsync(string workerId)
+    {
+        await using var conn = await _db.OpenAsync();
+        return (await conn.QueryAsync<WorkerHistoryRow>(
+            "SELECT " + Columns.WorkerHistory + " FROM worker_history WHERE worker_id = @workerId ORDER BY seq",
+            new { workerId })).ToList();
+    }
+
+    public async Task<IReadOnlyList<WorkerLessonRow>> ListLessonsAsync(string workerId)
+    {
+        await using var conn = await _db.OpenAsync();
+        return (await conn.QueryAsync<WorkerLessonRow>(
+            "SELECT " + Columns.WorkerLesson + " FROM worker_lessons WHERE worker_id = @workerId ORDER BY entry_id",
+            new { workerId })).ToList();
     }
 
     public async Task<IReadOnlyList<WorkerSessionRow>> ListSessionsAsync(string? workerId = null)

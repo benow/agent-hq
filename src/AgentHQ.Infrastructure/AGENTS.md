@@ -184,6 +184,22 @@ specific project roots, not a home directory.
 `ResolveByCwdAsync` uses the **longest registered root path that is a prefix** of the cwd. Paths
 are normalised before comparison; keep it that way or `/foo` will match `/foobar`.
 
+## FleetService (the lens read switch)
+
+`FleetService` merges hub-local stores with the spokes' projections for REST/MCP:
+`ListRepositoriesAsync` unions `repositories` with `worker_repos` claims (id from
+`PlanSlug.ForRootPath(rootPath)`, falling back to the claim name before the first snapshot),
+`ListPlansAsync` applies the same filters (`repo` accepts hub id, root path, spoke claim name
+or spoke repo id; `ready`/`blocked`/`now`) across both stores, `GetPlanAsync` reads content +
+history from the hub or from `worker_plans`/`worker_history`, and `ListLessonsAsync` reads
+`lessons` or attributed `worker_lessons`. Spoke-owned writes route downward through
+`CommandQueueService`: `SubmitAsync` covers both the hub-local markdown/adopt path and the
+spoke route (so REST `POST /plans` and MCP `submit_plan` are one path), `RoutePlanCommandAsync`
+translates a target status to `PlanStateMachine.CommandFor`, and `RouteMetaAsync` sends a
+`meta: true` plan.command the spoke applies via `PlanService.UpdateMetaBySlugAsync`.
+`worker_lessons.repository_id` is additive (SQLite 0008 / Pg 0006); `LessonRow` carries
+`RepositoryId` so snapshots serialize the attribution.
+
 ## Auth stores and the migration loader
 
 - Identity/token/audit stores are provider-paired like the rest (`IdentityStore` /

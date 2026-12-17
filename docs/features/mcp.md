@@ -43,15 +43,15 @@ machine without putting an authenticated reverse proxy in front of it — see
 
 | Tool | Purpose |
 |---|---|
-| `get_overview` | One-call operational picture: repositories, plans grouped by status, blocked plans with reasons, the verification queue, last event sequence |
+| `get_overview` | One-call operational picture: repositories and plans across the hub and its spokes, blocked plans with reasons, the verification queue, last event sequence |
 | `get_events` | Catch-up poll: events after a sequence number, optionally filtered by type. Returns `lastSeq` for the next call |
-| `submit_plan` | Submit a plan (repository, name, markdown). Returns the slug, status and soft-validation warnings |
-| `list_plans` | Plans, filtered by repository, status, `ready`, `blocked` |
-| `read_plan` | One plan: metadata, progress, content, transition history, dependencies |
-| `update_plan_status` | Manual/fallback transition (the same lifecycle rules as `/plan` commands) |
-| `update_plan` | Set priority, or manually link the implementing session (the fallback for missed hooks) |
-| `list_lessons` | Parsed `docs/plans/lessons.md` entries for a repository — consult when drafting verification criteria |
-| `list_repositories` | Registered repositories |
+| `submit_plan` | Submit a plan (repository, name, markdown). Hub-local writes the file; a spoke-owned repository is queued to its spoke (`routed=true`, `workerId`, `commandId`). Returns the slug, status and soft-validation warnings |
+| `list_plans` | Plans from the hub and spokes, filtered by repository (id, root path, or spoke repo name), status, `ready`, `blocked` |
+| `read_plan` | One plan (hub-local or spoke-projected): metadata, progress, content, transition history, dependencies |
+| `update_plan_status` | Manual/fallback transition (the same lifecycle rules as `/plan` commands); spoke-projected plans route the equivalent `/plan` command to the owning spoke |
+| `update_plan` | Set priority, or manually link the implementing session (the fallback for missed hooks); spoke-projected plans route to the owning spoke |
+| `list_lessons` | Parsed `docs/plans/lessons.md` entries for a repository (hub-local or spoke-projected) — consult when drafting verification criteria |
+| `list_repositories` | Registered repositories, hub-local and spoke-owned claims in one list (`worker` names the owning spoke) |
 | `list_sessions` | Worker sessions, with `updatedSince` for cheap catch-up |
 | `get_session_digest` | Deterministic markdown digest of one session |
 | `get_session_messages` | Filtered message delta for one session |
@@ -60,12 +60,25 @@ machine without putting an authenticated reverse proxy in front of it — see
 Every tool's description carries its own contract, so a client that shows only the tool surface
 still has a usable interface.
 
+### Fleet-wide reads (the lens)
+
+The read tools go through `FleetService`, which merges hub-local rows with the spokes'
+replicated projections (`worker_repos`, `worker_plans`, `worker_history`, `worker_lessons`).
+A repository or plan that lives on a paired spoke is therefore visible in `list_repositories`,
+`list_plans`, `read_plan`, `list_lessons` and `get_overview` without being copied into the
+hub's own tables. Spoke-owned plans carry `worker`; `submit_plan`, `update_plan_status` and
+`update_plan` for a spoke-owned repository/plan are queued to the owning spoke over the
+command contract. Dependencies are not replicated for spoke projections, so a projected plan's
+`ready` check applies status + blocked only and `dependencies` is empty.
+
 ### Arguments are all required
 
 The tools take required parameters with empty-string sentinels rather than optional ones —
-pass `""` to mean "no filter". The C# MCP SDK's argument binding fails on missing optional
-arguments, so this is a deliberate constraint of the implementation, not an API preference. It
-is documented in each tool's description.
+pass `""` to mean "no filter" / "not supplied", and `-9223372036854775808` (`long.MinValue`)
+for numeric sentinels. Boolean filters (`ready`, `blocked`) are passed as `"true"`, `"false"`
+or `""`. The C# MCP SDK's argument binding fails on missing optional arguments, so this is a
+deliberate constraint of the implementation, not an API preference. It is documented in each
+tool's description.
 
 ## The orientation rhythm
 

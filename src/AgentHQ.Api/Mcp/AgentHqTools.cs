@@ -16,20 +16,31 @@ namespace AgentHQ.Api.Mcp;
 [McpServerToolType]
 public static class AgentHqTools
 {
-    [McpServerTool, Description("One-call operational picture: repositories, plans grouped by status (blocked with reasons), verification queue, recently active sessions, last event seq. Orient with this first; then use get_events with sinceSeq to stay current — never re-list.")]
-    public static async Task<object> GetOverview(IRepositoryStore repos, IPlanStore plans, ISessionStore sessions, IEventStore events) =>
-        new
+    [McpServerTool, Description("One-call operational picture: repositories and plans across the hub AND its spokes (blocked with reasons), verification queue, last event seq. Orient with this first; then use get_events with sinceSeq to stay current — never re-list.")]
+    public static async Task<object> GetOverview(IEventStore events, FleetService fleet)
+    {
+        var repositories = await fleet.ListRepositoriesAsync();
+        var all = await fleet.ListPlansAsync();
+        return new
         {
-            repositories = (await repos.ListAsync()).Select(r => new { r.Id, r.RootPath, r.IsDefaultBool }),
-            plans = await plans.ListAsync(),
-            blocked = (await plans.ListAsync()).Where(p => p.IsBlockedBool),
-            verificationQueue = await plans.ListAsync(status: "implemented"),
+            repositories = repositories.Select(r => new
+            {
+                id = r.Id, rootPath = r.RootPath, @default = r.IsDefault, worker = r.Worker
+            }),
+            plans = all.Select(PlanRowJson),
+            blocked = all.Where(p => p.IsBlocked).Select(PlanRowJson),
+            verificationQueue = all.Where(p => p.Status == "implemented").Select(PlanRowJson),
             lastEventSeq = await events.LastSeqAsync()
         };
+    }
 
-    [McpServerTool, Description("List registered repositories (id, root path, default flag).")]
-    public static async Task<object> ListRepositories(IRepositoryStore repos) =>
-        (await repos.ListAsync()).Select(r => new { r.Id, r.RootPath, r.Provider, @default = r.IsDefaultBool });
+    [McpServerTool, Description("List registered repositories (id, root path, provider, default flag, worker when spoke-owned). Includes repositories claimed by paired spokes, so real projects living on a spoke are visible here.")]
+    public static async Task<object> ListRepositories(FleetService fleet) =>
+        (await fleet.ListRepositoriesAsync()).Select(r => new
+        {
+            id = r.Id, rootPath = r.RootPath, provider = r.Provider,
+            @default = r.IsDefault, worker = r.Worker
+        });
 
     [McpServerTool, Description("List development agent sessions. Pass updatedSince to cheaply catch up instead of re-listing.")]
     public static async Task<object> ListSessions(Core.Domain.IAgentProvider provider, string rootPath, string updatedSince, string status) =>
@@ -38,59 +49,91 @@ public static class AgentHqTools
             DateTimeOffset.TryParse(updatedSince, out var since) ? since : null,
             string.IsNullOrWhiteSpace(status) ? null : status));
 
-    [McpServerTool, Description("Deterministic markdown digest of a session (L1): user messages verbatim, tail-weighted assistant text, tool one-liners. Pass budget chars (default 8000).")]
-    public static async Task<string> GetSessionDigest(string sessionId, int? budget, Core.Domain.IAgentProvider provider)
+    [McpServerTool, Description("Deterministic markdown digest of a session (L1): user messages verbatim, tail-weighted assistant text, tool one-liners. budget = chars (pass -9223372036854775808 for the default 8000).")]
+    public static async Task<string> GetSessionDigest(string sessionId, long budget, Core.Domain.IAgentProvider provider)
     {
         var detail = await provider.GetSessionAsync(sessionId);
         if (detail is null) return $"session {sessionId} not found";
         var delta = await provider.GetMessagesAsync(sessionId, new Core.Domain.SessionMessageQuery());
-        return Core.Digest.DigestBuilder.Render(detail.Info, delta.Messages, budget ?? Core.Digest.DigestBuilder.DefaultBudget);
+        var limit = budget == long.MinValue
+            ? Core.Digest.DigestBuilder.DefaultBudget
+            : (int)Math.Clamp(budget, 1, int.MaxValue);
+        return Core.Digest.DigestBuilder.Render(detail.Info, delta.Messages, limit);
     }
 
-    [McpServerTool, Description("Filtered message delta for a session (L2): after=<sequence>, include=reasoning,tool to widen part types.")]
-    public static async Task<object> GetSessionMessages(string sessionId, long? after, string? include, Core.Domain.IAgentProvider provider)
+    [McpServerTool, Description("Filtered message delta for a session (L2): after = sequence (pass -9223372036854775808 for the start), include = comma-separated reasoning,tool (pass \"\" for none).")]
+    public static async Task<object> GetSessionMessages(string sessionId, long after, string include, Core.Domain.IAgentProvider provider)
     {
-        var set = (include ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        return await provider.GetMessagesAsync(sessionId, new Core.Domain.SessionMessageQuery(after,
+        var set = include.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return await provider.GetMessagesAsync(sessionId, new Core.Domain.SessionMessageQuery(
+            after == long.MinValue ? null : after,
             set.Contains("reasoning"), set.Contains("tool"), set.Contains("steps")));
     }
 
-    [McpServerTool, Description("Submit a plan (markdown shape: the hub writes docs/plans/<slug>.md). Convention sections: Goal, Context, Steps (markdown checkboxes = progress), Dependencies, Verification Criteria, Documentation, Status Log. Draft against list_lessons so past oversight classes are designed out. Returns slug + soft-validation warnings. To register a plan file that already exists on disk (a drafted single file or a multi-file plan's overview), use the hub UI or POST /plans with filePath — the hub adopts it without writing; the MCP tool does not take filePath to keep this call's contract stable.")]
-    public static async Task<object> SubmitPlan(string repo, string name, string markdown,
-        IRepositoryStore repos, PlanService plans)
+    [McpServerTool, Description("Submit a plan (markdown shape: the hub writes docs/plans/<slug>.md; for a spoke-owned repository the submit is queued to the owning spoke, which writes and registers the file and returns routed=true + workerId/commandId). Convention sections: Goal, Context, Steps (markdown checkboxes = progress), Dependencies, Verification Criteria, Documentation, Status Log. Draft against list_lessons so past oversight classes are designed out. Returns slug + soft-validation warnings; repo accepts a repository id, root path, or spoke repo name from list_repositories. To register a plan file that already exists on disk (a drafted single file or a multi-file plan's overview), use the hub UI or POST /plans with filePath — the hub adopts it without writing; the MCP tool does not take filePath to keep this call's contract stable.")]
+    public static async Task<object> SubmitPlan(string repo, string name, string markdown, FleetService fleet)
     {
-        var repoRow = await repos.GetAsync(repo);
-        if (repoRow is null) return new { error = $"unknown repository '{repo}'" };
-        var (plan, warnings) = await plans.SubmitAsync(repoRow, name, markdown);
+        var outcome = await fleet.SubmitAsync(repo, name, markdown);
+        if (!outcome.Ok)
+            return outcome.Detail is null
+                ? new { error = outcome.Error }
+                : new { error = outcome.Error, detail = outcome.Detail };
+        if (outcome.Routed)
+            return new
+            {
+                routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                status = "queued",
+                note = "the owning spoke writes the plan file and registers it; it appears in list_plans after the next projection refresh"
+            };
         // Plain names: MCP tool results are serialized by the SDK, not the host's JSON options.
-        return new { Id = plan.Id, Slug = plan.Slug, Status = plan.Status, Warnings = warnings };
+        return new { Id = outcome.Plan!.Id, Slug = outcome.Plan.Slug, Status = outcome.Plan.Status,
+            Warnings = outcome.Warnings };
     }
 
-    [McpServerTool, Description("List plans. Filters: repo, status; ready=true = in_review, not blocked, dependencies all verified/done (herd on this); blocked=true = needs-attention queue.")]
-    public static async Task<object> ListPlans(string? repo, string? status, bool? ready, bool? blocked, IPlanStore store) =>
-        await store.ListAsync(repo, status, ready, blocked);
-
-    [McpServerTool, Description("Read a plan: metadata, transition history (actors, commands, git heads), dependencies.")]
-    public static async Task<object> ReadPlan(string planId, IPlanStore store, PlanService svc)
+    [McpServerTool, Description("List plans across the hub AND its spokes. Filters: repo = repository id, root path, or spoke repo name (pass \"\" for all); status = exact status code or \"\"; ready = \"true\" for in_review + not blocked + dependencies verified/done (pass \"\" for off); blocked = \"true\" for the needs-attention queue (pass \"\" for off).")]
+    public static async Task<object> ListPlans(string repo, string status, string ready, string blocked, FleetService fleet)
     {
-        var plan = await store.GetAsync(planId);
-        if (plan is null) return new { error = "not found" };
+        if (!TryParseFlag(ready, out var readyFlag))
+            return new { error = "ready must be 'true', 'false', or \"\"" };
+        if (!TryParseFlag(blocked, out var blockedFlag))
+            return new { error = "blocked must be 'true', 'false', or \"\"" };
+        var rows = await fleet.ListPlansAsync(
+            string.IsNullOrWhiteSpace(repo) ? null : repo,
+            string.IsNullOrWhiteSpace(status) ? null : status,
+            readyFlag, blockedFlag);
+        return rows.Select(PlanRowJson).ToList();
+    }
+
+    [McpServerTool, Description("Read a plan (hub-local or spoke-projected): metadata, progress, content, transition history (actors, commands, git heads), dependencies.")]
+    public static async Task<object> ReadPlan(string planId, FleetService fleet)
+    {
+        var detail = await fleet.GetPlanAsync(planId);
+        if (detail is null) return new { error = "not found" };
+        var plan = detail.Plan;
         return new
         {
             plan.Id, plan.Slug, plan.Name, plan.Status, priority = plan.Priority,
-            blocked = plan.IsBlockedBool, blockedReason = plan.BlockedReason,
+            repositoryId = plan.RepositoryId,
+            blocked = plan.IsBlocked, blockedReason = plan.BlockedReason,
             session = plan.SessionExternalId, implementedBy = plan.ImplementedBySessionId,
             progress = new { checkedCount = plan.Checked, total = plan.Total },
-            content = await svc.ReadContentAsync(plan),
-            history = await store.HistoryAsync(planId),
-            dependencies = await store.DependenciesAsync(planId)
+            file = plan.FilePath, worker = plan.Worker,
+            content = detail.Content,
+            fileMissing = detail.FileMissing, fileError = detail.ContentError,
+            history = detail.History.Select(h => new
+            {
+                h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId, h.Command, h.GitHead,
+                h.Note, separationOfDutiesWarning = h.SeparationOfDutiesWarning,
+                viaShortcut = h.ViaShortcut, at = h.At
+            }),
+            dependencies = detail.Dependencies.Select(d => new { d.Id, d.Slug, d.Status })
         };
     }
 
-    [McpServerTool, Description("Manual/fallback status transition; same lifecycle rules as /plan commands. Resolves the calling session by newest-active-in-repository when sessionId is omitted. Actor: your authenticated identity when you hold one (an agent-role bearer token), else 'openclaw'.")]
+    [McpServerTool, Description("Manual/fallback status transition; same lifecycle rules as /plan commands. Works for hub-local and spoke-projected plans (a spoke-owned plan is routed to its spoke as the equivalent /plan command and returns routed=true). Resolves the calling session by newest-active-in-repository when sessionId is omitted. Actor: your authenticated identity when you hold one (an agent-role bearer token), else 'openclaw'.")]
     public static async Task<object> UpdatePlanStatus(string planId, string status, string sessionId,
         string by, string note, IPlanStore store, PlanService svc, ISessionStore sessions,
-        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
+        FleetService fleet, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
     {
         var actorSession = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId;
         // Attribution parity with sessions: an MCP call by an authenticated identity (Linda)
@@ -99,39 +142,77 @@ public static class AgentHqTools
         by = string.IsNullOrWhiteSpace(by)
             ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name) ? name : "openclaw"
             : by;
-        note = string.IsNullOrWhiteSpace(note) ? null! : note;
-        var plan = await store.GetAsync(planId);
-        if (plan is null) return new { error = "not found" };
+        var cleanNote = string.IsNullOrWhiteSpace(note) ? null : note;
         PlanStatus to;
         try { to = PlanStatusCodes.FromCode(status); }
         catch (ArgumentException) { return new { error = $"unknown status '{status}'" }; }
+        var plan = await store.GetAsync(planId);
+        if (plan is null)
+        {
+            // Spoke-projected plan: the spoke owns the tree and the row; route the equivalent
+            // /plan command downward (same state machine, original actor preserved).
+            var projection = await fleet.GetProjectionAsync(planId);
+            if (projection is null) return new { error = "not found" };
+            var from = PlanStatusCodes.FromCode(projection.Status);
+            var validation = PlanStateMachine.Validate(from, to);
+            if (!validation.IsAllowed) return new { ok = false, error = validation.Error };
+            var cmd = PlanStateMachine.CommandFor(from, to);
+            if (cmd is null)
+                return new { ok = false, error = $"no /plan command moves {from.Code()} to {to.Code()}" };
+            var claim = await fleet.FindClaimAsync(projection.WorkerId, projection.RepositoryId);
+            if (claim is null)
+                return new { ok = false, error = $"repository for plan '{projection.Slug}' is not claimed by a spoke" };
+            var commandId = await fleet.RoutePlanCommandAsync(claim, projection.Slug, cmd, cleanNote,
+                actorSession ?? by, by);
+            return new
+            {
+                ok = true, routed = true, workerId = projection.WorkerId, commandId,
+                status = to.Code(), warnings = validation.Warnings
+            };
+        }
         if (actorSession is null)
         {
             var active = (await sessions.ListAsync(repoId: plan.RepositoryId, status: "active"))
                 .OrderByDescending(s => s.Updated).FirstOrDefault();
             actorSession = active?.ExternalId;
         }
-        var outcome = await svc.ApplyManualTransitionAsync(plan, to, by, actorSession, null, note);
+        var outcome = await svc.ApplyManualTransitionAsync(plan, to, by, actorSession, null, cleanNote);
         return outcome.Ok
             ? new { ok = true, status = outcome.Plan!.Status, warnings = outcome.Warnings }
             : new { ok = false, error = outcome.Error };
     }
 
-    [McpServerTool, Description("Update plan metadata: priority (integer, higher = sooner) and/or manually link the implementing session of record (fallback for missed hooks).")]
+    [McpServerTool, Description("Update plan metadata: priority (integer, higher = sooner; pass -9223372036854775808 to leave unchanged) and/or manually link the implementing session of record (pass \"\" to leave unchanged; fallback for missed hooks). Spoke-projected plans are routed to the owning spoke.")]
     public static async Task<object> UpdatePlan(string planId, long priority, string sessionId,
-        IPlanStore store)
+        IPlanStore store, FleetService fleet)
     {
         var plan = await store.GetAsync(planId);
-        if (plan is null) return new { error = "not found" };
+        if (plan is null)
+        {
+            var projection = await fleet.GetProjectionAsync(planId);
+            if (projection is null) return new { error = "not found" };
+            var claim = await fleet.FindClaimAsync(projection.WorkerId, projection.RepositoryId);
+            if (claim is null)
+                return new { error = $"repository for plan '{projection.Slug}' is not claimed by a spoke" };
+            var commandId = await fleet.RouteMetaAsync(claim, projection.Slug,
+                priority == long.MinValue ? null : priority,
+                string.IsNullOrWhiteSpace(sessionId) ? null : sessionId, "openclaw", "openclaw");
+            return new { ok = true, routed = true, workerId = projection.WorkerId, commandId };
+        }
         await store.UpdateMetaAsync(planId,
             priority == long.MinValue ? null : priority,
             string.IsNullOrWhiteSpace(sessionId) ? null : sessionId);
         return new { ok = true };
     }
 
-    [McpServerTool, Description("List parsed lesson entries (docs/plans/lessons.md) for a repository — consult when drafting Verification Criteria.")]
-    public static async Task<object> ListLessons(string repositoryId, IPlanStore store) =>
-        await store.LessonsAsync(repositoryId);
+    [McpServerTool, Description("List parsed lesson entries (docs/plans/lessons.md) for a repository — consult when drafting Verification Criteria. repositoryId accepts a repository id or spoke repo name; hub-local and spoke-projected repositories both answer.")]
+    public static async Task<object> ListLessons(string repositoryId, FleetService fleet) =>
+        (await fleet.ListLessonsAsync(repositoryId)).Select(l => new
+        {
+            repositoryId = l.RepositoryId, entryId = l.EntryId, title = l.Title,
+            category = l.Category, sourcePlanId = l.SourcePlanId,
+            contentHash = l.ContentHash, firstSeenAt = l.FirstSeenAt
+        }).ToList();
 
     [McpServerTool, Description("Catch-up poll: events since seq N, optional types filter. The rhythm: get_overview first, then this each turn. Returns lastSeq for the next call.")]
     public static async Task<object> GetEvents(long sinceSeq, string types, IEventStore events)
@@ -157,6 +238,31 @@ public static class AgentHqTools
 
     [McpServerTool, Description("The full Agent HQ playbook: plan convention, lifecycle semantics and who moves what, digest usage, catch-up rhythm, separation of duties, lesson consultation.")]
     public static string GetGuide() => GuideText;
+
+    /// <summary>Wire shape shared by get_overview and list_plans: camelCase, carrying the
+    /// fields the original PlanRow serialization exposed plus the lens's worker marker, so
+    /// existing MCP consumers keep reading the same keys.</summary>
+    private static object PlanRowJson(PlanView p) => new
+    {
+        id = p.Id, slug = p.Slug, name = p.Name, repositoryId = p.RepositoryId,
+        filePath = p.FilePath, status = p.Status, priority = p.Priority,
+        isBlocked = p.IsBlocked, isBlockedBool = p.IsBlocked, blocked = p.IsBlocked,
+        blockedReason = p.BlockedReason,
+        sessionExternalId = p.SessionExternalId, session = p.SessionExternalId,
+        implementedBySessionId = p.ImplementedBySessionId, implementedBy = p.ImplementedBySessionId,
+        checkedCount = p.Checked, total = p.Total,
+        progress = new { checkedCount = p.Checked, total = p.Total },
+        version = p.Version, updated = p.Updated, worker = p.Worker
+    };
+
+    private static bool TryParseFlag(string raw, out bool? flag)
+    {
+        flag = null;
+        if (string.IsNullOrWhiteSpace(raw)) return true;
+        if (!bool.TryParse(raw.Trim(), out var value)) return false;
+        flag = value;
+        return true;
+    }
 
     public const string GuideText = """
         # Agent HQ guide

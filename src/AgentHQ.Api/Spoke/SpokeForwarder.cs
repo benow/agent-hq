@@ -377,7 +377,8 @@ public sealed class SpokeForwarder
     /// vocabulary everywhere), the repository name to resolve it against, and the actor
     /// passthrough — the original session id or identity, never the worker.</summary>
     private sealed record PlanCommandPayload(string Prompt, string RepoName, string Actor, string ActorType,
-        bool Submit = false, string? Name = null, string? Slug = null, string? Markdown = null);
+        bool Submit = false, string? Name = null, string? Slug = null, string? Markdown = null,
+        bool Meta = false, long? Priority = null, string? SessionId = null);
 
     /// <summary>Claim and execute queued commands (the leased route; the SSE down-signal
     /// makes this reactive in the next stage — the heartbeat's pending count is today's
@@ -417,7 +418,16 @@ public sealed class SpokeForwarder
                         .FirstOrDefault(r => string.Equals(
                             Path.GetFileName(r.RootPath.TrimEnd('/')), payload.RepoName, StringComparison.OrdinalIgnoreCase))
                         ?? throw new InvalidOperationException($"repository '{payload.RepoName}' not found on this spoke");
-                    if (payload.Submit)
+                    if (payload.Meta)
+                    {
+                        // Routed metadata update (update_plan from the hub): the spoke row is
+                        // the truth; the next snapshot refreshes the hub's projection.
+                        await _plans.UpdateMetaBySlugAsync(repo.Id,
+                            payload.Slug ?? throw new InvalidOperationException("meta payload without a slug"),
+                            payload.Priority, string.IsNullOrWhiteSpace(payload.SessionId) ? null : payload.SessionId);
+                        _log.Information("spoke: routed meta update applied to {Slug}", payload.Slug);
+                    }
+                    else if (payload.Submit)
                     {
                         // Downward submit: the spoke writes the plan file (the tree is here)
                         // and registers it — the same SubmitAsync the hub endpoint would run

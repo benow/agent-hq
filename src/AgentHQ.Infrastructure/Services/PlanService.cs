@@ -406,6 +406,17 @@ public sealed class PlanService
     public async Task<PlanRow?> FindBySlugAsync(string repositoryId, string slug) =>
         await _plans.GetBySlugAsync(repositoryId, slug);
 
+    /// <summary>Metadata update addressed by slug — the spoke-side handler for a hub-routed
+    /// update_plan (priority / implementing-session link). The next snapshot refreshes the
+    /// hub's projection.</summary>
+    public async Task UpdateMetaBySlugAsync(string repositoryId, string slug, long? priority,
+        string? sessionExternalId)
+    {
+        var plan = await _plans.GetBySlugAsync(repositoryId, slug)
+            ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
+        await _plans.UpdateMetaAsync(plan.Id, priority, sessionExternalId);
+    }
+
     /// <summary>
     /// Reads a plan's file, or answers that the registration outlived it (D12): a row whose file
     /// is gone is a <c>not_found</c> result naming the path, never a raw exception.

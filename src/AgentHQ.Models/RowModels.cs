@@ -89,6 +89,7 @@ public sealed class HistoryRow
 
 public sealed class LessonRow
 {
+    public string RepositoryId { get; set; } = "";
     public string EntryId { get; set; } = "";
     public string Title { get; set; } = "";
     public string? Category { get; set; }
@@ -286,6 +287,9 @@ public sealed class WorkerSessionRow
 public sealed class WorkerLessonRow
 {
     public string WorkerId { get; set; } = "";
+    /// <summary>The spoke repository id the lesson belongs to (lessons.md is per repository).
+    /// Empty on rows snapshotted before the spoke sent it.</summary>
+    public string RepositoryId { get; set; } = "";
     public string EntryId { get; set; } = "";
     public string Title { get; set; } = "";
     public string? Category { get; set; }

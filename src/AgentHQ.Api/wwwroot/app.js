@@ -903,6 +903,13 @@ async function submitPlan(event) {
     }
     $("#submit-dialog").close();
     $("#s-name").value = "";
+    if (result.routed) {
+      // Spoke-owned repository: the spoke writes and registers the file; it shows up on
+      // the board after the next projection refresh.
+      toast(`Queued for spoke ${result.workerId || ""} — the plan appears after it registers`, "ok");
+      await loadPlans();
+      return;
+    }
     toast(`Submitted ${result.slug}`, "ok");
     await loadPlans();
     void openPlan(result.id);

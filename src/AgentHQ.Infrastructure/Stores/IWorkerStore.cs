@@ -64,6 +64,11 @@ public interface IWorkerStore
     Task<IReadOnlyList<WorkerPlanRow>> ListPlansAsync(string? workerId = null);
     /// <summary>The spoke's session projections — the fleet's actual motion.</summary>
     Task<IReadOnlyList<WorkerSessionRow>> ListSessionsAsync(string? workerId = null);
+    /// <summary>The spoke's plan transition-history projection (the lens's read_plan/history leg).</summary>
+    Task<IReadOnlyList<WorkerHistoryRow>> ListHistoryAsync(string workerId);
+    /// <summary>The spoke's lesson projection (lessons.md parsed on the spoke, attributed by
+    /// its repository id — empty on rows from a pre-attribution snapshot).</summary>
+    Task<IReadOnlyList<WorkerLessonRow>> ListLessonsAsync(string workerId);
 
     // ---- command queue (rule 4) ----
     Task<WorkerCommandRow> InsertCommandAsync(WorkerCommandRow row);

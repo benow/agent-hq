@@ -1,0 +1,376 @@
+using System.Text.Json;
+using AgentHQ.Client;
+using AgentHQ.Core.Plans;
+using AgentHQ.Infrastructure.Stores;
+using AgentHQ.Models;
+
+namespace AgentHQ.Infrastructure.Services;
+
+/// <summary>One repository as the lens sees it: hub-local rows and spoke-owned claims in one
+/// shape. <see cref="Worker"/> is null for hub-local rows and the spoke's name for claims.</summary>
+public sealed record RepositoryView(
+    string Id, string RootPath, string Provider, string? ExternalId, string PlansDir,
+    bool IsDefault, DateTimeOffset FirstSeen, string? Worker, string? RepoName)
+{
+    public bool IsSpoke => Worker is not null;
+}
+
+/// <summary>A plan as the lens sees it — hub rows and spoke projections normalized to the same
+/// fields. <see cref="Worker"/> is null for hub-local rows and the spoke's name for projections.</summary>
+public sealed record PlanView(
+    string Id, string Slug, string Name, string RepositoryId, string FilePath, string Status,
+    long Priority, bool IsBlocked, string? BlockedReason, string? SessionExternalId,
+    string? ImplementedBySessionId, long Checked, long Total, long Version,
+    DateTimeOffset Updated, string? Worker);
+
+public sealed record PlanDependencyView(string Id, string Slug, string Status);
+
+public sealed record PlanHistoryView(
+    string? FromStatus, string ToStatus, string ActorType, string? ActorSessionId,
+    string? Command, string? GitHead, string? Note, bool SeparationOfDutiesWarning,
+    bool ViaShortcut, long At);
+
+public sealed record PlanDetailView(
+    PlanView Plan, string? Content, string? ContentError, bool FileMissing,
+    IReadOnlyList<PlanDependencyView> Dependencies, IReadOnlyList<PlanHistoryView> History);
+
+public sealed record LessonView(
+    string RepositoryId, string EntryId, string Title, string? Category,
+    string? SourcePlanId, string ContentHash, long FirstSeenAt);
+
+/// <summary>A repository claim declared by a spoke (worker_repos): the spoke name, its own
+/// repository directory name (the routing key), and the spoke-side root path.</summary>
+public sealed record SpokeRepoClaim(string WorkerId, string WorkerName, string RepoName, string RootPath)
+{
+    /// <summary>The repository id the spoke's plans carry (`-home-andy-projects-nastv`).</summary>
+    public string RepoId => string.IsNullOrWhiteSpace(RootPath) ? RepoName : PlanSlug.ForRootPath(RootPath);
+}
+
+/// <summary>
+/// The hub-side lens: one read over hub-local repositories/plans and the spokes' replicated
+/// projections (worker_repos / worker_plans / worker_history / worker_lessons). The web UI
+/// already joins both stores; REST and the MCP façade must agree with it, not stay blind to
+/// the fleet. Also owns repo resolution and the downward route for spoke-owned repos/plans so
+/// submit_plan and update_plan_status work for real projects living on a spoke.
+/// </summary>
+public sealed class FleetService
+{
+    private readonly IRepositoryStore _repos;
+    private readonly IPlanStore _plans;
+    private readonly IWorkerStore _workers;
+    private readonly PlanService _planService;
+    private readonly CommandQueueService _queue;
+
+    public FleetService(IRepositoryStore repos, IPlanStore plans, IWorkerStore workers,
+        PlanService planService, CommandQueueService queue)
+    {
+        _repos = repos;
+        _plans = plans;
+        _workers = workers;
+        _planService = planService;
+        _queue = queue;
+    }
+
+    // ---- repository claims ----
+
+    /// <summary>Every repository claim across spokes, with the spoke's name attached.</summary>
+    public async Task<IReadOnlyList<SpokeRepoClaim>> ClaimsAsync()
+    {
+        var workers = await _workers.ListAsync();
+        var names = workers.ToDictionary(w => w.Id, w => w.Name, StringComparer.Ordinal);
+        var claims = new List<SpokeRepoClaim>();
+        foreach (var w in workers)
+        {
+            foreach (var r in await _workers.ListReposAsync(w.Id))
+                claims.Add(new SpokeRepoClaim(w.Id, names.GetValueOrDefault(w.Id, ""), r.RepoName, r.RootPath));
+        }
+        return claims;
+    }
+
+    private static bool ClaimMatches(SpokeRepoClaim claim, string repoRef) =>
+        string.Equals(claim.RepoName, repoRef, StringComparison.Ordinal)
+        || string.Equals(claim.RepoId, repoRef, StringComparison.Ordinal)
+        || string.Equals(claim.RootPath, repoRef, StringComparison.Ordinal)
+        || (Path.IsPathRooted(repoRef)
+            && string.Equals(claim.RepoId, PlanSlug.ForRootPath(repoRef), StringComparison.Ordinal));
+
+    // ---- merged reads ----
+
+    public async Task<IReadOnlyList<RepositoryView>> ListRepositoriesAsync()
+    {
+        var hub = (await _repos.ListAsync()).Select(r => new RepositoryView(
+            r.Id, r.RootPath, r.Provider, r.ExternalId, r.PlansDir, r.IsDefaultBool, r.FirstSeen,
+            Worker: null, RepoName: null)).ToList();
+        var seen = hub.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var claim in await ClaimsAsync())
+        {
+            if (!seen.Add(claim.RepoId)) continue;
+            hub.Add(new RepositoryView(claim.RepoId, claim.RootPath, "zcode", null, "docs/plans",
+                false, DateTimeOffset.UnixEpoch, claim.WorkerName, claim.RepoName));
+        }
+        return hub;
+    }
+
+    /// <summary>Resolves a repository reference (hub id, hub root path, spoke repo name, spoke
+    /// repo id, or spoke root path) to its lens view; null when no hub row or spoke claim
+    /// matches. Hub-local rows win when both exist.</summary>
+    public async Task<RepositoryView?> ResolveRepositoryAsync(string repoRef)
+    {
+        if (string.IsNullOrWhiteSpace(repoRef)) return null;
+        var hub = await _repos.GetAsync(repoRef);
+        if (hub is not null)
+            return new RepositoryView(hub.Id, hub.RootPath, hub.Provider, hub.ExternalId,
+                hub.PlansDir, hub.IsDefaultBool, hub.FirstSeen, Worker: null, RepoName: null);
+        var claim = (await ClaimsAsync()).FirstOrDefault(c => ClaimMatches(c, repoRef));
+        return claim is null
+            ? null
+            : new RepositoryView(claim.RepoId, claim.RootPath, "zcode", null, "docs/plans",
+                false, DateTimeOffset.UnixEpoch, claim.WorkerName, claim.RepoName);
+    }
+
+    public async Task<IReadOnlyList<PlanView>> ListPlansAsync(
+        string? repo = null, string? status = null, bool? ready = null,
+        bool? blocked = null, bool? now = null)
+    {
+        if (repo is not null && repo.Length == 0) repo = null;
+        if (status is not null && status.Length == 0) status = null;
+
+        // Hub-local rows: resolve a root path/name to its repository id when possible, then
+        // let the store apply its own filters (ready and now included).
+        var hubRepo = repo is null ? null : await _repos.GetAsync(repo);
+        var hubFilter = repo is null ? null : hubRepo?.Id ?? repo;
+        var hubRows = await _plans.ListAsync(hubFilter, status, ready, blocked, now);
+
+        var views = hubRows.Select(ToView).ToList();
+        var hubIds = views.Select(v => v.Id).ToHashSet(StringComparer.Ordinal);
+
+        var claims = await ClaimsAsync();
+        var workers = (await _workers.ListAsync()).ToDictionary(w => w.Id, w => w.Name, StringComparer.Ordinal);
+        var nowAt = DateTimeOffset.UtcNow;
+        foreach (var p in await _workers.ListPlansAsync())
+        {
+            if (hubIds.Contains(p.Id)) continue;
+            if (repo is not null && !SpokePlanMatchesRepo(p, repo, claims)) continue;
+            if (status is not null && !string.Equals(p.Status, status, StringComparison.Ordinal)) continue;
+            if (blocked is not null && (p.IsBlocked != 0) != blocked.Value) continue;
+            if (ready == true && (p.Status != PlanStatusCodes.FromCode("in_review").Code() || p.IsBlocked != 0))
+                continue;
+            var updated = DateTimeOffset.FromUnixTimeMilliseconds(p.UpdatedAt);
+            if (now == true && !PlanNow.IsNow(p.Status, p.IsBlocked != 0, updated, nowAt)) continue;
+            views.Add(ToView(p, workers.GetValueOrDefault(p.WorkerId, "")));
+        }
+        return views.OrderByDescending(v => v.Priority).ThenByDescending(v => v.Updated).ToList();
+    }
+
+    private static bool SpokePlanMatchesRepo(WorkerPlanRow p, string repoRef,
+        IReadOnlyList<SpokeRepoClaim> claims)
+    {
+        if (string.Equals(p.RepositoryId, repoRef, StringComparison.Ordinal)) return true;
+        if (Path.IsPathRooted(repoRef)
+            && string.Equals(p.RepositoryId, PlanSlug.ForRootPath(repoRef), StringComparison.Ordinal))
+            return true;
+        return claims.Where(c => c.WorkerId == p.WorkerId).Any(c =>
+            ClaimMatches(c, repoRef)
+            || p.RepositoryId.EndsWith("-" + c.RepoName, StringComparison.Ordinal)
+            || p.RepositoryId.EndsWith(c.RepoName, StringComparison.Ordinal));
+    }
+
+    /// <summary>One plan's detail from either store: hub file-backed rows (with content,
+    /// history, dependencies) or a spoke projection (content + history from the snapshot;
+    /// dependencies are not replicated, so that list is empty).</summary>
+    public async Task<PlanDetailView?> GetPlanAsync(string id)
+    {
+        var hubRow = await _plans.GetAsync(id);
+        if (hubRow is not null)
+        {
+            var content = await _planService.TryReadContentAsync(hubRow);
+            var history = (await _plans.HistoryAsync(id)).Select(h => new PlanHistoryView(
+                h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId, h.Command, h.GitHead,
+                h.Note, h.SodWarning, h.ViaShortcutBool, h.At)).ToList();
+            var deps = (await _plans.DependenciesAsync(id))
+                .Select(d => new PlanDependencyView(d.Id, d.Slug, d.Status)).ToList();
+            return new PlanDetailView(ToView(hubRow),
+                content.IsFound ? content.Markdown : null,
+                content.IsFound ? null : content.Detail,
+                !content.IsFound, deps, history);
+        }
+
+        var projection = (await _workers.ListPlansAsync()).FirstOrDefault(p => p.Id == id);
+        if (projection is null) return null;
+        var workerName = (await _workers.ListAsync())
+            .FirstOrDefault(w => w.Id == projection.WorkerId)?.Name ?? "";
+        var spokeHistory = (await _workers.ListHistoryAsync(projection.WorkerId))
+            .Where(h => h.PlanId == id)
+            .Select(h => new PlanHistoryView(
+                h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId, h.Command, h.GitHead,
+                h.Note, h.SeparationOfDutiesWarning != 0, h.ViaShortcut != 0, h.At)).ToList();
+        return new PlanDetailView(ToView(projection, workerName), projection.Markdown, null,
+            false, Array.Empty<PlanDependencyView>(), spokeHistory);
+    }
+
+    /// <summary>Parsed lessons for a repository: hub-local rows, or the owning spoke's
+    /// projection filtered to that repository. Pre-attribution snapshots (rows with an empty
+    /// repository id) fall back to the worker's whole lesson set.</summary>
+    public async Task<IReadOnlyList<LessonView>> ListLessonsAsync(string repoRef)
+    {
+        if (string.IsNullOrWhiteSpace(repoRef)) return Array.Empty<LessonView>();
+        var hub = await _repos.GetAsync(repoRef);
+        if (hub is not null)
+            return (await _plans.LessonsAsync(hub.Id)).Select(ToView).ToList();
+        var claim = (await ClaimsAsync()).FirstOrDefault(c => ClaimMatches(c, repoRef));
+        if (claim is null) return Array.Empty<LessonView>();
+        var all = await _workers.ListLessonsAsync(claim.WorkerId);
+        var attributed = all.Where(l => !string.IsNullOrWhiteSpace(l.RepositoryId)).ToList();
+        var mine = attributed.Count > 0
+            ? attributed.Where(l => string.Equals(l.RepositoryId, claim.RepoId, StringComparison.Ordinal)
+                || l.RepositoryId.EndsWith("-" + claim.RepoName, StringComparison.Ordinal))
+            : all;
+        return mine.Select(l => ToView(l, claim.RepoId)).ToList();
+    }
+
+    // ---- downward routing ----
+
+    /// <summary>Enqueues a markdown submit to the spoke that owns <paramref name="claim"/>:
+    /// the spoke writes the plan file and registers it (the tree lives there).</summary>
+    public Task<string> RouteSubmitAsync(SpokeRepoClaim claim, string name, string markdown,
+        string? slug, string actor) =>
+        _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
+            JsonSerializer.SerializeToElement(new
+            {
+                submit = true, repoName = claim.RepoName, name, slug, markdown,
+                actor, actorType = "submittal"
+            }, Dtos.Json));
+
+    /// <summary>Enqueues a `/plan` command to a spoke-owned repository, preserving the
+    /// original actor so the spoke's history names who acted.</summary>
+    public Task<string> RoutePlanCommandAsync(SpokeRepoClaim claim, string slug, string command,
+        string? note, string actor, string actorType)
+    {
+        var prompt = $"/plan {command} {slug}{(string.IsNullOrWhiteSpace(note) ? "" : " " + note)}";
+        return _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
+            JsonSerializer.SerializeToElement(new
+            {
+                prompt, repoName = claim.RepoName, slug, actor, actorType
+            }, Dtos.Json));
+    }
+
+    /// <summary>Enqueues a metadata update (priority / implementing-session link) to a
+    /// spoke-owned plan; the spoke applies it to its own row and the next snapshot refreshes
+    /// the projection.</summary>
+    public Task<string> RouteMetaAsync(SpokeRepoClaim claim, string slug, long? priority,
+        string? sessionId, string actor, string actorType) =>
+        _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
+            JsonSerializer.SerializeToElement(new
+            {
+                meta = true, repoName = claim.RepoName, slug, priority, sessionId, actor, actorType
+            }, Dtos.Json));
+
+    /// <summary>Finds the spoke projection for a plan id (null for hub-local plans).</summary>
+    public async Task<WorkerPlanRow?> GetProjectionAsync(string planId) =>
+        (await _workers.ListPlansAsync()).FirstOrDefault(p => p.Id == planId);
+
+    /// <summary>The claim on the owning spoke for a projection's repository id.</summary>
+    public async Task<SpokeRepoClaim?> FindClaimAsync(string workerId, string repositoryId) =>
+        (await ClaimsAsync()).FirstOrDefault(c => c.WorkerId == workerId
+            && (string.Equals(c.RepoId, repositoryId, StringComparison.Ordinal)
+                || repositoryId.EndsWith("-" + c.RepoName, StringComparison.Ordinal)
+                || repositoryId.EndsWith(c.RepoName, StringComparison.Ordinal)));
+
+    /// <summary>Resolves a repository reference to a spoke claim (null when hub-local or unknown).</summary>
+    public async Task<SpokeRepoClaim?> ResolveClaimAsync(string repoRef) =>
+        (await ClaimsAsync()).FirstOrDefault(c => ClaimMatches(c, repoRef));
+
+    /// <summary>The REST + MCP submit path, one place: hub-local markdown write / file adopt,
+    /// or downward routing when the repository is owned by a spoke (the tree lives there).
+    /// Preserves the endpoint's status-code semantics (400/422/201/202).</summary>
+    public sealed record SubmitOutcome(
+        bool Ok, int StatusCode, string? Error, string? Detail, bool Routed,
+        string? WorkerId, string? CommandId, PlanRow? Plan, bool Adopted, bool Existing,
+        IReadOnlyList<string> Warnings);
+
+    public async Task<SubmitOutcome> SubmitAsync(string repoRef, string? name, string? markdown,
+        string? slug = null, string? filePath = null, string actor = "submittal")
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return new(false, 400, "name is required", null, false, null, null, null, false, false, []);
+        var hubRepo = await _repos.GetAsync(repoRef);
+        SpokeRepoClaim? spokeClaim = null;
+        if (hubRepo is not null)
+        {
+            var repoName = Path.GetFileName(hubRepo.RootPath.TrimEnd('/'));
+            var owner = await _workers.RouteByRepoAsync(repoName);
+            if (owner is not null)
+                spokeClaim = (await ClaimsAsync()).FirstOrDefault(c =>
+                    c.WorkerId == owner && c.RepoName == repoName);
+        }
+        else
+        {
+            spokeClaim = await ResolveClaimAsync(repoRef);
+        }
+
+        if (spokeClaim is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(filePath))
+                return new(false, 422, null,
+                    "adopt is spoke-side for spoke-owned repositories: draft the file on the spoke, " +
+                    "then adopt it there (or submit markdown here to have the spoke create it)",
+                    false, spokeClaim.WorkerId, null, null, false, false, []);
+            if (string.IsNullOrWhiteSpace(markdown))
+                return new(false, 400, "markdown is required", null, false, null, null, null, false, false, []);
+            var commandId = await RouteSubmitAsync(spokeClaim, name, markdown, slug, actor);
+            return new(true, 202, null, null, true, spokeClaim.WorkerId, commandId, null, false, false, []);
+        }
+        if (hubRepo is null)
+            return new(false, 400, $"unknown repository '{repoRef}'", null, false, null, null, null, false, false, []);
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(filePath))
+            {
+                var warnings = new List<string>();
+                if (!string.IsNullOrWhiteSpace(markdown))
+                    warnings.Add("markdown ignored: an existing file was adopted (filePath)");
+                var (plan, adoptWarnings, existing) =
+                    await _planService.RegisterExistingAsync(hubRepo, filePath.Trim(), name, slug);
+                warnings.AddRange(adoptWarnings);
+                return new(true, existing ? 200 : 201, null, null, false, null, null, plan,
+                    Adopted: true, existing, warnings);
+            }
+            if (string.IsNullOrWhiteSpace(markdown))
+                return new(false, 400, "markdown is required when filePath is not supplied",
+                    null, false, null, null, null, false, false, []);
+            var (created, createWarnings) = await _planService.SubmitAsync(hubRepo, name, markdown, slug);
+            return new(true, 201, null, null, false, null, null, created, false, false, createWarnings);
+        }
+        catch (PlanService.SlugTakenException ex)
+        {
+            // D10: a chosen slug is refused, never suffixed — the author asked for that name.
+            var holder = await _plans.FindBySlugAsync(hubRepo.Id, ex.Slug);
+            return new(false, 422, $"slug '{ex.Slug}' is already used by plan '{holder?.Id}'",
+                null, false, null, null, null, false, false, []);
+        }
+        catch (ArgumentException ex)
+        {
+            return new(false, 422, ex.Message, null, false, null, null, null, false, false, []);
+        }
+    }
+
+    // ---- mapping ----
+
+    private static PlanView ToView(PlanRow p) => new(
+        p.Id, p.Slug, p.Name, p.RepositoryId, p.FilePath, p.Status, p.Priority, p.IsBlockedBool,
+        p.BlockedReason, p.SessionExternalId, p.ImplementedBySessionId, p.Checked, p.Total,
+        p.Version, p.Updated, Worker: null);
+
+    private static PlanView ToView(WorkerPlanRow p, string worker) => new(
+        p.Id, p.Slug, p.Name, p.RepositoryId, p.FilePath, p.Status, p.Priority, p.IsBlocked != 0,
+        p.BlockedReason, p.SessionExternalId, p.ImplementedBySessionId, p.Checked, p.Total,
+        p.Version, DateTimeOffset.FromUnixTimeMilliseconds(p.UpdatedAt), worker);
+
+    private static LessonView ToView(LessonRow l) => new(
+        l.RepositoryId, l.EntryId, l.Title, l.Category, l.SourcePlanId, l.ContentHash, l.FirstSeenAt);
+
+    private static LessonView ToView(WorkerLessonRow l, string fallbackRepositoryId) => new(
+        string.IsNullOrWhiteSpace(l.RepositoryId) ? fallbackRepositoryId : l.RepositoryId,
+        l.EntryId, l.Title, l.Category, l.SourcePlanId, l.ContentHash, l.FirstSeenAt);
+}

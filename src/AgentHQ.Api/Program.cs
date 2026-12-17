@@ -293,6 +293,14 @@ public static class AgentHqHost
         builder.Services.AddSingleton(sp => new CiIngestService(
             sp.GetRequiredService<IEventStore>(),
             logger.ForContext("Subsystem", "events")));
+        // The lens: hub-local + spoke-projection reads and the downward route for
+        // spoke-owned repositories/plans (REST reads, MCP tools, submit/update paths).
+        builder.Services.AddSingleton(sp => new FleetService(
+            sp.GetRequiredService<IRepositoryStore>(),
+            sp.GetRequiredService<IPlanStore>(),
+            sp.GetRequiredService<IWorkerStore>(),
+            sp.GetRequiredService<PlanService>(),
+            sp.GetRequiredService<CommandQueueService>()));
         // MCP tool attribution: a tool call carries the authenticated identity as its actor
         // (parity with sessions); the accessor is how the tool façade reads the request.
         builder.Services.AddHttpContextAccessor();

@@ -50,8 +50,9 @@ In tests (and any embedded host), spoke mode can be chosen explicitly through
   depends on the stream.
 - **Commands**: claimed through the leased route, executed through `PlanService` — the same
   one path the hook feed uses — with the envelope's actor as attribution. `plan.command`
-  payloads: a `prompt` (typed `/plan` command) or `submit: true` (markdown submit — the
-  spoke writes the plan file and registers it, because the tree lives here). Results post
+  payloads: a `prompt` (typed `/plan` command), `submit: true` (markdown submit — the
+  spoke writes the plan file and registers it, because the tree lives here), or `meta: true`
+  (priority / implementing-session update applied to the spoke's own row). Results post
   back with the contract's result hash; outcome events replicate upward like any others.
 
 ## Command routing (hub side)
@@ -61,6 +62,18 @@ claimed by a spoke queues downward (`202 { routed: true, workerId, commandId }`)
 applying at the hub — the spoke's engine owns the files. Repositories no spoke claims apply
 locally exactly as before. Adoption (`filePath`) of a spoke-owned repository is refused:
 the file lives on the spoke.
+
+**The read switch (`FleetService`)**: REST reads and the MCP tools merge hub-local rows with
+the spoke projections. `GET /repositories`, `GET /plans`, `GET /plans/{id}`,
+`GET /plans/{id}/content`, `GET /repositories/{id}/lessons`, the MCP read tools and
+`get_overview` all see spoke-owned repositories and projected plans (marked with `worker`),
+so a lens consumer does not have to know which store holds a plan. Submits, manual status
+changes and metadata updates for spoke-owned repositories/plans route downward from both
+REST and MCP — status changes are translated to the equivalent `/plan` command via the state
+machine, metadata updates ride a `meta: true` plan.command payload the spoke applies to its
+own row. Spoke lessons are attributed per repository: the snapshot carries `repositoryId`
+(`worker_lessons.repository_id`, migrations SQLite 0008 / Pg 0006), and pre-attribution rows
+fall back to the owning worker's lesson set.
 
 ## Degradation (each row backed by named tests)
 
