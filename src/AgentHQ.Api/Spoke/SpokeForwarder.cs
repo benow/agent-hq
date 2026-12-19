@@ -378,7 +378,8 @@ public sealed class SpokeForwarder
     /// passthrough — the original session id or identity, never the worker.</summary>
     private sealed record PlanCommandPayload(string Prompt, string RepoName, string Actor, string ActorType,
         bool Submit = false, string? Name = null, string? Slug = null, string? Markdown = null,
-        bool Meta = false, long? Priority = null, string? SessionId = null);
+        bool Meta = false, long? Priority = null, string? SessionId = null,
+        bool CloseArchived = false, string? ArchivedPath = null, string? Note = null);
 
     /// <summary>Claim and execute queued commands (the leased route; the SSE down-signal
     /// makes this reactive in the next stage — the heartbeat's pending count is today's
@@ -418,7 +419,19 @@ public sealed class SpokeForwarder
                         .FirstOrDefault(r => string.Equals(
                             Path.GetFileName(r.RootPath.TrimEnd('/')), payload.RepoName, StringComparison.OrdinalIgnoreCase))
                         ?? throw new InvalidOperationException($"repository '{payload.RepoName}' not found on this spoke");
-                    if (payload.Meta)
+                    if (payload.CloseArchived)
+                    {
+                        var outcome = await _plans.CloseArchivedBySlugAsync(repo.Id,
+                            payload.Slug ?? throw new InvalidOperationException("close-archived payload without a slug"),
+                            string.IsNullOrWhiteSpace(payload.ArchivedPath) ? null : payload.ArchivedPath,
+                            payload.ActorType, payload.Actor,
+                            string.IsNullOrWhiteSpace(payload.Note) ? null : payload.Note);
+                        if (!outcome.Ok)
+                            throw new InvalidOperationException(outcome.Error ?? "close_archived_plan refused");
+                        _log.Information("spoke: routed close_archived_plan applied to {Slug} at {File}",
+                            payload.Slug, outcome.Plan?.FilePath);
+                    }
+                    else if (payload.Meta)
                     {
                         // Routed metadata update (update_plan from the hub): the spoke row is
                         // the truth; the next snapshot refreshes the hub's projection.

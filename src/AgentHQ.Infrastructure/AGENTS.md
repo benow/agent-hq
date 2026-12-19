@@ -142,8 +142,11 @@ specific project roots, not a home directory.
 ## PlanService
 
 - **The only place a status moves.** `ApplyCommandAsync` (command path, incl. the web UI through
-  `POST /plans/{id}/commands`) and `ApplyManualTransitionAsync` (PATCH / MCP) both end in
-  `RecordTransitionAsync`, which writes the history row and appends `plan.status_changed`.
+  `POST /plans/{id}/commands`), `ApplyManualTransitionAsync` (PATCH / MCP), and
+  `CloseArchivedAsync` (MCP `close_archived_plan` / `POST /plans/{id}/close-archived`) all end
+  in `RecordTransitionAsync`, which writes the history row and appends `plan.status_changed`.
+  Close-archived re-points first, then records `from → done` with command `close_archived_plan`.
+  It uses `ListAsync` for the holder check (not `FindByFilePathAsync`).
 - **`ApplyCommandByFileAsync` is the shared resolution path** for the hook feed and the UI: it
   resolves the file argument, and for work commands falls back to the calling session's repository
   before giving up. Ambiguity is an error with a count, never a guess.
@@ -195,8 +198,10 @@ history from the hub or from `worker_plans`/`worker_history`, and `ListLessonsAs
 `lessons` or attributed `worker_lessons`. Spoke-owned writes route downward through
 `CommandQueueService`: `SubmitAsync` covers both the hub-local markdown/adopt path and the
 spoke route (so REST `POST /plans` and MCP `submit_plan` are one path), `RoutePlanCommandAsync`
-translates a target status to `PlanStateMachine.CommandFor`, and `RouteMetaAsync` sends a
-`meta: true` plan.command the spoke applies via `PlanService.UpdateMetaBySlugAsync`.
+translates a target status to `PlanStateMachine.CommandFor`, `RouteMetaAsync` sends a
+`meta: true` plan.command the spoke applies via `PlanService.UpdateMetaBySlugAsync`, and
+`CloseArchivedAsync` / `RouteCloseArchivedAsync` send a `closeArchived: true` payload the
+spoke applies via `PlanService.CloseArchivedBySlugAsync`.
 `worker_lessons.repository_id` is additive (SQLite 0008 / Pg 0006); `LessonRow` carries
 `RepositoryId` so snapshots serialize the attribution.
 

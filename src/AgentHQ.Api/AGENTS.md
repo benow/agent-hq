@@ -45,10 +45,11 @@ Behaviour is documented in [docs/features/api.md](../../docs/features/api.md),
   — do not add `MapGet("/events", …)` elsewhere; minimal APIs reject a duplicate route at startup.
 - **JSON policy** is set once in `BuildAsync` (camelCase, nulls omitted). Event payloads use
   `AgentHqEvent.JsonOpts`, which matches it.
-- **Two ways to move a status**, deliberately: `PATCH /plans/{id}/status` (manual, records the
-  equivalent `PATCH:/<command>` in history) and `POST /plans/{id}/commands` (a `/plan` command with
-  attribution — what the UI uses). Both call `PlanService`; never update a store directly from an
-  endpoint.
+- **Ways to move a status**: `PATCH /plans/{id}/status` (manual, records the
+  equivalent `PATCH:/<command>` in history), `POST /plans/{id}/commands` (a `/plan` command with
+  attribution — what the UI uses), and `POST /plans/{id}/close-archived` (MCP
+  `close_archived_plan`: archive gate, re-point, mark done). All call `PlanService` /
+  `FleetService`; never update a store directly from an endpoint.
 - `PATCH /plans/{id}/status` with `blocked` toggles the orthogonal flag instead of moving the
   lifecycle. The two modes are mutually exclusive in one request.
 - Inputs are nullable record parameters bound from the body; missing fields are legitimate. Validate
@@ -98,6 +99,8 @@ is diagnosed. A new failure mode added here must record one too.
   `worker_history`/`worker_lessons`) and routes submits/status/metadata to spoke-owned repos.
   A new read or write path that touches repositories/plans must use it, not `IRepositoryStore`/
   `IPlanStore` directly, or the MCP/REST façade goes blind to paired spokes again.
+  `close_archived_plan` goes through `FleetService.CloseArchivedAsync` so hub-local plans
+  apply immediately and spoke-projected plans route downward.
 - **Descriptions are the interface**: each carries the contract and the etiquette (use
   `updatedSince`, use `ready=true`, prefer `get_events(sinceSeq)` over re-listing).
 - **`JsonElement` payloads must be serialized to text** in tool results (see `GetEvents`), or the

@@ -49,6 +49,7 @@ machine without putting an authenticated reverse proxy in front of it — see
 | `list_plans` | Plans from the hub and spokes, filtered by repository (id, root path, or spoke repo name), status, `ready`, `blocked` |
 | `read_plan` | One plan (hub-local or spoke-projected): metadata, progress, content, transition history, dependencies |
 | `update_plan_status` | Manual/fallback transition (the same lifecycle rules as `/plan` commands); spoke-projected plans route the equivalent `/plan` command to the owning spoke |
+| `close_archived_plan` | Close a plan whose file is already in `docs/plans/done/` or `docs/plans/archive/`: re-point the registration and mark `done`. Refuses a live file, active work, and abandoned rows. `update_plan_status` cannot jump `submitted → done`. Spoke-projected plans route to the owning spoke |
 | `update_plan` | Set priority, or manually link the implementing session (the fallback for missed hooks); spoke-projected plans route to the owning spoke |
 | `list_lessons` | Parsed `docs/plans/lessons.md` entries for a repository (hub-local or spoke-projected) — consult when drafting verification criteria |
 | `list_repositories` | Registered repositories, hub-local and spoke-owned claims in one list (`worker` names the owning spoke) |
@@ -66,9 +67,9 @@ The read tools go through `FleetService`, which merges hub-local rows with the s
 replicated projections (`worker_repos`, `worker_plans`, `worker_history`, `worker_lessons`).
 A repository or plan that lives on a paired spoke is therefore visible in `list_repositories`,
 `list_plans`, `read_plan`, `list_lessons` and `get_overview` without being copied into the
-hub's own tables. Spoke-owned plans carry `worker`; `submit_plan`, `update_plan_status` and
-`update_plan` for a spoke-owned repository/plan are queued to the owning spoke over the
-command contract. Dependencies are not replicated for spoke projections, so a projected plan's
+hub's own tables. Spoke-owned plans carry `worker`; `submit_plan`, `update_plan_status`,
+`close_archived_plan` and `update_plan` for a spoke-owned repository/plan are queued to the
+owning spoke over the command contract. Dependencies are not replicated for spoke projections, so a projected plan's
 `ready` check applies status + blocked only and `dependencies` is empty.
 
 ### Arguments are all required
@@ -143,6 +144,7 @@ All of these are recorded with actor `openclaw`:
 - set priority and dependencies (herding);
 - judge verification for criteria checkable from evidence and session digests;
 - close `verified → done`;
+- close a plan whose file is already archived (`close_archived_plan`);
 - surface blocked plans with their recorded reasons.
 
 What it never does: touch code, or verify a plan it implemented.

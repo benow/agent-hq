@@ -51,9 +51,11 @@ In tests (and any embedded host), spoke mode can be chosen explicitly through
 - **Commands**: claimed through the leased route, executed through `PlanService` — the same
   one path the hook feed uses — with the envelope's actor as attribution. `plan.command`
   payloads: a `prompt` (typed `/plan` command), `submit: true` (markdown submit — the
-  spoke writes the plan file and registers it, because the tree lives here), or `meta: true`
-  (priority / implementing-session update applied to the spoke's own row). Results post
-  back with the contract's result hash; outcome events replicate upward like any others.
+  spoke writes the plan file and registers it, because the tree lives here), `meta: true`
+  (priority / implementing-session update applied to the spoke's own row), or
+  `closeArchived: true` (archived-plan close: re-point + mark done on the spoke's own
+  row). Results post back with the contract's result hash; outcome events replicate
+  upward like any others.
 
 ## Command routing (hub side)
 
@@ -71,7 +73,8 @@ so a lens consumer does not have to know which store holds a plan. Submits, manu
 changes and metadata updates for spoke-owned repositories/plans route downward from both
 REST and MCP — status changes are translated to the equivalent `/plan` command via the state
 machine, metadata updates ride a `meta: true` plan.command payload the spoke applies to its
-own row. Spoke lessons are attributed per repository: the snapshot carries `repositoryId`
+own row, and `close_archived_plan` rides a `closeArchived: true` payload the spoke applies
+where the archived file lives. Spoke lessons are attributed per repository: the snapshot carries `repositoryId`
 (`worker_lessons.repository_id`, migrations SQLite 0008 / Pg 0006), and pre-attribution rows
 fall back to the owning worker's lesson set.
 

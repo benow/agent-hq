@@ -228,6 +228,22 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
             Assert.Equal("routed-plan", p.GetProperty("slug").GetString());
             Assert.Equal(7, p.GetProperty("priority").GetInt64());
         });
+
+        // close_archived_plan on a spoke-projected plan: routed as a closeArchived command.
+        // The seeded plan is in_review (inactive); the spoke applies the archive gate.
+        using var close = Json(await client.CallToolAsync("close_archived_plan", new Dictionary<string, object?>
+        {
+            ["planId"] = planId, ["archivedPath"] = "", ["sessionId"] = "",
+            ["by"] = "", ["note"] = ""
+        }));
+        Assert.True(close.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(close.RootElement.GetProperty("routed").GetBoolean());
+        var closeCommandId = close.RootElement.GetProperty("commandId").GetString()!;
+        await AssertCommandAsync(app, closeCommandId, AgentHqContract.CommandKindPlan, p =>
+        {
+            Assert.True(p.GetProperty("closeArchived").GetBoolean());
+            Assert.Equal("routed-plan", p.GetProperty("slug").GetString());
+        });
     }
 
     [Fact]
@@ -320,5 +336,12 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
         var patched = await app.Client.PatchAsJsonAsync($"/plans/{planId}", new { priority = 9 });
         Assert.Equal(HttpStatusCode.Accepted, patched.StatusCode);
         Assert.True((await patched.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("routed").GetBoolean());
+
+        // POST /plans/{id}/close-archived on a spoke-projected plan routes downward.
+        var closed = await app.Client.PostAsJsonAsync($"/plans/{planId}/close-archived", new { });
+        Assert.Equal(HttpStatusCode.Accepted, closed.StatusCode);
+        var closeBody = await closed.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(closeBody.GetProperty("routed").GetBoolean());
+        Assert.Equal(workerId, closeBody.GetProperty("workerId").GetString());
     }
 }

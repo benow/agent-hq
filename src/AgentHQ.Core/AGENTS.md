@@ -26,6 +26,10 @@ touching the code needs to know.
 - `defer` and `abandon` are legal from every status including `done`; `reactivate` only from
   `deferred`. `block`/`unblock` are **not** in this machine — they are the orthogonal flag handled
   before the lookup in `PlanService`.
+- **Archived close is not a state-machine edge.** `ArchivedPlanPath` decides whether a
+  plans-relative path is finished (`done/` or `archive/`) and whether a status may be marked
+  done (`submitted`/`refining`/`in_review`/`deferred`/`done`). `PlanService.CloseArchivedAsync`
+  is the only closer; do not add `submitted → done` to the map.
 
 ## Status wire form
 

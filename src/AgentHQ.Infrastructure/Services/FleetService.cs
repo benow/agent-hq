@@ -266,6 +266,48 @@ public sealed class FleetService
                 meta = true, repoName = claim.RepoName, slug, priority, sessionId, actor, actorType
             }, Dtos.Json));
 
+    /// <summary>Enqueues an archived-plan close to the spoke that owns the tree and the row.</summary>
+    public Task<string> RouteCloseArchivedAsync(SpokeRepoClaim claim, string slug, string? archivedPath,
+        string? note, string actor, string actorType, string? sessionId) =>
+        _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
+            JsonSerializer.SerializeToElement(new
+            {
+                prompt = "", closeArchived = true, repoName = claim.RepoName, slug,
+                archivedPath, note, actor, actorType, sessionId
+            }, Dtos.Json));
+
+    /// <summary>REST + MCP close of an archived plan: hub-local applies immediately;
+    /// a spoke-owned plan is queued to the owning spoke.</summary>
+    public sealed record CloseArchivedOutcome(
+        bool Ok, int StatusCode, string? Error, bool Routed, string? WorkerId, string? CommandId,
+        PlanRow? Plan, IReadOnlyList<string> Warnings);
+
+    public async Task<CloseArchivedOutcome> CloseArchivedAsync(string planId, string? archivedPath,
+        string actorType, string? actorSessionId, string? note)
+    {
+        var hub = await _plans.GetAsync(planId);
+        if (hub is not null)
+        {
+            var outcome = await _planService.CloseArchivedAsync(hub, archivedPath, actorType,
+                actorSessionId, note);
+            return outcome.Ok
+                ? new(true, 200, null, false, null, null, outcome.Plan, outcome.Warnings)
+                : new(false, 422, outcome.Error, false, null, null, outcome.Plan, outcome.Warnings);
+        }
+
+        var projection = await GetProjectionAsync(planId);
+        if (projection is null)
+            return new(false, 404, "not found", false, null, null, null, []);
+        var claim = await FindClaimAsync(projection.WorkerId, projection.RepositoryId);
+        if (claim is null)
+            return new(false, 422,
+                $"repository for plan '{projection.Slug}' is not claimed by a spoke",
+                false, null, null, null, []);
+        var commandId = await RouteCloseArchivedAsync(claim, projection.Slug, archivedPath, note,
+            actorSessionId ?? actorType, actorType, actorSessionId);
+        return new(true, 202, null, true, projection.WorkerId, commandId, null, []);
+    }
+
     /// <summary>Finds the spoke projection for a plan id (null for hub-local plans).</summary>
     public async Task<WorkerPlanRow?> GetProjectionAsync(string planId) =>
         (await _workers.ListPlansAsync()).FirstOrDefault(p => p.Id == planId);

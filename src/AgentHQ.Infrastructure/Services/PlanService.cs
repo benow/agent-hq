@@ -476,6 +476,174 @@ public sealed class PlanService
     }
 
     /// <summary>
+    /// Close a plan whose file is already archived. Marks <c>done</c> only when the plan file
+    /// is under <c>docs/plans/done/</c> or <c>docs/plans/archive/</c>, and re-points the
+    /// registration at that copy. Does not use the lifecycle state machine: submitted → done
+    /// is illegal there, and this path exists for already-archived files. Refuses live files,
+    /// active work, abandoned rows, missing archive copies, and a target path held by another
+    /// row. Re-point runs before the transition so a re-run repairs an intermediate state.
+    /// History: command <c>close_archived_plan</c>, gitHead null.
+    /// </summary>
+    public async Task<TransitionOutcome> CloseArchivedAsync(PlanRow plan, string? archivedPath,
+        string actorType, string? actorSessionId, string? note)
+    {
+        if (!PlanStatusCodes.AllCodes.Contains(plan.Status))
+            return Fail(plan, $"plan has unknown status '{plan.Status}'");
+        var status = PlanStatusCodes.FromCode(plan.Status);
+        if (status == PlanStatus.Abandoned)
+            return Fail(plan, "plan is abandoned; close_archived_plan does not revive it");
+        if (ArchivedPlanPath.IsActiveWork(status))
+            return Fail(plan, $"plan is {plan.Status}; close_archived_plan never closes active work");
+        if (!ArchivedPlanPath.CanMarkDone(status))
+            return Fail(plan, $"plan is {plan.Status}; only inactive-before-done rows can be closed");
+
+        var repo = await _repositories.GetAsync(plan.RepositoryId);
+        if (repo is null) return Fail(plan, $"repository {plan.RepositoryId} is not registered");
+        var root = Path.GetFullPath(repo.RootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var plansDir = Path.GetFullPath(Path.Combine(root, repo.PlansDir))
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        var resolved = ResolveArchivedCopy(plan, root, plansDir, archivedPath);
+        if (resolved.Error is not null) return Fail(plan, resolved.Error);
+        var target = resolved.Path!;
+
+        if (!target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            && !target.StartsWith(root + "/", StringComparison.Ordinal))
+            return Fail(plan, $"'{target}' is outside the repository root {root}");
+        if (!IsUnder(target, plansDir))
+            return Fail(plan, $"'{target}' is outside the repository's plans directory {plansDir}");
+        var relative = Path.GetRelativePath(plansDir, target);
+        if (!ArchivedPlanPath.IsArchivedRelativeToPlansDir(relative))
+            return Fail(plan, $"'{target}' is not under {repo.PlansDir}/done/ or {repo.PlansDir}/archive/");
+        if (!File.Exists(target))
+            return Fail(plan, $"no archived file at {target}");
+
+        var registered = Path.GetFullPath(plan.FilePath);
+        var registeredRelative = File.Exists(registered)
+            ? Path.GetRelativePath(plansDir, registered)
+            : null;
+        if (registeredRelative is not null
+            && !ArchivedPlanPath.IsArchivedRelativeToPlansDir(registeredRelative)
+            && !string.Equals(registered, target, StringComparison.Ordinal))
+            return Fail(plan,
+                $"plan file is still at the live path {plan.FilePath}; archive it to {repo.PlansDir}/done/ or {repo.PlansDir}/archive/ first");
+
+        var siblings = await _plans.ListAsync(repoId: repo.Id);
+        var holder = siblings.FirstOrDefault(p =>
+            p.Id != plan.Id && string.Equals(Path.GetFullPath(p.FilePath), target, StringComparison.Ordinal));
+        if (holder is not null)
+            return Fail(plan, $"'{target}' is already registered as plan '{holder.Slug}' ({holder.Id})");
+
+        var alreadyThere = string.Equals(registered, target, StringComparison.Ordinal);
+        if (status == PlanStatus.Done && alreadyThere)
+        {
+            _log.Information("close_archived_plan: {Slug} already done at {Path}", plan.Slug, target);
+            return new TransitionOutcome(true, null, Array.Empty<string>(), plan);
+        }
+
+        if (!alreadyThere)
+        {
+            var markdown = await File.ReadAllTextAsync(target);
+            var updated = await _plans.RepointAsync(plan.Id, target, PlanDirWatcher.ContentHash(markdown),
+                PlanDocument.Progress(markdown));
+            if (updated is null)
+                return Fail(plan, $"re-point of {plan.Slug} to {target} wrote nothing");
+            await _events.AppendAsync(EventTypes.PlanFileChanged, new
+            {
+                planId = plan.Id, slug = plan.Slug, from = plan.FilePath, to = target, actor = actorType
+            });
+            _log.Information("close_archived_plan re-pointed {Slug} {From} → {To} by {Actor}",
+                plan.Slug, plan.FilePath, target, actorSessionId ?? actorType);
+            plan = updated;
+        }
+
+        if (status == PlanStatus.Done)
+            return new TransitionOutcome(true, null, Array.Empty<string>(), plan);
+
+        var from = PlanStatusCodes.FromCode(plan.Status);
+        await RecordTransitionAsync(plan, from, PlanStatus.Done, actorType, actorSessionId,
+            "close_archived_plan", gitHead: null, note, sodWarning: false);
+        plan = (await _plans.GetAsync(plan.Id))!;
+        _log.Information("close_archived_plan marked {Slug} done at {Path} by {Actor}",
+            plan.Slug, plan.FilePath, actorSessionId ?? actorType);
+        return new TransitionOutcome(true, null, Array.Empty<string>(), plan);
+    }
+
+    /// <summary>Spoke-side close addressed by slug — the hub routes the owning spoke the same
+    /// verb; the spoke owns the tree and the row.</summary>
+    public async Task<TransitionOutcome> CloseArchivedBySlugAsync(string repositoryId, string slug,
+        string? archivedPath, string actorType, string? actorSessionId, string? note)
+    {
+        var plan = await _plans.GetBySlugAsync(repositoryId, slug)
+            ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
+        return await CloseArchivedAsync(plan, archivedPath, actorType, actorSessionId, note);
+    }
+
+    private sealed record ArchivedCopy(string? Path, string? Error);
+
+    private static ArchivedCopy ResolveArchivedCopy(PlanRow plan, string root, string plansDir,
+        string? archivedPath)
+    {
+        if (!string.IsNullOrWhiteSpace(archivedPath))
+        {
+            var trimmed = archivedPath.Trim();
+            var supplied = Path.IsPathRooted(trimmed)
+                ? Path.GetFullPath(trimmed)
+                : Path.GetFullPath(Path.Combine(root, trimmed));
+            // archivedPath may be repo-relative (docs/plans/done/x.md) or plans-relative (done/x.md).
+            if (!File.Exists(supplied))
+            {
+                var underPlans = Path.GetFullPath(Path.Combine(plansDir, trimmed));
+                if (File.Exists(underPlans)) supplied = underPlans;
+            }
+            return new ArchivedCopy(supplied, null);
+        }
+
+        var registered = Path.GetFullPath(plan.FilePath);
+        if (File.Exists(registered))
+        {
+            var rel = Path.GetRelativePath(plansDir, registered);
+            if (ArchivedPlanPath.IsArchivedRelativeToPlansDir(rel))
+                return new ArchivedCopy(registered, null);
+        }
+
+        var basename = Path.GetFileName(plan.FilePath);
+        if (string.IsNullOrWhiteSpace(basename) ||
+            basename.Equals("lessons.md", StringComparison.OrdinalIgnoreCase))
+            return new ArchivedCopy(null, "cannot close lessons.md");
+
+        var doneCopy = Path.GetFullPath(Path.Combine(plansDir, "done", basename));
+        var archiveMatches = new List<string>();
+        var archiveRoot = Path.Combine(plansDir, "archive");
+        if (Directory.Exists(archiveRoot))
+        {
+            foreach (var file in Directory.EnumerateFiles(archiveRoot, basename, SearchOption.AllDirectories))
+                archiveMatches.Add(Path.GetFullPath(file));
+        }
+
+        var doneExists = File.Exists(doneCopy);
+        if (doneExists && archiveMatches.Count == 0)
+            return new ArchivedCopy(doneCopy, null);
+        if (!doneExists && archiveMatches.Count == 1)
+            return new ArchivedCopy(archiveMatches[0], null);
+        if (doneExists && archiveMatches.Count > 0)
+            return new ArchivedCopy(null,
+                $"archived copy is ambiguous: {doneCopy} and {archiveMatches.Count} match(es) under archive/; pass archivedPath");
+        if (archiveMatches.Count > 1)
+            return new ArchivedCopy(null,
+                $"archived copy is ambiguous: {archiveMatches.Count} files named {basename} under archive/; pass archivedPath");
+        return new ArchivedCopy(null,
+            $"no archived file named {basename} under done/ or archive/; move the plan file there first");
+    }
+
+    private static bool IsUnder(string path, string directory)
+    {
+        var prefix = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return path.StartsWith(prefix + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            || path.StartsWith(prefix + "/", StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// D11: deletes the registration — row, history, dependencies and blocks, in one
     /// transaction. The file on disk is never touched. The event carries identity, not content.
     /// </summary>

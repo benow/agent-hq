@@ -252,3 +252,31 @@ public class PlanSlugTests
         Assert.Equal("-home-andy-projects-agent-hq", PlanSlug.ForRootPath("/home/andy/Projects/agent-hq/"));
     }
 }
+
+public class ArchivedPlanPathTests
+{
+    [Theory]
+    [InlineData("done/foo.md", true)]
+    [InlineData("archive/foo.md", true)]
+    [InlineData("archive/imdb-plugin/foo.md", true)]
+    [InlineData("DONE/foo.md", true)]
+    [InlineData("foo.md", false)]
+    [InlineData("todo/foo.md", false)]
+    [InlineData("lessons.md", false)]
+    [InlineData("done", false)]
+    [InlineData("", false)]
+    public void FinishedPathsAreDoneOrArchive(string relative, bool expected) =>
+        Assert.Equal(expected, ArchivedPlanPath.IsArchivedRelativeToPlansDir(relative));
+
+    [Theory]
+    [InlineData(PlanStatus.Submitted, true)]
+    [InlineData(PlanStatus.Refining, true)]
+    [InlineData(PlanStatus.InReview, true)]
+    [InlineData(PlanStatus.Deferred, true)]
+    [InlineData(PlanStatus.Done, true)]
+    [InlineData(PlanStatus.Implementing, false)]
+    [InlineData(PlanStatus.Verified, false)]
+    [InlineData(PlanStatus.Abandoned, false)]
+    public void OnlyInactiveRowsCanBeMarkedDone(PlanStatus status, bool expected) =>
+        Assert.Equal(expected, ArchivedPlanPath.CanMarkDone(status));
+}

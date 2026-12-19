@@ -182,6 +182,34 @@ public static class AgentHqTools
             : new { ok = false, error = outcome.Error };
     }
 
+    [McpServerTool, Description("Close a plan whose file is already archived. Marks done only when the plan file is under docs/plans/done/ or docs/plans/archive/, and re-points the registration at that copy. Refuses a live (unarchived) file, active work, abandoned rows, and a path another plan already holds. archivedPath = \"\" discovers done/<basename> then a unique archive/ match; pass a path when several copies exist. sessionId/by/note use \"\" for not supplied. Hub-local plans apply immediately; spoke-projected plans are routed to the owning spoke and return routed=true. This is the submitted-to-done edge for files already in the archive; update_plan_status still follows the lifecycle and cannot jump submitted → done.")]
+    public static async Task<object> CloseArchivedPlan(string planId, string archivedPath,
+        string sessionId, string by, string note, FleetService fleet,
+        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
+    {
+        var actorSession = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId;
+        var principal = accessor.HttpContext?.GetPrincipal();
+        by = string.IsNullOrWhiteSpace(by)
+            ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name) ? name : "openclaw"
+            : by;
+        var cleanNote = string.IsNullOrWhiteSpace(note) ? null : note;
+        var cleanPath = string.IsNullOrWhiteSpace(archivedPath) ? null : archivedPath.Trim();
+        var outcome = await fleet.CloseArchivedAsync(planId, cleanPath, by, actorSession, cleanNote);
+        if (!outcome.Ok)
+            return new { ok = false, error = outcome.Error };
+        if (outcome.Routed)
+            return new
+            {
+                ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                note = "the owning spoke re-points the registration and marks the plan done; it appears in list_plans after the next projection refresh"
+            };
+        return new
+        {
+            ok = true, status = outcome.Plan!.Status, file = outcome.Plan.FilePath,
+            warnings = outcome.Warnings
+        };
+    }
+
     [McpServerTool, Description("Update plan metadata: priority (integer, higher = sooner; pass -9223372036854775808 to leave unchanged) and/or manually link the implementing session of record (pass \"\" to leave unchanged; fallback for missed hooks). Spoke-projected plans are routed to the owning spoke.")]
     public static async Task<object> UpdatePlan(string planId, long priority, string sessionId,
         IPlanStore store, FleetService fleet)
@@ -283,9 +311,11 @@ public static class AgentHqTools
         submitted → refining → in_review → implementing → implemented → verifying → verified → done,
         with rework verifying → fixing → implemented. deferred/abandoned from any state.
         Moves are recorded by /plan commands from sessions (actor = session id); you act via
-        update_plan_status (actor 'openclaw'). Blocked is an orthogonal flag: blocked=true is the
-        needs-attention queue — surface blocked plans with their reasons; that is your primary
-        herding trigger.
+        update_plan_status (actor 'openclaw'). A plan whose file is already in docs/plans/done/
+        or docs/plans/archive/ is closed with close_archived_plan (re-points the registration
+        and marks done); update_plan_status cannot jump submitted → done. Blocked is an
+        orthogonal flag: blocked=true is the needs-attention queue — surface blocked plans
+        with their reasons; that is your primary herding trigger.
 
         ## Plan convention
         Sections: Goal, Context, Steps (checkboxes = progress), Dependencies, Verification

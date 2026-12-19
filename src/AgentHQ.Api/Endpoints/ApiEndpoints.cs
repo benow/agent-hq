@@ -342,6 +342,36 @@ public static class ApiEndpoints
             return Results.Ok(new { ok = true });
         });
 
+        // Archived-plan close: mark done only when the file is already in done/ or archive/,
+        // and re-point the registration. Same service as MCP close_archived_plan.
+        app.MapPost("/plans/{id}/close-archived", async (string id, CloseArchivedRequest req,
+            FleetService fleet, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+        {
+            var principal = accessor.HttpContext?.GetPrincipal();
+            var by = string.IsNullOrWhiteSpace(req.By)
+                ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
+                    ? name : "andy"
+                : req.By;
+            var outcome = await fleet.CloseArchivedAsync(id,
+                string.IsNullOrWhiteSpace(req.ArchivedPath) ? null : req.ArchivedPath,
+                by!, string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId,
+                string.IsNullOrWhiteSpace(req.Note) ? null : req.Note);
+            if (!outcome.Ok)
+                return outcome.StatusCode == 404
+                    ? Results.NotFound(new { ok = false, error = "not_found", detail = outcome.Error })
+                    : Results.UnprocessableEntity(new { ok = false, error = outcome.Error });
+            if (outcome.Routed)
+                return Results.Accepted(null, new
+                {
+                    ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId
+                });
+            return Results.Ok(new
+            {
+                ok = true, status = outcome.Plan!.Status, file = outcome.Plan.FilePath,
+                warnings = outcome.Warnings
+            });
+        });
+
         app.MapPatch("/plans/{id}/status", async (string id, PatchStatusRequest req, IPlanStore store,
             PlanService svc, FleetService fleet) =>
         {
@@ -548,6 +578,7 @@ public static class ApiEndpoints
     public record UpdateContentRequest(string? Markdown);
     public record PatchPlanRequest(long? Priority, string? SessionId);
     public record PatchStatusRequest(string? Status, string? SessionId, string? By, string? Note, bool? Blocked);
+    public record CloseArchivedRequest(string? ArchivedPath, string? SessionId, string? By, string? Note);
     public record PlanCommandRequest(string? Command, string? Note, string? By);
     public record MessageRequest(string Body, string? By);
 

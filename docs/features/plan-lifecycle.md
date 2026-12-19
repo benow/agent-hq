@@ -152,17 +152,25 @@ The narrative — what was actually done, which commits, which test output — i
 the same commits. Agent HQ versions that file and emits `plan.updated` when it changes, but it
 never parses prose into decisions.
 
-### Three ways to move a plan
+### Four ways to move a plan
 
 | Path | Used by | Attribution |
 |---|---|---|
 | `POST /hooks/zcode/prompts` — a `/plan` command prompt | Worker agents, via the hook | The agent's session id |
 | `POST /plans/{id}/commands` | The browser | `andy` |
 | `PATCH /plans/{id}/status`, MCP `update_plan_status` | The project-manager agent, or recovery | `openclaw` (or the session you name) |
+| `POST /plans/{id}/close-archived`, MCP `close_archived_plan` | Closing a plan whose file is already archived | `openclaw` (or the session you name) |
 
-All three run through the same service, so they enforce the same state machine and write the
-same history vocabulary. A browser action is even recorded under its equivalent command name
-(`PATCH:/verify`), so reading the history does not depend on where the action came from.
+The first three run through the same service and enforce the same state machine. A browser
+action is even recorded under its equivalent command name (`PATCH:/verify`), so reading the
+history does not depend on where the action came from.
+
+`close_archived_plan` is the lasting close for a file that already sits in `done/` or
+`archive/`. It does **not** add a `submitted → done` edge to the state machine:
+`update_plan_status` still refuses that jump. The close refuses a live (unarchived) file,
+active work (`implementing` / `implemented` / `verifying` / `fixing` / `verified`), and
+abandoned rows. On success it re-points the registration at the archived copy and records
+history `command = close_archived_plan`. Spoke-owned plans are routed to the owning spoke.
 
 ### The short-cut entry
 

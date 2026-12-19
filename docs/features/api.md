@@ -193,6 +193,21 @@ Sets priority (integer, higher = sooner) and/or manually links the implementing 
 — the fallback when a hook was missed. Emits `plan.session_linked` when a session is linked for
 the first time.
 
+### `POST /plans/{id}/close-archived`
+
+```json
+{"archivedPath": "", "sessionId": "", "by": "openclaw", "note": "file already in done/"}
+```
+
+Closes a plan whose file is already under `docs/plans/done/` or `docs/plans/archive/`:
+re-points the registration at that copy and marks `done`. `archivedPath` may be empty
+(discover `done/<basename>`, then a unique `archive/` match), repository-relative, or
+plans-relative. `422` when the live file is still present, the row is active work or
+abandoned, the archive copy is missing or ambiguous, or another plan already holds the
+target path. A spoke-projected plan returns `202` with `{routed: true, workerId, commandId}`.
+This is the same service as MCP `close_archived_plan`. `PATCH /plans/{id}/status` still
+cannot jump `submitted → done`.
+
 ### `PATCH /plans/{id}/status`
 
 Two distinct uses on one route:
