@@ -30,6 +30,9 @@ touching the code needs to know.
   plans-relative path is finished (`done/` or `archive/`) and whether a status may be marked
   done (`submitted`/`refining`/`in_review`/`deferred`/`done`). `PlanService.CloseArchivedAsync`
   is the only closer; do not add `submitted → done` to the map.
+- **A watcher duplicate is a numeric-suffix slug.** `DuplicatePlanHolder` names
+  `{canonical}-N` rows the adoption path used to create when an archive copy appeared
+  before the original registration re-pointed. Retiring one is not a lifecycle move.
 
 ## Status wire form
 

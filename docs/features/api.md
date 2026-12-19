@@ -208,6 +208,20 @@ target path. A spoke-projected plan returns `202` with `{routed: true, workerId,
 This is the same service as MCP `close_archived_plan`. `PATCH /plans/{id}/status` still
 cannot jump `submitted → done`.
 
+### `POST /plans/{id}/retire-duplicate`
+
+```json
+{"canonicalPlanId": "", "sessionId": "", "by": "openclaw", "note": "watcher duplicate of actionable-items"}
+```
+
+Deletes a watcher-created duplicate registration (`{canonical}-N`) that holds an archive
+path, and keeps the file. `canonicalPlanId` may be empty (discover by stripping the `-N`
+suffix). `422` when the row is not a numeric-suffix duplicate, sits on a live path, is
+active work, or the canonical row is missing. A spoke-projected plan returns `202` with
+`{routed: true, workerId, commandId}`. This is the same service as MCP
+`retire_duplicate_holder`. After it succeeds, `close_archived_plan` can re-point the
+canonical row.
+
 ### `PATCH /plans/{id}/status`
 
 Two distinct uses on one route:

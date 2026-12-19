@@ -328,7 +328,7 @@ public static class AgentHqHost
                 {
                     o.ServerInfo = new() { Name = "agent-hq", Version = "1.0.0" };
                     o.ServerInstructions =
-                        "You manage the work; you never replace it — plans can be development, research, operations or writing. Orient with get_overview, stay current with get_events(sinceSeq), herd plans through their lifecycle, and verify from recorded evidence — never your own implementation. Close a plan whose file is already in docs/plans/done/ or docs/plans/archive/ with close_archived_plan. The tools are self-describing; get_guide carries the full playbook.";
+                        "You manage the work; you never replace it — plans can be development, research, operations or writing. Orient with get_overview, stay current with get_events(sinceSeq), herd plans through their lifecycle, and verify from recorded evidence — never your own implementation. Close a plan whose file is already in docs/plans/done/ or docs/plans/archive/ with close_archived_plan. If a duplicate row holds the archive path, retire it with retire_duplicate_holder, then close. The tools are self-describing; get_guide carries the full playbook.";
                 })
                 .WithHttpTransport()
                 .WithToolsFromAssembly();

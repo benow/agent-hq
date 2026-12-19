@@ -280,3 +280,25 @@ public class ArchivedPlanPathTests
     public void OnlyInactiveRowsCanBeMarkedDone(PlanStatus status, bool expected) =>
         Assert.Equal(expected, ArchivedPlanPath.CanMarkDone(status));
 }
+
+public class DuplicatePlanHolderSlugTests
+{
+    [Theory]
+    [InlineData("actionable-items-2", "actionable-items", true)]
+    [InlineData("metadata-plugin-3", "metadata-plugin", true)]
+    [InlineData("searchable-configuation-3", "searchable-configuation", true)]
+    [InlineData("actionable-items", "actionable-items", false)]
+    [InlineData("actionable-items-2", "actionable", false)]
+    [InlineData("foo-bar", "foo", false)]
+    [InlineData("foo-02", "foo", false)]
+    public void SuffixSlugNamesTheCanonical(string holder, string canonical, bool expected) =>
+        Assert.Equal(expected, DuplicatePlanHolder.IsSuffixSlug(holder, canonical));
+
+    [Theory]
+    [InlineData("actionable-items-2", "actionable-items")]
+    [InlineData("metadata-plugin-3", "metadata-plugin")]
+    [InlineData("plain", null)]
+    [InlineData("foo-02", null)]
+    public void CanonicalSlugStripsNumericSuffix(string holder, string? expected) =>
+        Assert.Equal(expected, DuplicatePlanHolder.CanonicalSlugOf(holder));
+}

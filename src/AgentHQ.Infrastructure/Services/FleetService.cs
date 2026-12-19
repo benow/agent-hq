@@ -276,6 +276,16 @@ public sealed class FleetService
                 archivedPath, note, actor, actorType, sessionId
             }, Dtos.Json));
 
+    /// <summary>Enqueues a duplicate-holder retire to the spoke that owns the row.</summary>
+    public Task<string> RouteRetireDuplicateAsync(SpokeRepoClaim claim, string holderSlug,
+        string? canonicalSlug, string? note, string actor, string actorType, string? sessionId) =>
+        _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
+            JsonSerializer.SerializeToElement(new
+            {
+                prompt = "", retireDuplicate = true, repoName = claim.RepoName,
+                slug = holderSlug, canonicalSlug, note, actor, actorType, sessionId
+            }, Dtos.Json));
+
     /// <summary>REST + MCP close of an archived plan: hub-local applies immediately;
     /// a spoke-owned plan is queued to the owning spoke.</summary>
     public sealed record CloseArchivedOutcome(
@@ -305,6 +315,49 @@ public sealed class FleetService
                 false, null, null, null, []);
         var commandId = await RouteCloseArchivedAsync(claim, projection.Slug, archivedPath, note,
             actorSessionId ?? actorType, actorType, actorSessionId);
+        return new(true, 202, null, true, projection.WorkerId, commandId, null, []);
+    }
+
+    /// <summary>REST + MCP retire of a watcher-created duplicate holder: hub-local applies
+    /// immediately; a spoke-owned plan is queued to the owning spoke.</summary>
+    public async Task<CloseArchivedOutcome> RetireDuplicateHolderAsync(string holderPlanId,
+        string? canonicalPlanId, string actorType, string? note)
+    {
+        var hub = await _plans.GetAsync(holderPlanId);
+        if (hub is not null)
+        {
+            var outcome = await _planService.RetireDuplicateHolderAsync(hub, canonicalPlanId, actorType);
+            return outcome.Ok
+                ? new(true, 200, null, false, null, null, outcome.Plan, outcome.Warnings)
+                : new(false, 422, outcome.Error, false, null, null, outcome.Plan, outcome.Warnings);
+        }
+
+        var projection = await GetProjectionAsync(holderPlanId);
+        if (projection is null)
+            return new(false, 404, "not found", false, null, null, null, []);
+        var claim = await FindClaimAsync(projection.WorkerId, projection.RepositoryId);
+        if (claim is null)
+            return new(false, 422,
+                $"repository for plan '{projection.Slug}' is not claimed by a spoke",
+                false, null, null, null, []);
+
+        string? canonicalSlug = null;
+        if (!string.IsNullOrWhiteSpace(canonicalPlanId))
+        {
+            var canonicalHub = await _plans.GetAsync(canonicalPlanId.Trim());
+            var canonicalProj = canonicalHub is null ? await GetProjectionAsync(canonicalPlanId.Trim()) : null;
+            canonicalSlug = canonicalHub?.Slug ?? canonicalProj?.Slug;
+            if (canonicalSlug is null)
+                return new(false, 422, $"canonical plan {canonicalPlanId} not found",
+                    false, null, null, null, []);
+        }
+        else
+        {
+            canonicalSlug = DuplicatePlanHolder.CanonicalSlugOf(projection.Slug);
+        }
+
+        var commandId = await RouteRetireDuplicateAsync(claim, projection.Slug, canonicalSlug, note,
+            actorType, actorType, null);
         return new(true, 202, null, true, projection.WorkerId, commandId, null, []);
     }
 

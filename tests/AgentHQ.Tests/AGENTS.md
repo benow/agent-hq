@@ -57,6 +57,7 @@ xUnit, one assembly. `dotnet test` is the gate for every change.
 | `ExchangeStateMachineTests.cs` | The Exchange state machine's transitions in isolation |
 | `McpClientTests.cs` | The MCP façade through a real SDK client |
 | `CloseArchivedPlanTests.cs` | Archived-plan close: re-point + mark done, live-file refusal, active-work refusal, lifecycle jump still illegal, idempotent second close |
+| `DuplicatePlanHolderTests.cs` | Watcher does not adopt an archive copy of a registered slug; retire_duplicate_holder unblocks close_archived_plan; genuine done/ adoption still works |
 | `E2eSimulationTests.cs` | The whole loop, every actor (see below) |
 | `WebUiContractTests.cs` | UI assets, no external requests, fields the UI reads, the command route |
 | `InstallerTests.cs` | Idempotent install into a fake HOME |

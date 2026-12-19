@@ -50,6 +50,8 @@ Behaviour is documented in [docs/features/api.md](../../docs/features/api.md),
   attribution — what the UI uses), and `POST /plans/{id}/close-archived` (MCP
   `close_archived_plan`: archive gate, re-point, mark done). All call `PlanService` /
   `FleetService`; never update a store directly from an endpoint.
+  `POST /plans/{id}/retire-duplicate` (MCP `retire_duplicate_holder`) deletes a watcher
+  duplicate that holds an archive path; it does not move status.
 - `PATCH /plans/{id}/status` with `blocked` toggles the orthogonal flag instead of moving the
   lifecycle. The two modes are mutually exclusive in one request.
 - Inputs are nullable record parameters bound from the body; missing fields are legitimate. Validate
@@ -101,6 +103,7 @@ is diagnosed. A new failure mode added here must record one too.
   `IPlanStore` directly, or the MCP/REST façade goes blind to paired spokes again.
   `close_archived_plan` goes through `FleetService.CloseArchivedAsync` so hub-local plans
   apply immediately and spoke-projected plans route downward.
+  `retire_duplicate_holder` goes through `FleetService.RetireDuplicateHolderAsync` the same way.
 - **Descriptions are the interface**: each carries the contract and the etiquette (use
   `updatedSince`, use `ready=true`, prefer `get_events(sinceSeq)` over re-listing).
 - **`JsonElement` payloads must be serialized to text** in tool results (see `GetEvents`), or the

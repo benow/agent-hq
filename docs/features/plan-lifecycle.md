@@ -62,7 +62,8 @@ files (`01-…md`, `02-…md`) sit beside it.
   its gate opens leaves the umbrella's count.
 - **The `done/` archive is not a plan directory**: archived plans keep single-file semantics.
   A move into `done/` re-points the registration whether it arrives as a paired rename or a
-  deletion.
+  deletion. An archive copy of an already-registered slug is never adopted as a new
+  `{slug}-2` row: that duplicate used to occupy the path and block the close.
 - `/plan` commands resolve a directory path the same as a flat one:
   `/plan:start docs/plans/<name>/00-OVERVIEW.md`.
 - The watcher adoption backstop adopts an unregistered plan directory at its
@@ -160,6 +161,7 @@ never parses prose into decisions.
 | `POST /plans/{id}/commands` | The browser | `andy` |
 | `PATCH /plans/{id}/status`, MCP `update_plan_status` | The project-manager agent, or recovery | `openclaw` (or the session you name) |
 | `POST /plans/{id}/close-archived`, MCP `close_archived_plan` | Closing a plan whose file is already archived | `openclaw` (or the session you name) |
+| `POST /plans/{id}/retire-duplicate`, MCP `retire_duplicate_holder` | Deleting a watcher duplicate that holds an archive path | `openclaw` (or the session you name) |
 
 The first three run through the same service and enforce the same state machine. A browser
 action is even recorded under its equivalent command name (`PATCH:/verify`), so reading the
@@ -171,6 +173,10 @@ history does not depend on where the action came from.
 active work (`implementing` / `implemented` / `verifying` / `fixing` / `verified`), and
 abandoned rows. On success it re-points the registration at the archived copy and records
 history `command = close_archived_plan`. Spoke-owned plans are routed to the owning spoke.
+
+If a watcher-created duplicate (`{slug}-2`) already holds the archive path, close refuses.
+`retire_duplicate_holder` deletes that extra registration and keeps the file; then the
+close can finish the canonical row. Retire is not a lifecycle move.
 
 ### The short-cut entry
 
@@ -284,12 +290,14 @@ Two behaviours are worth knowing because they are easy to trip over:
   outside the plans directory, or is `lessons.md` — never adopted by any path.
 - **The watcher adopts what nobody registered.** A markdown file freshly written under
   `docs/plans/` with no registered row is adopted by the plan watcher: `lessons.md` never, a
-  file under a `done/` directory registers with status `done`, timestamps are backdated to the
-  file's mtime, and the row carries `session: null` — visible truth over invented attribution;
-  ownership is claimed or linked later. A file inside an already-registered plan directory is
-  not adopted: the directory's aggregator already tracks it. A derived-slug collision
-  registers under a `-2` suffix and the warning (requested slug, chosen slug, file) rides the
-  command response and the `plan.created` payload.
+  file under a `done/` directory registers with status `done` **only when no canonical row
+  already owns that slug** — an archive copy of a registered plan is re-pointed (live file
+  gone) or left alone (live file still present), never adopted as `{slug}-2`. Timestamps are
+  backdated to the file's mtime, and the row carries `session: null` — visible truth over
+  invented attribution; ownership is claimed or linked later. A file inside an
+  already-registered plan directory is not adopted: the directory's aggregator already tracks
+  it. A derived-slug collision registers under a `-2` suffix and the warning (requested slug,
+  chosen slug, file) rides the command response and the `plan.created` payload.
 - **An ambiguous argument is rejected.** If `<file>` resolves to more than one plan, nothing
   moves and the rejection names every match.
 

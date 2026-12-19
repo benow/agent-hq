@@ -244,6 +244,21 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
             Assert.True(p.GetProperty("closeArchived").GetBoolean());
             Assert.Equal("routed-plan", p.GetProperty("slug").GetString());
         });
+
+        // retire_duplicate_holder on a spoke-projected plan: routed as a retireDuplicate command.
+        using var retire = Json(await client.CallToolAsync("retire_duplicate_holder", new Dictionary<string, object?>
+        {
+            ["planId"] = planId, ["canonicalPlanId"] = "", ["sessionId"] = "",
+            ["by"] = "", ["note"] = ""
+        }));
+        Assert.True(retire.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(retire.RootElement.GetProperty("routed").GetBoolean());
+        var retireCommandId = retire.RootElement.GetProperty("commandId").GetString()!;
+        await AssertCommandAsync(app, retireCommandId, AgentHqContract.CommandKindPlan, p =>
+        {
+            Assert.True(p.GetProperty("retireDuplicate").GetBoolean());
+            Assert.Equal("routed-plan", p.GetProperty("slug").GetString());
+        });
     }
 
     [Fact]

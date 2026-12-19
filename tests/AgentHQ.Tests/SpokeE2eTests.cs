@@ -251,6 +251,60 @@ public class SpokeE2eTests : IClassFixture<SpokeE2eFixture>
         finally { await CleanupAsync(pair); }
     }
 
+    /// <summary>Production heartbeat is 300 s. A queued command must still execute on the
+    /// SSE commands.pending signal; gating the claim on the last heartbeat's pending count
+    /// made every MCP command wait a full beat.</summary>
+    [Fact]
+    public async Task Routed_command_claims_on_sse_even_when_heartbeat_is_long()
+    {
+        var pair = await fx.CreatePairAsync(heartbeat: TimeSpan.FromMinutes(10));
+        try
+        {
+            var (hub, spoke, workerId) = (pair.Hub, pair.Spoke, pair.WorkerId);
+            var hubRepos = hub.Get<IRepositoryStore>();
+            var hubPlans = hub.Get<IPlanStore>();
+            var queue = hub.Get<CommandQueueService>();
+
+            var repoName = fx.RepoName;
+            var hubRepoRoot = Path.Combine(Path.GetTempPath(), "hub-long-" + repoName);
+            Directory.CreateDirectory(Path.Combine(hubRepoRoot, "docs", "plans"));
+            var hubRepo = await hubRepos.RegisterAsync(hubRepoRoot, "zcode", null);
+            await hubPlans.InsertAsync(new AgentHQ.Models.PlanRow
+            {
+                Id = "pl-e2e-long-" + repoName, Slug = "routed-long", Name = "routed-long",
+                RepositoryId = hubRepo.Id,
+                FilePath = Path.Combine(hubRepoRoot, "docs", "plans", "routed-long.md"), Status = "submitted"
+            });
+            await hub.Get<IWorkerStore>().SetReposAsync(workerId,
+                [new AgentHQ.Models.WorkerRepoRow { WorkerId = workerId, RepoName = repoName, RootPath = "/tmp" }]);
+
+            var spokeRepoRoot = Path.Combine(Path.GetTempPath(), "spoke-e2e-long-" + Guid.NewGuid().ToString("N")[..6], repoName);
+            Directory.CreateDirectory(Path.Combine(spokeRepoRoot, "docs", "plans"));
+            await File.WriteAllTextAsync(Path.Combine(spokeRepoRoot, "docs", "plans", "routed-long.md"),
+                AgentHQApp.PlanMarkdown("routed-long"));
+            var spokeRepoId = await RegisterSpokeRepoAsync(pair, spokeRepoRoot);
+            var spokePlan = await AdoptSpokePlanAsync(pair, spokeRepoId, "routed-long", "routed-long");
+
+            // Let the first heartbeat land (commandsPending 0) and the SSE down-link connect
+            // before the command is queued — that is the live sequence.
+            await Task.Delay(400);
+            var clock = Stopwatch.StartNew();
+            await queue.EnqueueAsync(AgentHqContract.CommandKindPlan, repoName, "sess-origin",
+                JsonSerializer.SerializeToElement(new
+                {
+                    prompt = "/plan start routed-long", repoName, slug = "routed-long",
+                    actor = "sess-origin", actorType = "session"
+                }, Json));
+
+            var plans = spoke.Get<IPlanStore>();
+            await WaitForAsync(async () => (await plans.GetAsync(spokePlan.Id))!.Status == "refining",
+                "the routed command to execute on the long-heartbeat spoke", seconds: 8);
+            Assert.True(clock.ElapsedMilliseconds < 5000,
+                $"command executed in {clock.ElapsedMilliseconds} ms — SSE claim still waits on the heartbeat");
+        }
+        finally { await CleanupAsync(pair); }
+    }
+
     /// <summary>The routed metadata update (update_plan from the hub): a meta command claims
     /// and lands on the spoke's own row — priority changes there and the next snapshot
     /// refreshes the hub's projection.</summary>
@@ -417,7 +471,7 @@ public sealed class SpokeE2eFixture : IAsyncLifetime
 
     /// <summary>Boots a hub + spoke pair: registration, pairing persisted on the spoke's
     /// disk, gate at <paramref name="startUp"/>. Returns the link controls.</summary>
-    public async Task<SpokePair> CreatePairAsync(bool startUp = true)
+    public async Task<SpokePair> CreatePairAsync(bool startUp = true, TimeSpan? heartbeat = null)
     {
         var link = new LinkState { Up = startUp };
         var hub = new AgentHQApp();
@@ -442,7 +496,7 @@ public sealed class SpokeE2eFixture : IAsyncLifetime
             HostLog = new Serilog.LoggerConfiguration().MinimumLevel.Debug()
                 .WriteTo.Sink(new XunitLogSink()).CreateLogger(),
             SpokeHubUrl = "http://hub-in-memory",
-            SpokeHeartbeatInterval = TimeSpan.FromMilliseconds(150),
+            SpokeHeartbeatInterval = heartbeat ?? TimeSpan.FromMilliseconds(150),
             SpokeHttpClientFactory = _ => new HttpClient(
                 new GateHandler(() => link.Up, () => current), disposeHandler: true)
             { BaseAddress = new Uri("http://hub-in-memory") }

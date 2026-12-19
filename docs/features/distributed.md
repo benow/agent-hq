@@ -45,16 +45,18 @@ In tests (and any embedded host), spoke mode can be chosen explicitly through
   waiting for the next event or the 300 s heartbeat
   (`SpokeForwarderTests.LocalAdoptionRefreshesTheHubProjectionReactively`).
 - **SSE-first down-link** (contract rule 0): one `GET /events` stream with the worker
-  token; `commands.pending` triggers an immediate (gated) claim; `Last-Event-ID` replays on
-  reconnect; backoff 1→30 s. The heartbeat long-poll claim loop is the fallback and never
-  depends on the stream.
+  token; `commands.pending` triggers an immediate claim even when the last heartbeat reported
+  `commandsPending = 0` (that count is stale until the next 300 s beat); `Last-Event-ID`
+  replays on reconnect; backoff 1→30 s. The heartbeat long-poll claim loop is the fallback
+  and never depends on the stream.
 - **Commands**: claimed through the leased route, executed through `PlanService` — the same
   one path the hook feed uses — with the envelope's actor as attribution. `plan.command`
   payloads: a `prompt` (typed `/plan` command), `submit: true` (markdown submit — the
   spoke writes the plan file and registers it, because the tree lives here), `meta: true`
   (priority / implementing-session update applied to the spoke's own row), or
   `closeArchived: true` (archived-plan close: re-point + mark done on the spoke's own
-  row). Results post back with the contract's result hash; outcome events replicate
+  row), or `retireDuplicate: true` (delete a watcher-created duplicate holder; the file
+  stays). Results post back with the contract's result hash; outcome events replicate
   upward like any others.
 
 ## Command routing (hub side)
@@ -73,8 +75,9 @@ so a lens consumer does not have to know which store holds a plan. Submits, manu
 changes and metadata updates for spoke-owned repositories/plans route downward from both
 REST and MCP — status changes are translated to the equivalent `/plan` command via the state
 machine, metadata updates ride a `meta: true` plan.command payload the spoke applies to its
-own row, and `close_archived_plan` rides a `closeArchived: true` payload the spoke applies
-where the archived file lives. Spoke lessons are attributed per repository: the snapshot carries `repositoryId`
+own row, `close_archived_plan` rides a `closeArchived: true` payload the spoke applies
+where the archived file lives, and `retire_duplicate_holder` rides a `retireDuplicate: true`
+payload. Spoke lessons are attributed per repository: the snapshot carries `repositoryId`
 (`worker_lessons.repository_id`, migrations SQLite 0008 / Pg 0006), and pre-attribution rows
 fall back to the owning worker's lesson set.
 

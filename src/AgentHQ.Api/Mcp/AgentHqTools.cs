@@ -210,6 +210,34 @@ public static class AgentHqTools
         };
     }
 
+    [McpServerTool, Description("Retire a watcher-created duplicate plan row that holds an archive path, so close_archived_plan can finish the canonical row. Deletes the duplicate registration and keeps the file. Refuses a genuine plan (slug must be canonical-N), a live (non-archive) path, and active work. planId is the duplicate holder. canonicalPlanId = \"\" discovers the canonical slug by stripping the -N suffix. sessionId/by/note use \"\" for not supplied. Hub-local plans apply immediately; spoke-projected plans are routed to the owning spoke and return routed=true. Then call close_archived_plan on the canonical plan.")]
+    public static async Task<object> RetireDuplicateHolder(string planId, string canonicalPlanId,
+        string sessionId, string by, string note, FleetService fleet,
+        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
+    {
+        var principal = accessor.HttpContext?.GetPrincipal();
+        by = string.IsNullOrWhiteSpace(by)
+            ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name) ? name : "openclaw"
+            : by;
+        var cleanCanonical = string.IsNullOrWhiteSpace(canonicalPlanId) ? null : canonicalPlanId.Trim();
+        var cleanNote = string.IsNullOrWhiteSpace(note) ? null : note;
+        _ = sessionId;
+        var outcome = await fleet.RetireDuplicateHolderAsync(planId, cleanCanonical, by, cleanNote);
+        if (!outcome.Ok)
+            return new { ok = false, error = outcome.Error };
+        if (outcome.Routed)
+            return new
+            {
+                ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                note = "the owning spoke deletes the duplicate registration and keeps the file; then close_archived_plan the canonical row"
+            };
+        return new
+        {
+            ok = true, slug = outcome.Plan!.Slug, file = outcome.Plan.FilePath, fileKept = true,
+            warnings = outcome.Warnings
+        };
+    }
+
     [McpServerTool, Description("Update plan metadata: priority (integer, higher = sooner; pass -9223372036854775808 to leave unchanged) and/or manually link the implementing session of record (pass \"\" to leave unchanged; fallback for missed hooks). Spoke-projected plans are routed to the owning spoke.")]
     public static async Task<object> UpdatePlan(string planId, long priority, string sessionId,
         IPlanStore store, FleetService fleet)
@@ -313,7 +341,9 @@ public static class AgentHqTools
         Moves are recorded by /plan commands from sessions (actor = session id); you act via
         update_plan_status (actor 'openclaw'). A plan whose file is already in docs/plans/done/
         or docs/plans/archive/ is closed with close_archived_plan (re-points the registration
-        and marks done); update_plan_status cannot jump submitted → done. Blocked is an
+        and marks done); update_plan_status cannot jump submitted → done. If close_archived_plan
+        refuses because another row already holds the archive path, retire that duplicate with
+        retire_duplicate_holder, then retry the close. Blocked is an
         orthogonal flag: blocked=true is the needs-attention queue — surface blocked plans
         with their reasons; that is your primary herding trigger.
 

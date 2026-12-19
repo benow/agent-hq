@@ -33,6 +33,7 @@ public class McpClientTests(AgentHQApp app) : IClassFixture<AgentHQApp>
                      "get_overview", "list_repositories", "list_sessions", "get_session_digest",
                      "get_session_messages", "submit_plan", "list_plans", "read_plan",
                      "update_plan_status", "update_plan", "close_archived_plan",
+                     "retire_duplicate_holder",
                      "list_lessons", "get_events", "get_guide"
                  })
             Assert.Contains(expected, names);

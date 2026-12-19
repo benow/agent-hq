@@ -379,16 +379,19 @@ public sealed class SpokeForwarder
     private sealed record PlanCommandPayload(string Prompt, string RepoName, string Actor, string ActorType,
         bool Submit = false, string? Name = null, string? Slug = null, string? Markdown = null,
         bool Meta = false, long? Priority = null, string? SessionId = null,
-        bool CloseArchived = false, string? ArchivedPath = null, string? Note = null);
+        bool CloseArchived = false, string? ArchivedPath = null, string? Note = null,
+        bool RetireDuplicate = false, string? CanonicalSlug = null);
 
-    /// <summary>Claim and execute queued commands (the leased route; the SSE down-signal
-    /// makes this reactive in the next stage — the heartbeat's pending count is today's
-    /// trigger). Execution goes through PlanService — the same one path the hook feed uses —
-    /// with the envelope's actor as attribution, so history names the ORIGINAL actor and the
-    /// resulting local events replicate upward like any others. Redelivery is safe: the hub
-    /// dedupes results by id/hash, and a double-applied transition fails the state machine
-    /// visibly rather than corrupting anything.</summary>
-    private async Task RunCommandsAsync(CancellationToken ct)
+    /// <summary>Claim and execute queued commands. The SSE down-signal claims immediately
+    /// even when the last heartbeat reported <c>commandsPending = 0</c> — that count is
+    /// stale until the next 300 s beat, and gating on it made every hub-queued MCP command
+    /// wait a full heartbeat. The heartbeat path still uses the pending count as the
+    /// long-poll trigger. Execution goes through PlanService — the same one path the hook
+    /// feed uses — with the envelope's actor as attribution, so history names the ORIGINAL
+    /// actor and the resulting local events replicate upward like any others. Redelivery is
+    /// safe: the hub dedupes results by id/hash, and a double-applied transition fails the
+    /// state machine visibly rather than corrupting anything.</summary>
+    private async Task RunCommandsAsync(CancellationToken ct, bool signaled = false)
     {
         if (_client is null || _plans is null) return;
         // Both the SSE down-link and the heartbeat loop trigger claims; the lease makes a
@@ -396,8 +399,9 @@ public sealed class SpokeForwarder
         if (!await _commandGate.WaitAsync(0, ct)) return;
         try
         {
-            if (_commandsPending == 0) return;
-            _log.Debug("spoke: claiming commands (pending={Pending})", _commandsPending);
+            if (!signaled && _commandsPending == 0) return;
+            _log.Debug("spoke: claiming commands (pending={Pending}, signaled={Signaled})",
+                _commandsPending, signaled);
             var envelopes = await _client.ClaimCommandsAsync(_workerId!, waitSeconds: 0, ct);
             _log.Debug("spoke: claimed {Count} envelope(s)", envelopes.Length);
             foreach (var envelope in envelopes)
@@ -419,7 +423,18 @@ public sealed class SpokeForwarder
                         .FirstOrDefault(r => string.Equals(
                             Path.GetFileName(r.RootPath.TrimEnd('/')), payload.RepoName, StringComparison.OrdinalIgnoreCase))
                         ?? throw new InvalidOperationException($"repository '{payload.RepoName}' not found on this spoke");
-                    if (payload.CloseArchived)
+                    if (payload.RetireDuplicate)
+                    {
+                        var outcome = await _plans.RetireDuplicateHolderBySlugAsync(repo.Id,
+                            payload.Slug ?? throw new InvalidOperationException("retire-duplicate payload without a slug"),
+                            string.IsNullOrWhiteSpace(payload.CanonicalSlug) ? null : payload.CanonicalSlug,
+                            payload.ActorType);
+                        if (!outcome.Ok)
+                            throw new InvalidOperationException(outcome.Error ?? "retire_duplicate_holder refused");
+                        _log.Information("spoke: routed retire_duplicate_holder removed {Slug}; file kept at {File}",
+                            payload.Slug, outcome.Plan?.FilePath);
+                    }
+                    else if (payload.CloseArchived)
                     {
                         var outcome = await _plans.CloseArchivedBySlugAsync(repo.Id,
                             payload.Slug ?? throw new InvalidOperationException("close-archived payload without a slug"),
@@ -527,7 +542,7 @@ public sealed class SpokeForwarder
                         if (eventType == AgentHqContract.EventTypeCommandsPending)
                         {
                             _log.Debug("spoke: SSE commands.pending at {Id} — claiming now", lastEventId);
-                            await RunCommandsAsync(ct);
+                            await RunCommandsAsync(ct, signaled: true);
                         }
                         eventType = null;
                     }

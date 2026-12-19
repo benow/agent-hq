@@ -372,6 +372,35 @@ public static class ApiEndpoints
             });
         });
 
+        // Duplicate-holder retire: delete the extra registration that holds an archive
+        // path so close-archived can finish the canonical row. Same service as MCP.
+        app.MapPost("/plans/{id}/retire-duplicate", async (string id, RetireDuplicateRequest req,
+            FleetService fleet, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+        {
+            var principal = accessor.HttpContext?.GetPrincipal();
+            var by = string.IsNullOrWhiteSpace(req.By)
+                ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
+                    ? name : "andy"
+                : req.By;
+            var outcome = await fleet.RetireDuplicateHolderAsync(id,
+                string.IsNullOrWhiteSpace(req.CanonicalPlanId) ? null : req.CanonicalPlanId,
+                by!, string.IsNullOrWhiteSpace(req.Note) ? null : req.Note);
+            if (!outcome.Ok)
+                return outcome.StatusCode == 404
+                    ? Results.NotFound(new { ok = false, error = "not_found", detail = outcome.Error })
+                    : Results.UnprocessableEntity(new { ok = false, error = outcome.Error });
+            if (outcome.Routed)
+                return Results.Accepted(null, new
+                {
+                    ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId
+                });
+            return Results.Ok(new
+            {
+                ok = true, slug = outcome.Plan!.Slug, file = outcome.Plan.FilePath, fileKept = true,
+                warnings = outcome.Warnings
+            });
+        });
+
         app.MapPatch("/plans/{id}/status", async (string id, PatchStatusRequest req, IPlanStore store,
             PlanService svc, FleetService fleet) =>
         {
@@ -579,6 +608,7 @@ public static class ApiEndpoints
     public record PatchPlanRequest(long? Priority, string? SessionId);
     public record PatchStatusRequest(string? Status, string? SessionId, string? By, string? Note, bool? Blocked);
     public record CloseArchivedRequest(string? ArchivedPath, string? SessionId, string? By, string? Note);
+    public record RetireDuplicateRequest(string? CanonicalPlanId, string? SessionId, string? By, string? Note);
     public record PlanCommandRequest(string? Command, string? Note, string? By);
     public record MessageRequest(string Body, string? By);
 

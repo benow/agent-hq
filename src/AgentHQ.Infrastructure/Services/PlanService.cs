@@ -124,6 +124,10 @@ public sealed class PlanService
                     .FirstOrDefault() ?? target
                 : target;
             if (await _plans.FindByFilePathAsync(repo.Id, file) is not null) return;
+            // An archive copy of a plan that is already registered (typically still pointing
+            // at the live path, or already re-pointed) is a move, not a new plan. Adopting it
+            // used to insert `{slug}-2` and then block close_archived_plan on the holder.
+            if (await TryAbsorbArchivedCopyAsync(repo, file, all)) return;
             var name = Path.GetFileNameWithoutExtension(file);
             if (string.IsNullOrWhiteSpace(name)) return;
             var (plan, _, _) = await RegisterExistingAsync(repo, file, name);
@@ -153,12 +157,73 @@ public sealed class PlanService
     /// through the same validated path the API uses, so the row never goes stale.</summary>
     private async Task HandleArchiveMoveAsync(RepositoryRow repo, string from, string to)
     {
-        var plan = (await _plans.ListAsync(repoId: repo.Id)).FirstOrDefault(p => p.FilePath == from);
+        var all = await _plans.ListAsync(repoId: repo.Id);
+        var plan = all.FirstOrDefault(p => p.FilePath == from)
+            ?? all.FirstOrDefault(p =>
+                string.Equals(Path.GetFileName(p.FilePath), Path.GetFileName(from), StringComparison.OrdinalIgnoreCase)
+                && string.Equals(p.Slug, PlanSlug.Normalize(Path.GetFileNameWithoutExtension(from)),
+                    StringComparison.Ordinal));
         if (plan is null) return;
+        if (string.Equals(Path.GetFullPath(plan.FilePath), Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase))
+            return;
         var outcome = await RepointFileAsync(plan, to, "watcher");
         if (!outcome.Ok)
             _log.Warning("archive move of {Slug} from {From} to {To} could not be recorded: {Error}",
                 plan.Slug, from, to, outcome.Error);
+    }
+
+    /// <summary>
+    /// When an unregistered file sits under <c>done/</c> or <c>archive/</c> and a canonical
+    /// row already exists for that basename, absorb the copy: re-point if the live file is
+    /// gone, skip adoption if the live file is still present (copy-without-move). Returns
+    /// true when the caller must not register a new row. A finished file with no canonical
+    /// row is still adopted as <c>done</c> (the registration-gap bootstrap).
+    /// </summary>
+    private async Task<bool> TryAbsorbArchivedCopyAsync(RepositoryRow repo, string archivedFile,
+        IReadOnlyList<PlanRow> all)
+    {
+        var plansDir = Path.GetFullPath(Path.Combine(repo.RootPath, repo.PlansDir)).TrimEnd('/');
+        var target = Path.GetFullPath(archivedFile);
+        if (!IsUnder(target, plansDir)) return false;
+        var relative = Path.GetRelativePath(plansDir, target);
+        if (!ArchivedPlanPath.IsArchivedRelativeToPlansDir(relative)) return false;
+
+        var basename = Path.GetFileName(target);
+        var derived = PlanSlug.Normalize(Path.GetFileNameWithoutExtension(target));
+        if (string.IsNullOrWhiteSpace(derived) || string.IsNullOrWhiteSpace(basename)) return false;
+
+        var livePath = Path.GetFullPath(Path.Combine(plansDir, basename));
+        var canonical = all.FirstOrDefault(p => string.Equals(p.Slug, derived, StringComparison.Ordinal))
+            ?? all.FirstOrDefault(p =>
+                string.Equals(Path.GetFullPath(p.FilePath), livePath, StringComparison.OrdinalIgnoreCase));
+        if (canonical is null) return false;
+
+        if (string.Equals(Path.GetFullPath(canonical.FilePath), target, StringComparison.OrdinalIgnoreCase))
+        {
+            _log.Information(
+                "watcher skipped adopting {File}: canonical plan {Slug} is already registered there",
+                target, canonical.Slug);
+            return true;
+        }
+
+        if (File.Exists(livePath) && !string.Equals(livePath, target, StringComparison.OrdinalIgnoreCase))
+        {
+            _log.Information(
+                "watcher skipped adopting archive copy {File}: canonical plan {Slug} still has live file {Live}",
+                target, canonical.Slug, livePath);
+            return true;
+        }
+
+        var outcome = await RepointFileAsync(canonical, target, "watcher");
+        if (!outcome.Ok)
+            _log.Warning(
+                "watcher could not re-point canonical plan {Slug} onto archive copy {File}: {Error}. " +
+                "If another row holds the path, retire it with retire_duplicate_holder then retry close_archived_plan",
+                canonical.Slug, target, outcome.Error);
+        else
+            _log.Information("watcher re-pointed canonical plan {Slug} onto archive copy {File}",
+                canonical.Slug, target);
+        return true;
     }
 
     public PlanDirWatcher? WatcherFor(string repositoryId) =>
@@ -532,7 +597,9 @@ public sealed class PlanService
         var holder = siblings.FirstOrDefault(p =>
             p.Id != plan.Id && string.Equals(Path.GetFullPath(p.FilePath), target, StringComparison.Ordinal));
         if (holder is not null)
-            return Fail(plan, $"'{target}' is already registered as plan '{holder.Slug}' ({holder.Id})");
+            return Fail(plan,
+                $"'{target}' is already registered as plan '{holder.Slug}' ({holder.Id}); " +
+                "retire that duplicate holder with retire_duplicate_holder, then retry close_archived_plan");
 
         var alreadyThere = string.Equals(registered, target, StringComparison.Ordinal);
         if (status == PlanStatus.Done && alreadyThere)
@@ -577,6 +644,87 @@ public sealed class PlanService
         var plan = await _plans.GetBySlugAsync(repositoryId, slug)
             ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
         return await CloseArchivedAsync(plan, archivedPath, actorType, actorSessionId, note);
+    }
+
+    /// <summary>
+    /// Deletes a watcher-created duplicate registration so <see cref="CloseArchivedAsync"/>
+    /// can re-point the canonical row. The file on disk is never touched. The holder must
+    /// be a numeric-suffix slug of a canonical row in the same repository, share that
+    /// plan's basename, and sit on an archived path. A genuine second plan is refused.
+    /// </summary>
+    public async Task<TransitionOutcome> RetireDuplicateHolderAsync(PlanRow holder,
+        string? canonicalPlanId, string actor)
+    {
+        var repo = await _repositories.GetAsync(holder.RepositoryId);
+        if (repo is null) return Fail(holder, $"repository {holder.RepositoryId} is not registered");
+
+        PlanRow? canonical = null;
+        if (!string.IsNullOrWhiteSpace(canonicalPlanId))
+        {
+            canonical = await _plans.GetAsync(canonicalPlanId.Trim());
+            if (canonical is null)
+                return Fail(holder, $"canonical plan {canonicalPlanId} not found");
+            if (canonical.RepositoryId != holder.RepositoryId)
+                return Fail(holder, "canonical plan is in a different repository");
+        }
+        else
+        {
+            var derived = DuplicatePlanHolder.CanonicalSlugOf(holder.Slug);
+            if (derived is null)
+                return Fail(holder,
+                    $"plan '{holder.Slug}' is not a numeric-suffix duplicate; pass canonicalPlanId");
+            canonical = await _plans.GetBySlugAsync(holder.RepositoryId, derived);
+            if (canonical is null)
+                return Fail(holder, $"no canonical plan '{derived}' in this repository");
+        }
+
+        if (canonical.Id == holder.Id)
+            return Fail(holder, "cannot retire the canonical plan as its own duplicate");
+        if (!DuplicatePlanHolder.IsSuffixSlug(holder.Slug, canonical.Slug))
+            return Fail(holder,
+                $"plan '{holder.Slug}' is not a numeric-suffix duplicate of '{canonical.Slug}'");
+
+        var holderName = Path.GetFileName(holder.FilePath);
+        var canonicalName = Path.GetFileName(canonical.FilePath);
+        var expectedName = canonical.Slug + ".md";
+        if (!string.Equals(holderName, canonicalName, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(holderName, expectedName, StringComparison.OrdinalIgnoreCase))
+            return Fail(holder,
+                $"duplicate holder '{holder.Slug}' is registered at {holder.FilePath}, which is not the canonical file '{canonicalName}'");
+
+        var plansDir = Path.GetFullPath(Path.Combine(repo.RootPath, repo.PlansDir))
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var holderPath = Path.GetFullPath(holder.FilePath);
+        if (!IsUnder(holderPath, plansDir)
+            || !ArchivedPlanPath.IsArchivedRelativeToPlansDir(Path.GetRelativePath(plansDir, holderPath)))
+            return Fail(holder,
+                $"duplicate holder '{holder.Slug}' is not registered under {repo.PlansDir}/done/ or {repo.PlansDir}/archive/");
+
+        if (ArchivedPlanPath.IsActiveWork(PlanStatusCodes.FromCode(holder.Status)))
+            return Fail(holder, $"duplicate holder '{holder.Slug}' is {holder.Status}; retire never deletes active work");
+
+        var deleted = await DeleteAsync(holder, actor);
+        _log.Information(
+            "retire_duplicate_holder removed {Holder} ({HolderId}) so canonical {Canonical} can take {File}; file kept",
+            holder.Slug, holder.Id, canonical.Slug, holder.FilePath);
+        return deleted;
+    }
+
+    /// <summary>Spoke-side retire addressed by the duplicate holder's slug.</summary>
+    public async Task<TransitionOutcome> RetireDuplicateHolderBySlugAsync(string repositoryId,
+        string holderSlug, string? canonicalSlug, string actor)
+    {
+        var holder = await _plans.GetBySlugAsync(repositoryId, holderSlug)
+            ?? throw new InvalidOperationException($"plan '{holderSlug}' not found in repository '{repositoryId}'");
+        string? canonicalId = null;
+        if (!string.IsNullOrWhiteSpace(canonicalSlug))
+        {
+            var canonical = await _plans.GetBySlugAsync(repositoryId, canonicalSlug.Trim())
+                ?? throw new InvalidOperationException(
+                    $"canonical plan '{canonicalSlug}' not found in repository '{repositoryId}'");
+            canonicalId = canonical.Id;
+        }
+        return await RetireDuplicateHolderAsync(holder, canonicalId, actor);
     }
 
     private sealed record ArchivedCopy(string? Path, string? Error);

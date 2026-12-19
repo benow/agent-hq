@@ -128,7 +128,10 @@ a duplicate event (missed NoteSelfWrite) or a lost external edit (skipped hash u
   **unregistered plan directory** → adopt its alphabetically-first markdown regardless of
   which file triggered (event order must not choose the umbrella); `done/` and deep paths →
   adopt the file itself, `done/` also `SetStatusAsync("done")` — no history row (adoption is
-  a projection bootstrap, not a lifecycle actor).
+  a projection bootstrap, not a lifecycle actor). An archive copy whose canonical slug is
+  already registered is **not** adopted: if the live file is gone the canonical row is
+  re-pointed; if the live file remains the copy is left alone. Adopting it used to insert
+  `{slug}-2` and then `close_archived_plan` refused because that duplicate held the path.
 - **`StampTimesAsync` on `IPlanStore`** (both dialects; `LEAST` in Pg) is the shared mtime
   backdate — the adopt CLI and the watcher path call the same SQL. Never copy the
   `MIN(created_at, @mtimeMs)` shape again.
@@ -147,6 +150,8 @@ specific project roots, not a home directory.
   in `RecordTransitionAsync`, which writes the history row and appends `plan.status_changed`.
   Close-archived re-points first, then records `from → done` with command `close_archived_plan`.
   It uses `ListAsync` for the holder check (not `FindByFilePathAsync`).
+  `RetireDuplicateHolderAsync` (MCP `retire_duplicate_holder`) deletes a numeric-suffix
+  duplicate that holds an archive path; it is a registration delete, not a lifecycle move.
 - **`ApplyCommandByFileAsync` is the shared resolution path** for the hook feed and the UI: it
   resolves the file argument, and for work commands falls back to the calling session's repository
   before giving up. Ambiguity is an error with a count, never a guess.
@@ -202,6 +207,8 @@ translates a target status to `PlanStateMachine.CommandFor`, `RouteMetaAsync` se
 `meta: true` plan.command the spoke applies via `PlanService.UpdateMetaBySlugAsync`, and
 `CloseArchivedAsync` / `RouteCloseArchivedAsync` send a `closeArchived: true` payload the
 spoke applies via `PlanService.CloseArchivedBySlugAsync`.
+`RetireDuplicateHolderAsync` / `RouteRetireDuplicateAsync` send a `retireDuplicate: true`
+payload the spoke applies via `PlanService.RetireDuplicateHolderBySlugAsync`.
 `worker_lessons.repository_id` is additive (SQLite 0008 / Pg 0006); `LessonRow` carries
 `RepositoryId` so snapshots serialize the attribution.
 
