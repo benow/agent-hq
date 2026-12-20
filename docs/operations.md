@@ -71,8 +71,12 @@ scripts/agent-hq-deploy.sh container down   # stop; volumes are kept
 - **compose.yaml** defines two services: `hub` (the `agent-hq` image) and `db`
   (postgres:17-alpine, healthchecked). The hub starts only after the database is healthy.
 - **Volumes, not directories**, carry the state: `agent-hq-pgdata` (the PostgreSQL data) and
-  `agent-hq-data` (logs and exchange blobs, mounted at `/data`). The "everything under
-  `$AGENTHQ_DATA`" rule carries over as "everything in the named volumes".
+  `agent-hq-data` (logs, exchange blobs, and feature demo videos under `/data/feature-videos`,
+  mounted at `/data`). The "everything under `$AGENTHQ_DATA`" rule carries over as "everything
+  in the named volumes". Feature videos are retained 180 days or until that directory exceeds
+  20 GiB; a daily sweep prunes oldest published first. `/health.featureVideos.alarm` is set if
+  the sweep has not succeeded in 7 days or the directory is over 80% of 20 GiB. See
+  [Feature summary](features/feature-summary.md).
 - The host publish is **`${AGENTHQ_BIND:-127.0.0.1}:5317`**. The default host bind is loopback.
   Widening `AGENTHQ_BIND` past loopback is a recorded security decision and requires identities
   ([below](#identities-and-authentication)), never a config default. Authentication is live:

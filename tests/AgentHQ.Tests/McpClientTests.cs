@@ -34,7 +34,9 @@ public class McpClientTests(AgentHQApp app) : IClassFixture<AgentHQApp>
                      "get_session_messages", "submit_plan", "list_plans", "read_plan",
                      "update_plan_status", "update_plan", "close_archived_plan",
                      "retire_duplicate_holder",
-                     "list_lessons", "get_events", "get_guide"
+                     "list_lessons", "get_events", "get_guide",
+                     "get_build_status", "list_build_problems",
+                     "feature_writeup_record", "feature_writeup_publish", "feature_writeup_list_unseen"
                  })
             Assert.Contains(expected, names);
         Assert.All(tools, t => Assert.False(string.IsNullOrWhiteSpace(t.Description)));

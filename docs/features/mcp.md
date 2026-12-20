@@ -81,6 +81,9 @@ Obtain `<token>` from `POST /auth/login`. Anonymous MCP off loopback is `401`. S
 | `get_session_digest` | Deterministic markdown digest of one session |
 | `get_session_messages` | Filtered message delta for one session |
 | `get_guide` | The full playbook as text |
+| `feature_writeup_record` | Record a short user-perspective write-up. Does not publish. Pass `""` for unused `createdBy` |
+| `feature_writeup_publish` | Publish a recorded write-up (video required). Notifies and returns the generated `/summary` link |
+| `feature_writeup_list_unseen` | Unseen published write-ups for an HQ username. Pass `""` for the signed-in account. Listing does not mark seen |
 
 `list_plans` and `list_lessons` are on the tool list; prefer `get_overview` plus `read_plan` when
 you need a reliable picture.

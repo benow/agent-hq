@@ -92,7 +92,8 @@ parity with sessions.
 
 `providerSchema` is `ok`, `schema-ahead` or `missing` and describes only the optional
 worker-agent integration; the service is healthy in all three cases. Health also reports
-`build.lastPruneAt` and row counts so a prune that stops is visible.
+`build.lastPruneAt` and row counts so a prune that stops is visible. Health also reports
+`featureVideos` (directory, bytes, last sweep, alarm). See [Feature summary](feature-summary.md).
 
 ### `GET /overview`
 
@@ -337,6 +338,12 @@ Called by the ZCode `UserPromptSubmit` hook for every prompt:
 ### `POST /mcp`
 
 Streamable-HTTP MCP endpoint. The tools are documented in [MCP tools](mcp.md).
+
+## Feature summary
+
+Andy's digest lives at `GET /summary` (own HTML, not the plan board). REST twins are under
+`/api/feature-writeups`. Playback is `GET /feature-videos/{id}` with Range. Full contract:
+[Feature summary](feature-summary.md).
 
 ## Web UI
 

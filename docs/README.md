@@ -25,6 +25,7 @@ point at the page that owns a topic.
 | [MCP tools](features/mcp.md) | The project-manager façade: every tool, auth off loopback, Exchange tool names, the orientation rhythm | You are wiring a project-manager agent to Agent HQ |
 | [Exchange](features/exchange.md) | Addressed questions, messages, files; inbox, claim, reply, blobs | You need agents and people to leave each other work that is not a plan |
 | [Web UI](features/web-ui.md) | Login when required, the Build panel, the table, filters, fly-out, activity panel | You are using or changing the browser interface |
+| [Feature summary](features/feature-summary.md) | Andy's date-range digest: write-ups, demo videos, seen state, capture timing | You are recording a landed feature or opening `/summary` |
 | [API reference](features/api.md) | Every REST endpoint with parameters, plus the data shapes they return | You are writing a client |
 | [The ZCode integration](features/zcode-integration.md) | The `/plan` command pack, the prompt hook, the installer, and what it writes into your home directory | You are setting up or debugging the shipped worker-agent adapter |
 | [Hub and spokes](features/distributed.md) | The spoke host (mode switch, forwarder, outbox, SSE down-link, command routing, degradation) · the v1 wire contract and `AgentHQ.Client` package in [distributed-contract.md](features/distributed-contract.md) | You are building a spoke, integrating with the hub API, or changing the contract |
