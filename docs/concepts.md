@@ -1,6 +1,6 @@
 # What Agent HQ is
 
-Agent HQ is a small web service that runs on your own machine and gives a team of AI agents a
+Agent HQ is a web service that runs on your own machines and gives a team of AI agents a
 shared place to agree on work.
 
 If you have used coding agents like ZCode or Claude Code, you know the pattern: each session is
@@ -20,8 +20,10 @@ then makes that state cheap to read for both humans and agents.
 | Actor | What it is | What it does in Agent HQ |
 |---|---|---|
 | **You** (the human) | The operator | Submit and herd plans, read the web UI, decide what gets worked on and when |
-| **A project-manager agent** | A conversational agent with MCP access — OpenClaw in the reference setup | Scopes and submits plans, keeps them moving, verifies finished work from evidence |
-| **A worker agent** | A coding agent with a provider adapter — ZCode in the reference setup | Refines a plan, implements it, and verifies someone else's implementation, each in its own session |
+| **A project-manager agent** | A conversational agent with MCP access | Scopes and submits plans, keeps them moving, verifies finished work from evidence |
+| **A worker agent** | A coding agent — ZCode is the shipped session adapter | Refines a plan, implements it, and verifies someone else's implementation, each in its own session |
+
+Other harnesses can use the UI, REST, and MCP. They are not a second installable adapter today.
 
 The important rule is **separation of duties**: the agent that claims something is implemented
 is never the one that verifies it. A single agent cannot fake a verification because it cannot
@@ -33,12 +35,24 @@ both be the implementer and the verifier.
                 │  REST / SSE                    │  MCP
                 ▼                                ▼
         ┌─────────────────────── Agent HQ ───────────────────────┐
-        │  plans   ·  events   ·  sessions   ·  state machine    │
+        │  plans · events · sessions · Exchange · state machine  │
         └───────┬───────────────────────▲────────────────────────┘
                 │  reads session index  │  POST /hooks/zcode/prompts
                 ▼                       │  (every /plan prompt)
-        worker agents (ZCode sessions) ─┘
+        worker agents ──────────────────┘
+                │
+                └── optional spokes: same binary beside a worker machine
 ```
+
+## Two shapes
+
+| Shape | Storage | Bind |
+|---|---|---|
+| **Laptop** | One SQLite file under your home directory | `127.0.0.1` — loopback is trusted |
+| **Hub** | Docker + PostgreSQL 17; named volumes `agent-hq-pgdata` and `agent-hq-data` | Host publish `${AGENTHQ_BIND:-127.0.0.1}:5317`. A widened bind requires identities |
+
+A **spoke** is the same binary with `AGENTHQ_HUB_URL` set. It keeps the local engine, watchers
+and hook; it withholds the UI and MCP, which stay on the hub.
 
 ## The lifecycle in ninety seconds
 
@@ -69,6 +83,14 @@ happened. Trust comes from the surrounding rules rather than from the record its
 
 Read the full mechanics — every state, command and rule — in
 [Plan lifecycle](features/plan-lifecycle.md).
+
+## Exchange
+
+Plans are durable work. **Exchange** is the addressed conversation around that work: a question
+or message to a person, a project-manager agent, or a worker session; a claim so only one
+session answers a role-addressed question; a reply; an acknowledgement; optional file blobs.
+MCP tools (`exchange_post` and the rest of the Exchange set) and REST `/exchange/…` are the
+same store. See [Exchange](features/exchange.md).
 
 ## Why not just a to-do list?
 
@@ -103,24 +125,37 @@ mattered.
 repository, not in an agent's context. Every fresh session reads them before working, and every
 failed verification that was foreseeable becomes a new lesson entry.
 
+## Authentication
+
+Loopback stays trusted: a local process on the laptop shape can open the board and call MCP
+with no credential. **Non-loopback access is authenticated.** REST, SSE, MCP, and the UI need a
+bearer token or a session cookie. A browser that hits `/` without a cookie is sent to `/login`.
+An anonymous API or MCP call is `401`. Identities have roles (`admin`, `agent`, `worker`, `ci`).
+See [Operations — identities](operations.md#identities-and-authentication) and
+[API — Authentication](features/api.md#authentication).
+
 ## What Agent HQ is not
 
 - **Not a coding agent.** It never edits your code and never runs your tests.
 - **Not a scheduler.** It exposes queues (ready plans, the verification queue, the blocked list);
   whoever is driving — you, or your project-manager agent's own scheduling — decides what runs.
-- **Not a cloud service.** It binds to `127.0.0.1`, stores data in one SQLite file under your
-  home directory, and has no authentication because it has no network exposure. See
-  [Security and limits](operations.md#security-and-limits) before changing that.
-- **Not tied to one agent or one kind of work.** ZCode is the first provider behind an interface;
-  the plan lifecycle is identical for research, operations and writing.
+- **Not loopback-only forever.** The laptop default is `127.0.0.1` with no login. A hub (or any
+  widened bind) authenticates every non-loopback request. A Docker-published port is typically
+  not loopback-trusted even when the host bind is `127.0.0.1`.
+- **Not SQLite-only.** The laptop shape uses SQLite. The hub shape uses PostgreSQL.
+- **Not tied to one agent or one kind of work.** ZCode is the shipped session adapter; the plan
+  lifecycle is identical for research, operations and writing.
 
 ## Where to go next
 
 | You want to… | Read |
 |---|---|
 | See it running | [Installation](installation.md) |
+| Do the first hour | [Basic usage](usage.md) |
 | Understand plans, states and verification | [Plan lifecycle](features/plan-lifecycle.md) |
 | Wire your own project-manager agent to it | [MCP tools](features/mcp.md) |
-| Connect a worker agent | [The ZCode integration](features/zcode-integration.md) |
+| Send an addressed question or file | [Exchange](features/exchange.md) |
+| Connect the shipped worker adapter | [The ZCode integration](features/zcode-integration.md) |
+| Run a spoke beside a worker | [Hub and spokes](features/distributed.md) |
 | Call the HTTP API | [API reference](features/api.md) |
 | Keep it running day to day | [Operations](operations.md) |

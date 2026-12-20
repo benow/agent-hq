@@ -54,11 +54,9 @@ Kestrel opens the port; the deploy reports how long it took. A warm restart is f
 The deploy refuses to start if the port is held by something other than the service — a stray
 `dev-run.sh` instance, say — because health would otherwise answer for the wrong process.
 
-## Container mode (the hub on builds)
+## Container mode (the always-on hub)
 
-The hub can run as a **container + PostgreSQL sidecar** instead of the systemd unit — this is
-the runtime for the always-on hub on the builds machine
-([docs/plans/distributed-agent-hq](plans/distributed-agent-hq/00-OVERVIEW.md), part 1). It is
+The hub can run as a **container + PostgreSQL sidecar** instead of the systemd unit. It is
 the same binary and the same deploy script; only storage and packaging change:
 
 ```bash
@@ -75,10 +73,14 @@ scripts/agent-hq-deploy.sh container down   # stop; volumes are kept
 - **Volumes, not directories**, carry the state: `agent-hq-pgdata` (the PostgreSQL data) and
   `agent-hq-data` (logs and exchange blobs, mounted at `/data`). The "everything under
   `$AGENTHQ_DATA`" rule carries over as "everything in the named volumes".
-- The port mapping is **`127.0.0.1:5317` on the host** — loopback-only until authentication
-  lands (part 2). Widening it is a recorded security decision, never a config default.
+- The host publish is **`${AGENTHQ_BIND:-127.0.0.1}:5317`**. The default host bind is loopback.
+  Widening `AGENTHQ_BIND` past loopback is a recorded security decision and requires identities
+  ([below](#identities-and-authentication)), never a config default. Authentication is live:
+  a request that does not arrive as loopback needs a bearer or cookie. A Docker-published host
+  port typically arrives from the bridge and is **not** loopback-trusted even when the host
+  bind is `127.0.0.1`.
 - No ZCode integration inside the container: the provider degrades to `missing` by design
-  (repositories and sessions arrive via spokes from part 4 onward).
+  (repositories and sessions arrive via spokes).
 - A failed health wait rolls the stack back (`compose down`, volumes untouched) and the
   script exits non-zero: a deploy that rolled back is not a deploy.
 - SIGTERM gets a 10 s grace period (`stop_grace_period`); the host drains and exits 0.
@@ -206,7 +208,7 @@ session cookie on every route — REST, SSE, MCP and static UI alike. Endpoint r
 On first start with both set:
 
 ```bash
-AGENTHQ_ADMIN_USER=andy AGENTHQ_ADMIN_PASSWORD=…   # compose: put them in the stack env
+AGENTHQ_ADMIN_USER=<admin-user> AGENTHQ_ADMIN_PASSWORD=<admin-password>   # compose: put them in the stack env
 ```
 
 the admin identity is created **before the port opens**. Later starts with the same variables
@@ -234,16 +236,15 @@ risk for a LAN with named principals; revisit if exposure widens beyond the exte
 source inside ten minutes arm a five-minute per-source login backoff (`429 rate_limited`); the
 rate limit is in-process — a restart clears the backoff window, the audit rows persist.
 
-### The external access point (Linda V1) — a recorded security decision
+### The external access point — a recorded security decision
 
-The external MCP point is **deliberate and recorded, never a config default**: an edge vhost in
-nastv's edge config (candidate: the nastv-external NAS edge, which sits LAN-adjacent to builds —
-see nastv `AGENTS.infrastructure.md`) proxies TLS to the hub's `/auth/login` and `/mcp` only,
-presenting the shared `X-AgentHQ-Edge` secret the hub demands before trusting the forwarding.
+An external MCP point is **deliberate and recorded, never a config default**. A reverse proxy
+may forward TLS to the hub's `/auth/login` and `/mcp` only, presenting the shared
+`X-AgentHQ-Edge` secret the hub demands before trusting the forwarding (`AGENTHQ_EDGE_TOKEN`).
 The hub answers **404, not 401**, for every other path through the edge — a remote caller cannot
-confirm which surfaces exist. Prerequisites before standing it up: Linda V1's placement probe
-(where she actually runs and that she can reach the edge host), Andy's explicit approval
-(widening exposure is a security decision), and the hub bind widened from loopback on builds.
+confirm which surfaces exist. Prerequisites: identities exist, widening the bind is an explicit
+operator decision, and the edge secret is set. Standing up a public hub hostname is outside
+this documentation's install path.
 
 ## Security and limits
 

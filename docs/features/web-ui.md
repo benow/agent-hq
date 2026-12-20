@@ -1,6 +1,12 @@
 # Web UI
 
-Open <http://127.0.0.1:5317/>. The UI is one page: a **Build** panel (six named lease
+**First open.** On the laptop shape, open <http://127.0.0.1:5317/> — loopback is trusted, so
+the board appears with no login. When the bind is **not** loopback, or the request arrives on
+a Docker-published port (typically not loopback-trusted), an anonymous browser is redirected
+to `/login`. Sign in with an identity; the session is a cookie. After sign-in you get the
+same board.
+
+The UI is one page: a **Build** panel (six named lease
 holders with since-when and PID liveness, `nastv-it` stack SHA, current step, recent
 durations, open build-system problems), a plans table, a plan fly-out, and an
 activity panel. It is plain HTML, CSS and JavaScript served from
@@ -127,7 +133,7 @@ These are deliberate and should survive future changes:
 To exercise the table without agents:
 
 ```bash
-scripts/seed-demo.sh /tmp/demo-repo
+scripts/seed-demo.sh /path/to/a/scratch-repo
 ```
 
 Registers a repository and creates plans in several states, driving the transitions through the
@@ -140,3 +146,4 @@ Re-running is idempotent.
 - [API reference](api.md) — every endpoint the UI calls
 - [Events](events.md) — the stream the table and the activity panel follow
 - [Plan lifecycle](plan-lifecycle.md) — the states the action menu mirrors
+- [Basic usage](../usage.md) — the first hour after install

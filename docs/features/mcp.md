@@ -19,8 +19,10 @@ in full in the `get_guide` tool.
 
 ## Connecting
 
-Add Agent HQ to your MCP client's server list. The reference client is OpenClaw, which reads
-`mcp.servers` from its configuration; any MCP client that supports streamable HTTP works.
+Add Agent HQ to your MCP client's server list. Any MCP client that supports streamable HTTP
+works.
+
+**Loopback** (laptop shape, request actually arrives as loopback) may omit credentials:
 
 ```json
 {
@@ -35,8 +37,27 @@ Add Agent HQ to your MCP client's server list. The reference client is OpenClaw,
 }
 ```
 
-There is no authentication: Agent HQ binds to loopback only. Do not expose `/mcp` beyond the
-machine without putting an authenticated reverse proxy in front of it — see
+**Off loopback** — a widened bind, a LAN address, or a Docker-published host port — MCP needs
+the `agent` or `admin` role. Send a bearer:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "agent-hq": {
+        "type": "http",
+        "url": "http://127.0.0.1:5317/mcp",
+        "headers": {
+          "Authorization": "Bearer <token>"
+        }
+      }
+    }
+  }
+}
+```
+
+Obtain `<token>` from `POST /auth/login`. Anonymous MCP off loopback is `401`. See
+[Authentication](api.md#authentication) and
 [Security and limits](../operations.md#security-and-limits).
 
 ## The tools
@@ -60,6 +81,30 @@ machine without putting an authenticated reverse proxy in front of it — see
 | `get_session_digest` | Deterministic markdown digest of one session |
 | `get_session_messages` | Filtered message delta for one session |
 | `get_guide` | The full playbook as text |
+
+`list_plans` and `list_lessons` are on the tool list; prefer `get_overview` plus `read_plan` when
+you need a reliable picture.
+
+### Exchange tools
+
+Exchange is the addressed conversation store. These 13 tools wrap the same service as REST
+`/exchange/…`. Details: [Exchange](exchange.md).
+
+| Tool | Purpose |
+|---|---|
+| `exchange_post` | Post a question, message, file, or status to a recipient |
+| `exchange_get` | Fetch one item in full, body included |
+| `exchange_list_inbox` | A consumer's inbox |
+| `exchange_list_open` | Operator view of open questions |
+| `exchange_claim` | Claim a role-addressed question so only that session answers it |
+| `exchange_reply` | Answer a question (or reply again in its thread) |
+| `exchange_ack` | Acknowledge an item or an answered thread |
+| `exchange_kill` | Kill a live thread (operator only) |
+| `exchange_watch` | Catch-up poll of Exchange events after a sequence number |
+| `exchange_presence` | Heartbeat for a push/pull consumer |
+| `exchange_cursor` | Advance or clear a consumer's stored Exchange cursor |
+| `exchange_upload` | How to upload blob bytes on the HTTP route |
+| `exchange_download` | Blob download URL, content type, and hash |
 
 Every tool's description carries its own contract, so a client that shows only the tool surface
 still has a usable interface.
@@ -181,5 +226,6 @@ the workspace `AGENTS.md` saying the tools are self-describing and to orient wit
 ## See also
 
 - [API reference](api.md) — the REST equivalents of every tool
+- [Exchange](exchange.md) — inbox, claim, reply, blobs
 - [Sessions](sessions.md#digests-the-reading-model-for-a-project-manager) — what a digest contains
 - [Plan lifecycle](plan-lifecycle.md) — the rules `update_plan_status` enforces
