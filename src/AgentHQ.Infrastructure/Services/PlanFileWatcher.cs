@@ -223,7 +223,7 @@ public sealed class PlanDirWatcher : IDisposable
     /// fallback, unlike <see cref="MatchPlan"/>: an unregistered file whose name coincides
     /// with a registered row's filename elsewhere in the tree must still be adoptable.</summary>
     private static bool IsRegisteredAt(IReadOnlyList<PlanRow> all, string fullPath) =>
-        all.Any(p => string.Equals(p.FilePath, fullPath, StringComparison.OrdinalIgnoreCase));
+        all.Any(p => PlanPathHolders.Same(p.FilePath, fullPath));
 
     /// <summary>
     /// Within a plan directory (a direct subdirectory of the plans directory that is not

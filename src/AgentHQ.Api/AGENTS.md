@@ -51,7 +51,8 @@ Behaviour is documented in [docs/features/api.md](../../docs/features/api.md),
   `close_archived_plan`: archive gate, re-point, mark done). All call `PlanService` /
   `FleetService`; never update a store directly from an endpoint.
   `POST /plans/{id}/retire-duplicate` (MCP `retire_duplicate_holder`) deletes a watcher
-  duplicate that holds an archive path; it does not move status.
+  duplicate (`{slug}-N`) on an archive path, or on a live path the canonical row still
+  owns; it does not move status.
 - `PATCH /plans/{id}/status` with `blocked` toggles the orthogonal flag instead of moving the
   lifecycle. The two modes are mutually exclusive in one request.
 - Inputs are nullable record parameters bound from the body; missing fields are legitimate. Validate

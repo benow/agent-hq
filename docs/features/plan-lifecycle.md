@@ -161,7 +161,7 @@ never parses prose into decisions.
 | `POST /plans/{id}/commands` | The browser | `andy` |
 | `PATCH /plans/{id}/status`, MCP `update_plan_status` | The project-manager agent, or recovery | `openclaw` (or the session you name) |
 | `POST /plans/{id}/close-archived`, MCP `close_archived_plan` | Closing a plan whose file is already archived | `openclaw` (or the session you name) |
-| `POST /plans/{id}/retire-duplicate`, MCP `retire_duplicate_holder` | Deleting a watcher duplicate that holds an archive path | `openclaw` (or the session you name) |
+| `POST /plans/{id}/retire-duplicate`, MCP `retire_duplicate_holder` | Deleting a watcher duplicate (`{slug}-N`) on an archive path, or on a live path the canonical row still owns | `openclaw` (or the session you name) |
 
 The first three run through the same service and enforce the same state machine. A browser
 action is even recorded under its equivalent command name (`PATCH:/verify`), so reading the
@@ -176,7 +176,9 @@ history `command = close_archived_plan`. Spoke-owned plans are routed to the own
 
 If a watcher-created duplicate (`{slug}-2`) already holds the archive path, close refuses.
 `retire_duplicate_holder` deletes that extra registration and keeps the file; then the
-close can finish the canonical row. Retire is not a lifecycle move.
+close can finish the canonical row. The same tool retires a live-path `{slug}-N` holder
+when the canonical row still owns that path; the canonical status is left unchanged.
+Retire is not a lifecycle move.
 
 ### The short-cut entry
 

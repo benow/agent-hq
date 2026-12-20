@@ -73,7 +73,7 @@ Obtain `<token>` from `POST /auth/login`. Anonymous MCP off loopback is `401`. S
 | `read_plan` | One plan (hub-local or spoke-projected): metadata, progress, content, transition history, dependencies |
 | `update_plan_status` | Manual/fallback transition (the same lifecycle rules as `/plan` commands); spoke-projected plans route the equivalent `/plan` command to the owning spoke |
 | `close_archived_plan` | Close a plan whose file is already in `docs/plans/done/` or `docs/plans/archive/`: re-point the registration and mark `done`. Refuses a live file, active work, and abandoned rows. `update_plan_status` cannot jump `submitted → done`. Spoke-projected plans route to the owning spoke |
-| `retire_duplicate_holder` | Delete a watcher-created duplicate row (`{slug}-N`) that holds an archive path, keeping the file, so `close_archived_plan` can finish the canonical row. Refuses a genuine plan and a live path. Spoke-projected plans route to the owning spoke |
+| `retire_duplicate_holder` | Delete a watcher-created duplicate row (`{slug}-N`), keeping the file. An archive-path holder unblocks `close_archived_plan`. A live-path holder is retired only when the canonical row still owns that same path; the canonical status is left unchanged. Refuses a genuine plan. Spoke-projected plans route to the owning spoke |
 | `update_plan` | Set priority, or manually link the implementing session (the fallback for missed hooks); spoke-projected plans route to the owning spoke |
 | `list_lessons` | Parsed `docs/plans/lessons.md` entries for a repository (hub-local or spoke-projected) — consult when drafting verification criteria |
 | `list_repositories` | Registered repositories, hub-local and spoke-owned claims in one list (`worker` names the owning spoke) |

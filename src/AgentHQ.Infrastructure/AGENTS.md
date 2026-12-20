@@ -144,6 +144,8 @@ a duplicate event (missed NoteSelfWrite) or a lost external edit (skipped hash u
   already registered is **not** adopted: if the live file is gone the canonical row is
   re-pointed; if the live file remains the copy is left alone. Adopting it used to insert
   `{slug}-2` and then `close_archived_plan` refused because that duplicate held the path.
+  A live file whose canonical slug already owns that path is not adopted again: a second
+  insert used to register `{slug}-2` on the same live file.
 - **`StampTimesAsync` on `IPlanStore`** (both dialects; `LEAST` in Pg) is the shared mtime
   backdate — the adopt CLI and the watcher path call the same SQL. Never copy the
   `MIN(created_at, @mtimeMs)` shape again.
@@ -163,7 +165,9 @@ specific project roots, not a home directory.
   Close-archived re-points first, then records `from → done` with command `close_archived_plan`.
   It uses `ListAsync` for the holder check (not `FindByFilePathAsync`).
   `RetireDuplicateHolderAsync` (MCP `retire_duplicate_holder`) deletes a numeric-suffix
-  duplicate that holds an archive path; it is a registration delete, not a lifecycle move.
+  duplicate on an archive path, or on a live path the canonical row still owns; it is a
+  registration delete, not a lifecycle move. `FindByFilePathAsync` returns the canonical
+  holder when two rows share a path and does not throw.
 - **`ApplyCommandByFileAsync` is the shared resolution path** for the hook feed and the UI: it
   resolves the file argument, and for work commands falls back to the calling session's repository
   before giving up. Ambiguity is an error with a count, never a guess.

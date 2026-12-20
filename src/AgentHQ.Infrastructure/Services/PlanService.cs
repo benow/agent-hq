@@ -1,4 +1,5 @@
 using AgentHQ.Models;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using AgentHQ.Core.Events;
 using AgentHQ.Core.Plans;
@@ -36,6 +37,7 @@ public sealed class PlanService
     private readonly IEventStore _events;
     private readonly Serilog.ILogger _log;
     private readonly Dictionary<string, PlanDirWatcher> _watchers = new();
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _pathGates = new(StringComparer.Ordinal);
 
     public PlanService(IPlanStore plans, IRepositoryStore repositories, IEventStore events,
         Serilog.ILogger? logger = null)
@@ -124,6 +126,21 @@ public sealed class PlanService
                     .FirstOrDefault() ?? target
                 : target;
             if (await _plans.FindByFilePathAsync(repo.Id, file) is not null) return;
+            // A live file whose canonical slug is already registered at this path is already
+            // owned. Adopting it used to insert `{slug}-2` as a second holder of the same file.
+            var liveSlug = PlanSlug.Normalize(Path.GetFileNameWithoutExtension(file));
+            if (!string.IsNullOrWhiteSpace(liveSlug))
+            {
+                var liveCanonical = all.FirstOrDefault(p =>
+                    string.Equals(p.Slug, liveSlug, StringComparison.Ordinal));
+                if (liveCanonical is not null && PlanPathHolders.Same(liveCanonical.FilePath, file))
+                {
+                    _log.Information(
+                        "watcher skipped adopting {File}: canonical plan {Slug} already owns that live path",
+                        file, liveCanonical.Slug);
+                    return;
+                }
+            }
             // An archive copy of a plan that is already registered (typically still pointing
             // at the live path, or already re-pointed) is a move, not a new plan. Adopting it
             // used to insert `{slug}-2` and then block close_archived_plan on the holder.
@@ -354,70 +371,125 @@ public sealed class PlanService
                 $"no file at {target} — draft the plan file first, then register it (submit creates its own file; adopt does not)",
                 nameof(path));
 
-        var holder = await _plans.FindByFilePathAsync(repo.Id, target);
-        if (holder is not null) return (holder, Array.Empty<string>(), true);
-
-        var (chosen, slugWarning) = await ChooseSlugAsync(repo, name, slug);
-        var markdown = await File.ReadAllTextAsync(target);
-        var all = await _plans.ListAsync(repoId: repo.Id);
-        var targetDir = Path.GetDirectoryName(target)!;
-        // The aggregator rule, evaluated with this file virtually included: a file in a plan
-        // directory aggregates the directory when it is alphabetically first there (the
-        // 00-OVERVIEW.md convention); any other registered file tracks only itself.
-        var isAggregator = PlanDirWatcher.AggregatorIn(
-            all.Append(new PlanRow { Id = "new", FilePath = target }).ToList(), targetDir, plansDir)?.FilePath == target;
-        string hash;
-        PlanProgress progress;
-        if (isAggregator)
-        {
-            var state = await PlanDirWatcher.DirectoryStateAsync(targetDir, all, target);
-            hash = state.Hash;
-            progress = state.Progress;
-        }
-        else
-        {
-            hash = PlanDirWatcher.ContentHash(markdown);
-            progress = PlanDocument.Progress(markdown);
-        }
-        var plan = new PlanRow
-        {
-            Id = Guid.NewGuid().ToString(),
-            Slug = chosen,
-            Name = name,
-            RepositoryId = repo.Id,
-            FilePath = target,
-            Status = PlanStatus.Submitted.Code(),
-            ContentHash = hash,
-            Checked = progress.Checked,
-            Total = progress.Total,
-            CreatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-        };
+        var gate = GateFor(repo.Id, target);
+        await gate.WaitAsync();
         try
         {
-            await _plans.InsertAsync(plan);
+            var holder = await _plans.FindByFilePathAsync(repo.Id, target);
+            if (holder is not null) return (holder, Array.Empty<string>(), true);
+
+            var (chosen, slugWarning) = await ChooseSlugAsync(repo, name, slug);
+            // A second adopt of a live file whose canonical slug is already taken used to
+            // suffix `{slug}-2` and insert a second holder of the same path. Return the
+            // existing owner instead.
+            if (slugWarning is not null)
+            {
+                var requested = PlanSlug.Normalize(name);
+                if (requested.Length == 0) requested = "plan";
+                var canonical = await _plans.GetBySlugAsync(repo.Id, requested);
+                if (canonical is not null && PlanPathHolders.Same(canonical.FilePath, target))
+                {
+                    _log.Information(
+                        "register skipped for {File}: canonical plan {Slug} already owns that live path",
+                        target, canonical.Slug);
+                    return (canonical, Array.Empty<string>(), true);
+                }
+            }
+
+            var markdown = await File.ReadAllTextAsync(target);
+            var all = await _plans.ListAsync(repoId: repo.Id);
+            var targetDir = Path.GetDirectoryName(target)!;
+            // The aggregator rule, evaluated with this file virtually included: a file in a plan
+            // directory aggregates the directory when it is alphabetically first there (the
+            // 00-OVERVIEW.md convention); any other registered file tracks only itself.
+            var isAggregator = PlanDirWatcher.AggregatorIn(
+                all.Append(new PlanRow { Id = "new", FilePath = target }).ToList(), targetDir, plansDir)?.FilePath == target;
+            string hash;
+            PlanProgress progress;
+            if (isAggregator)
+            {
+                var state = await PlanDirWatcher.DirectoryStateAsync(targetDir, all, target);
+                hash = state.Hash;
+                progress = state.Progress;
+            }
+            else
+            {
+                hash = PlanDirWatcher.ContentHash(markdown);
+                progress = PlanDocument.Progress(markdown);
+            }
+            var plan = new PlanRow
+            {
+                Id = Guid.NewGuid().ToString(),
+                Slug = chosen,
+                Name = name,
+                RepositoryId = repo.Id,
+                FilePath = target,
+                Status = PlanStatus.Submitted.Code(),
+                ContentHash = hash,
+                Checked = progress.Checked,
+                Total = progress.Total,
+                CreatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            };
+            try
+            {
+                await _plans.InsertAsync(plan);
+            }
+            catch (Exception ex) when (IsUniqueConstraint(ex))
+            {
+                // Unique (repository_id, slug): a concurrent adopt of the same file. The path
+                // owner is the registration; a suffix insert is the duplicate this path refuses.
+                var raced = await _plans.FindByFilePathAsync(repo.Id, target);
+                if (raced is not null)
+                {
+                    _log.Warning(ex,
+                        "register of {File} lost a unique-slug race; returning existing holder {Slug}",
+                        target, raced.Slug);
+                    return (raced, Array.Empty<string>(), true);
+                }
+                if (slug is not null && await _plans.SlugTakenAsync(repo.Id, chosen))
+                    throw new SlugTakenException(chosen);
+                throw;
+            }
+            var after = await _plans.FindByFilePathAsync(repo.Id, target);
+            if (after is not null && after.Id != plan.Id)
+            {
+                await _plans.DeleteAsync(plan.Id);
+                _log.Warning(
+                    "register of {File} inserted {Slug} beside existing holder {Holder}; removed the extra row",
+                    target, plan.Slug, after.Slug);
+                return (after, Array.Empty<string>(), true);
+            }
+            var warnings = PlanDocument.MissingSections(markdown)
+                .Select(s => $"plan is missing the '{s}' section (soft validation)")
+                .ToList();
+            var slugWarningFull = slugWarning is null ? null : $"{slugWarning} ({target})";
+            if (slugWarningFull is not null) warnings.Add(slugWarningFull);
+            await _events.AppendAsync(EventTypes.PlanCreated, new
+            {
+                planId = plan.Id, slug = chosen, name, repositoryId = repo.Id, status = plan.Status,
+                progress = new { checkedCount = progress.Checked, total = progress.Total }, registeredFrom = target,
+                slugWarning = slugWarningFull
+            });
+            _log.Information("plan {Slug} registered from existing file {File} in {Repo}", chosen, target, repo.Id);
+            await RefreshPlanDirectoryAsync(repo, targetDir, plan.Id);
+            return (plan, warnings, false);
         }
-        catch (Microsoft.Data.Sqlite.SqliteException) when (slug is not null)
+        finally
         {
-            if (_plans.SlugTakenAsync(repo.Id, chosen).GetAwaiter().GetResult())
-                throw new SlugTakenException(chosen);
-            throw;
+            gate.Release();
         }
-        var warnings = PlanDocument.MissingSections(markdown)
-            .Select(s => $"plan is missing the '{s}' section (soft validation)")
-            .ToList();
-        var slugWarningFull = slugWarning is null ? null : $"{slugWarning} ({target})";
-        if (slugWarningFull is not null) warnings.Add(slugWarningFull);
-        await _events.AppendAsync(EventTypes.PlanCreated, new
-        {
-            planId = plan.Id, slug = chosen, name, repositoryId = repo.Id, status = plan.Status,
-            progress = new { checkedCount = progress.Checked, total = progress.Total }, registeredFrom = target,
-            slugWarning = slugWarningFull
-        });
-        _log.Information("plan {Slug} registered from existing file {File} in {Repo}", chosen, target, repo.Id);
-        await RefreshPlanDirectoryAsync(repo, targetDir, plan.Id);
-        return (plan, warnings, false);
     }
+
+    private SemaphoreSlim GateFor(string repositoryId, string filePath) =>
+        _pathGates.GetOrAdd(repositoryId + "\n" + PlanPathHolders.Normalize(filePath),
+            _ => new SemaphoreSlim(1, 1));
+
+    private static bool IsUniqueConstraint(Exception ex) =>
+        ex is Microsoft.Data.Sqlite.SqliteException sqlite
+            && sqlite.SqliteErrorCode == 19
+            && sqlite.Message.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase)
+        || ex is Npgsql.PostgresException pg && pg.SqlState == "23505";
 
     /// <summary>
     /// A registration in a plan directory can change which row aggregates the directory (and
@@ -647,10 +719,11 @@ public sealed class PlanService
     }
 
     /// <summary>
-    /// Deletes a watcher-created duplicate registration so <see cref="CloseArchivedAsync"/>
-    /// can re-point the canonical row. The file on disk is never touched. The holder must
-    /// be a numeric-suffix slug of a canonical row in the same repository, share that
-    /// plan's basename, and sit on an archived path. A genuine second plan is refused.
+    /// Deletes a watcher-created duplicate registration. The file on disk is never touched.
+    /// The holder must be a numeric-suffix slug of a canonical row in the same repository
+    /// and share that plan's basename. Archive-path holders keep the close_archived_plan
+    /// path free. A live-path holder is retired only when the canonical row still owns
+    /// that same path. A genuine second plan is refused.
     /// </summary>
     public async Task<TransitionOutcome> RetireDuplicateHolderAsync(PlanRow holder,
         string? canonicalPlanId, string actor)
@@ -695,12 +768,16 @@ public sealed class PlanService
         var plansDir = Path.GetFullPath(Path.Combine(repo.RootPath, repo.PlansDir))
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var holderPath = Path.GetFullPath(holder.FilePath);
-        if (!IsUnder(holderPath, plansDir)
-            || !ArchivedPlanPath.IsArchivedRelativeToPlansDir(Path.GetRelativePath(plansDir, holderPath)))
+        var archived = IsUnder(holderPath, plansDir)
+            && ArchivedPlanPath.IsArchivedRelativeToPlansDir(Path.GetRelativePath(plansDir, holderPath));
+        var liveDuplicate = PlanPathHolders.Same(holder.FilePath, canonical.FilePath)
+            && IsUnder(holderPath, plansDir)
+            && !archived;
+        if (!archived && !liveDuplicate)
             return Fail(holder,
-                $"duplicate holder '{holder.Slug}' is not registered under {repo.PlansDir}/done/ or {repo.PlansDir}/archive/");
+                $"duplicate holder '{holder.Slug}' is not an archive-path holder and does not share the canonical live path {canonical.FilePath}");
 
-        if (ArchivedPlanPath.IsActiveWork(PlanStatusCodes.FromCode(holder.Status)))
+        if (archived && ArchivedPlanPath.IsActiveWork(PlanStatusCodes.FromCode(holder.Status)))
             return Fail(holder, $"duplicate holder '{holder.Slug}' is {holder.Status}; retire never deletes active work");
 
         var deleted = await DeleteAsync(holder, actor);

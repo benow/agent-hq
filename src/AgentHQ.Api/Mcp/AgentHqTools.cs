@@ -222,7 +222,7 @@ public static class AgentHqTools
         };
     }
 
-    [McpServerTool, Description("Retire a watcher-created duplicate plan row that holds an archive path, so close_archived_plan can finish the canonical row. Deletes the duplicate registration and keeps the file. Refuses a genuine plan (slug must be canonical-N), a live (non-archive) path, and active work. planId is the duplicate holder. canonicalPlanId = \"\" discovers the canonical slug by stripping the -N suffix. sessionId/by/note use \"\" for not supplied. Hub-local plans apply immediately; spoke-projected plans are routed to the owning spoke and return routed=true. Then call close_archived_plan on the canonical plan.")]
+    [McpServerTool, Description("Retire a watcher-created duplicate plan row ({slug}-N). Deletes the duplicate registration and keeps the file. Archive-path holders unblock close_archived_plan. A live-path holder is retired only when the canonical row still owns that same path; the canonical row is left unchanged. Refuses a genuine plan (slug must be canonical-N). Archive-path retire still refuses active work. planId is the duplicate holder. canonicalPlanId = \"\" discovers the canonical slug by stripping the -N suffix. sessionId/by/note use \"\" for not supplied. Hub-local plans apply immediately; spoke-projected plans are routed to the owning spoke and return routed=true. After an archive-path retire, call close_archived_plan on the canonical plan.")]
     public static async Task<object> RetireDuplicateHolder(string planId, string canonicalPlanId,
         string sessionId, string by, string note, FleetService fleet,
         Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
@@ -241,7 +241,7 @@ public static class AgentHqTools
             return new
             {
                 ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
-                note = "the owning spoke deletes the duplicate registration and keeps the file; then close_archived_plan the canonical row"
+                note = "the owning spoke deletes the duplicate registration and keeps the file; a live-path canonical row stays as it is, and an archive-path canonical row still needs close_archived_plan"
             };
         return new
         {
@@ -355,7 +355,9 @@ public static class AgentHqTools
         or docs/plans/archive/ is closed with close_archived_plan (re-points the registration
         and marks done); update_plan_status cannot jump submitted → done. If close_archived_plan
         refuses because another row already holds the archive path, retire that duplicate with
-        retire_duplicate_holder, then retry the close. Blocked is an
+        retire_duplicate_holder, then retry the close. A live-path {slug}-N holder whose
+        canonical row still owns the same path is also retired with retire_duplicate_holder;
+        leave the canonical row in its current status. Blocked is an
         orthogonal flag: blocked=true is the needs-attention queue — surface blocked plans
         with their reasons; that is your primary herding trigger.
 

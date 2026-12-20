@@ -1,4 +1,6 @@
 using AgentHQ.Core.Plans;
+using AgentHQ.Infrastructure.Stores;
+using AgentHQ.Models;
 using Xunit;
 
 namespace AgentHQ.Tests;
@@ -301,4 +303,23 @@ public class DuplicatePlanHolderSlugTests
     [InlineData("foo-02", null)]
     public void CanonicalSlugStripsNumericSuffix(string holder, string? expected) =>
         Assert.Equal(expected, DuplicatePlanHolder.CanonicalSlugOf(holder));
+}
+
+public class PlanPathHoldersTests
+{
+    [Fact]
+    public void CanonicalPrefersBasenameSlugWhenTwoRowsShareAPath()
+    {
+        var path = "/tmp/repo/docs/plans/streaming-egress-hygiene.md";
+        var canonical = new PlanRow
+        {
+            Id = "canon", Slug = "streaming-egress-hygiene", FilePath = path, CreatedAt = 2
+        };
+        var dup = new PlanRow
+        {
+            Id = "dup", Slug = "streaming-egress-hygiene-2", FilePath = path, CreatedAt = 1
+        };
+        var picked = PlanPathHolders.Canonical([dup, canonical]);
+        Assert.Equal("canon", picked!.Id);
+    }
 }

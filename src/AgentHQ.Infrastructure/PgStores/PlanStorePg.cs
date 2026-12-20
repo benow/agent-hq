@@ -94,9 +94,11 @@ public sealed class PlanStorePg(AgentHqPgDb db) : IPlanStore
     public async Task<PlanRow?> FindByFilePathAsync(string repositoryId, string filePath)
     {
         await using var conn = await db.OpenAsync();
-        return await conn.QuerySingleOrDefaultAsync<PlanRow>(
-            "SELECT " + Columns.Plan + " FROM plans WHERE repository_id = @repositoryId AND file_path = @filePath",
-            new { repositoryId, filePath });
+        var rows = (await conn.QueryAsync<PlanRow>(
+            "SELECT " + Columns.Plan + " FROM plans WHERE repository_id = @repositoryId",
+            new { repositoryId })).ToList();
+        var holders = rows.Where(r => PlanPathHolders.Same(r.FilePath, filePath)).ToList();
+        return PlanPathHolders.Canonical(holders);
     }
 
     public async Task<PlanRow?> RepointAsync(string id, string filePath, string contentHash, PlanProgress progress)
