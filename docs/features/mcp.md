@@ -38,7 +38,7 @@ works.
 ```
 
 **Off loopback** — a widened bind, a LAN address, or a Docker-published host port — MCP needs
-the `agent` or `admin` role. Send a bearer:
+the `agent` or `admin` role. Send the header `Authorization: Bearer <token>`:
 
 ```json
 {
