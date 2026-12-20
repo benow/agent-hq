@@ -2,6 +2,7 @@
 artifacts/
 .playwright-mcp/
 AGENTS.user.md
+.scratch/
 
 # Local cleanup for stale exchange-plan rows registered before the file was renamed (see
 # docs/plans/conversation-enhancements-etc.md, D11); remove once POST /plans honours a slug.

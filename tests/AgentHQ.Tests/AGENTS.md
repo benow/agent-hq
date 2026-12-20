@@ -9,6 +9,9 @@ xUnit, one assembly. `dotnet test` is the gate for every change.
   class ~5 s once built; a bare `dotnet test` pays a rebuild plus host startup on every call.
 - **Never pipe test output** (`| tail`, `| tee`): a CLR-aborted testhost can orphan the pipe and
   wedge the pipeline for minutes while doing no work. Redirect to a file; `scripts/test.sh` does.
+  Suite logs go to `<HQ repo>/.scratch/test-logs` on the tree that ran the script (override
+  `AGENTHQ_TEST_LOG_DIR` only when that path is disk-backed and not on the RAM temp mount). The script
+  prunes that directory at start (7 days, then cap 20) and logs `pruned=N kept=M dir=...`.
   It also bounds runs with `timeout --kill-after` and retries the documented `0x80131506`
   first-run abort once.
 - **Always rebuild before a `--no-build` run** that follows a code edit — a stale DLL
