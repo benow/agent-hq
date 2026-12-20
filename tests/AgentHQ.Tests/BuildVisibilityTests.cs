@@ -200,6 +200,191 @@ public class BuildVisibilityTests(AgentHQApp app) : IClassFixture<AgentHQApp>
     }
 
     [Fact]
+    public async Task Phantom_Wait_Past_Deadline_Is_Not_Listed()
+    {
+        var session = "phantom-" + Guid.NewGuid().ToString("N")[..8];
+        var resource = "uat-it-2";
+        var oldTs = DateTimeOffset.UtcNow.AddSeconds(-(BuildService.OpenStartMaxAgeSeconds + 30)).ToUnixTimeMilliseconds();
+        await PostEvent("lease-wait", "start", durationMs: null, skipped: false,
+            session: session, resource: resource, ts: oldTs);
+        await PostEmptyHoldersSnapshot();
+
+        var status = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        Assert.DoesNotContain(status.GetProperty("waiters").EnumerateArray(),
+            w => w.GetProperty("session").GetString() == session
+                 && w.GetProperty("resource").GetString() == resource);
+        if (status.GetProperty("currentStep").ValueKind == JsonValueKind.Object)
+            Assert.NotEqual(session, status.GetProperty("currentStep").GetProperty("session").GetString());
+    }
+
+    [Fact]
+    public async Task Live_Wait_Younger_Than_Deadline_Still_Lists_Without_Holder()
+    {
+        var session = "livewait-" + Guid.NewGuid().ToString("N")[..8];
+        var resource = "uat-image-build";
+        var youngTs = DateTimeOffset.UtcNow.AddSeconds(-30).ToUnixTimeMilliseconds();
+        await PostEmptyHoldersSnapshot();
+        await PostEvent("lease-wait", "start", durationMs: null, skipped: false,
+            session: session, resource: resource, ts: youngTs);
+
+        var status = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        Assert.Contains(status.GetProperty("waiters").EnumerateArray(),
+            w => w.GetProperty("session").GetString() == session
+                 && w.GetProperty("resource").GetString() == resource);
+
+        await PostEvent("lease-wait", "end", durationMs: 30_000, skipped: false,
+            session: session, resource: resource);
+    }
+
+    [Fact]
+    public async Task Acquire_End_On_Other_Resource_Does_Not_Close_Stuck_Acquire()
+    {
+        var session = "pair-" + Guid.NewGuid().ToString("N")[..8];
+        var stuckTs = DateTimeOffset.UtcNow.AddSeconds(-20).ToUnixTimeMilliseconds();
+        await PostEvent("lease-acquire", "start", durationMs: null, skipped: false,
+            session: session, resource: "testdb-budget", ts: stuckTs);
+        await PostEvent("lease-acquire", "start", durationMs: null, skipped: false,
+            session: session, resource: "uat-it-2");
+        await PostEvent("lease-acquire", "end", durationMs: 15, skipped: false,
+            session: session, resource: "uat-it-2");
+
+        var status = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        var current = status.GetProperty("currentStep");
+        Assert.Equal(JsonValueKind.Object, current.ValueKind);
+        Assert.Equal("lease-acquire", current.GetProperty("step").GetString());
+        Assert.Equal(session, current.GetProperty("session").GetString());
+        Assert.Equal("testdb-budget", current.GetProperty("resource").GetString());
+
+        await PostEvent("lease-acquire", "end", durationMs: 25, skipped: false,
+            session: session, resource: "testdb-budget");
+    }
+
+    [Fact]
+    public async Task Fifo_One_End_Leaves_Newer_Same_Key_Start_Open()
+    {
+        var session = "fifo-" + Guid.NewGuid().ToString("N")[..8];
+        var resource = "tv";
+        var olderTs = DateTimeOffset.UtcNow.AddSeconds(-40).ToUnixTimeMilliseconds();
+        var newerTs = DateTimeOffset.UtcNow.AddSeconds(-10).ToUnixTimeMilliseconds();
+        await PostEvent("lease-acquire", "start", durationMs: null, skipped: false,
+            session: session, resource: resource, ts: olderTs);
+        await PostEvent("lease-acquire", "start", durationMs: null, skipped: false,
+            session: session, resource: resource, ts: newerTs);
+        await PostEvent("lease-acquire", "end", durationMs: 12, skipped: false,
+            session: session, resource: resource);
+
+        var status = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        var current = status.GetProperty("currentStep");
+        Assert.Equal(JsonValueKind.Object, current.ValueKind);
+        Assert.Equal(session, current.GetProperty("session").GetString());
+        Assert.Equal(resource, current.GetProperty("resource").GetString());
+        var startedAt = DateTimeOffset.Parse(current.GetProperty("startedAt").GetString()!);
+        Assert.True(startedAt.ToUnixTimeMilliseconds() >= newerTs - 5,
+            "newer same-key start must stay open after one end");
+
+        await PostEvent("lease-acquire", "end", durationMs: 20, skipped: false,
+            session: session, resource: resource);
+    }
+
+    [Fact]
+    public async Task Holder_Closes_Leftover_Acquire_Even_When_Pid_Dead()
+    {
+        var session = "holder-" + Guid.NewGuid().ToString("N")[..8];
+        var resource = "testdb-budget";
+        await PostEvent("lease-acquire", "start", durationMs: null, skipped: false,
+            session: session, resource: resource);
+        var body = "{\"leases\":{\"testdb-budget\":{\"holders\":[{\"session\":\"" + session
+                   + "\",\"host\":\"legion\",\"pid\":3152931,\"pidAlive\":false,\"acquiredAt\":1,\"units\":1}]}},"
+                   + "\"stack\":{\"up\":true,\"healthy\":true,\"buildSha\":\"holderclose\"}}";
+        var resp = await app.Client.PostAsync("/build/snapshot",
+            new StringContent(body, Encoding.UTF8, "application/json"));
+        resp.EnsureSuccessStatusCode();
+
+        var status = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        if (status.GetProperty("currentStep").ValueKind == JsonValueKind.Object)
+        {
+            var current = status.GetProperty("currentStep");
+            Assert.False(current.GetProperty("session").GetString() == session
+                         && current.GetProperty("resource").GetString() == resource,
+                "leftover acquire with a holder present must not stay currentStep");
+        }
+
+        await PostEvent("lease-acquire", "end", durationMs: 9, skipped: false,
+            session: session, resource: resource);
+    }
+
+    [Fact]
+    public async Task Live_Acquire_Without_Holder_Stays_CurrentStep()
+    {
+        var session = "liveacq-" + Guid.NewGuid().ToString("N")[..8];
+        var resource = "live-nas";
+        await PostEmptyHoldersSnapshot();
+        await PostEvent("lease-acquire", "start", durationMs: null, skipped: false,
+            session: session, resource: resource);
+
+        var status = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        var current = status.GetProperty("currentStep");
+        Assert.Equal(JsonValueKind.Object, current.ValueKind);
+        Assert.Equal("lease-acquire", current.GetProperty("step").GetString());
+        Assert.Equal(session, current.GetProperty("session").GetString());
+        Assert.Equal(resource, current.GetProperty("resource").GetString());
+
+        await PostEvent("lease-acquire", "end", durationMs: 8, skipped: false,
+            session: session, resource: resource);
+    }
+
+    [Fact]
+    public async Task InProgress_Slow_Clears_When_Open_Start_Gone()
+    {
+        var waitStep = "lease-wait";
+        var seedStep = "seed";
+        for (var i = 0; i < 3; i++)
+        {
+            await PostEvent(waitStep, "end", durationMs: 1000, skipped: false, session: "norm-wait");
+            await PostEvent(seedStep, "end", durationMs: 1000, skipped: false, session: "norm-seed");
+        }
+
+        var waitSession = "slowwait-" + Guid.NewGuid().ToString("N")[..8];
+        var waitTs = DateTimeOffset.UtcNow.AddMilliseconds(-200_000).ToUnixTimeMilliseconds();
+        await PostEvent(waitStep, "start", durationMs: null, skipped: false,
+            session: waitSession, resource: "uat-it", ts: waitTs);
+        var afterWait = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        var waitSlow = afterWait.GetProperty("problems").EnumerateArray()
+            .FirstOrDefault(p => p.GetProperty("fingerprint").GetString() == "build/lease-wait/slow");
+        Assert.Equal("build/lease-wait/slow", waitSlow.GetProperty("fingerprint").GetString());
+        Assert.Contains("inProgress=True", waitSlow.GetProperty("detail").GetString());
+
+        // Close with an inside-norm duration so a finished slow row is not filed.
+        await PostEvent(waitStep, "end", durationMs: 1000, skipped: false,
+            session: waitSession, resource: "uat-it");
+        var clearedWait = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        Assert.DoesNotContain(clearedWait.GetProperty("problems").EnumerateArray()
+                .Select(p => p.GetProperty("fingerprint").GetString()),
+            fp => fp == "build/lease-wait/slow");
+
+        var store = app.Get<AgentHQ.Infrastructure.Stores.IBuildStore>();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        await store.UpsertProblemAsync("build/seed/slow", "seed slower than recent norm",
+            "durationMs=90000 medianMs=1000 samples=3 inProgress=True", now);
+        var seedSession = "slowseed-" + Guid.NewGuid().ToString("N")[..8];
+        var seedTs = DateTimeOffset.UtcNow.AddSeconds(-(BuildService.OpenStartMaxAgeSeconds + 60)).ToUnixTimeMilliseconds();
+        await PostEvent(seedStep, "start", durationMs: null, skipped: false,
+            session: seedSession, ts: seedTs);
+        var afterSeed = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        Assert.DoesNotContain(afterSeed.GetProperty("problems").EnumerateArray()
+                .Select(p => p.GetProperty("fingerprint").GetString()),
+            fp => fp == "build/seed/slow");
+
+        await PostEvent(seedStep, "end", durationMs: 90_000, skipped: false, session: "norm-seed");
+        var finished = await app.Client.GetFromJsonAsync<JsonElement>("/build/problems");
+        var seedSlow = finished.EnumerateArray()
+            .FirstOrDefault(p => p.GetProperty("fingerprint").GetString() == "build/seed/slow");
+        Assert.Equal("build/seed/slow", seedSlow.GetProperty("fingerprint").GetString());
+        Assert.Contains("inProgress=False", seedSlow.GetProperty("detail").GetString());
+        Assert.Contains("durationMs=90000", seedSlow.GetProperty("detail").GetString());
+    }
+
+    [Fact]
     public async Task Mcp_Catalog_Includes_Build_Tools()
     {
         var transport = new HttpClientTransport(new HttpClientTransportOptions
@@ -217,19 +402,40 @@ public class BuildVisibilityTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         Assert.True(doc.RootElement.TryGetProperty("build", out _));
     }
 
-    private async Task PostEvent(string step, string phase, long? durationMs, bool skipped)
+    private async Task PostEvent(string step, string phase, long? durationMs, bool skipped,
+        string? session = null, string? resource = null, long? ts = null)
     {
         var payload = new Dictionary<string, object?>
         {
             ["step"] = step,
             ["phase"] = phase,
-            ["session"] = "build-test",
+            ["session"] = session ?? "build-test",
             ["host"] = "test",
             ["skipped"] = skipped
         };
         if (durationMs is not null) payload["durationMs"] = durationMs;
+        if (!string.IsNullOrEmpty(resource)) payload["resource"] = resource;
+        if (ts is not null) payload["ts"] = ts;
         var resp = await app.Client.PostAsJsonAsync("/build/events", payload);
         resp.EnsureSuccessStatusCode();
+    }
+
+    private async Task PostEmptyHoldersSnapshot()
+    {
+        var snap = new
+        {
+            leases = new Dictionary<string, object>
+            {
+                ["uat-it"] = new { holders = Array.Empty<object>() },
+                ["uat-it-2"] = new { holders = Array.Empty<object>() },
+                ["uat-image-build"] = new { holders = Array.Empty<object>() },
+                ["testdb-budget"] = new { holders = Array.Empty<object>() },
+                ["live-nas"] = new { holders = Array.Empty<object>() }
+            },
+            stack = new { up = true, healthy = true, buildSha = "empty-holders" }
+        };
+        var posted = await app.Client.PostAsJsonAsync("/build/snapshot", snap);
+        posted.EnsureSuccessStatusCode();
     }
 }
 

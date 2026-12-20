@@ -40,6 +40,7 @@ public interface IBuildStore
     Task InsertEventAsync(BuildStepEventRow row);
     Task<IReadOnlyList<BuildStepEventRow>> ListEventsAsync(string? step = null, int limit = 2000);
     Task<IReadOnlyList<BuildStepEventRow>> ListOpenStartsAsync();
+    Task ResolveFingerprintAsync(string fingerprint, long now);
     Task<IReadOnlyList<long>> SuccessfulDurationsAsync(string step, int take);
     Task<int> CountEventsForStepAsync(string step);
     Task PruneEventsAsync(long olderThanMs, int keepPerStep);

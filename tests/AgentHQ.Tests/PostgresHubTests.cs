@@ -228,4 +228,36 @@ public sealed class PostgresHubTests(PostgresFixture pg) : IClassFixture<Postgre
         Assert.True(await store.TrySaveResultAsync(commandId, true, null, "h", now + 122_000));
         Assert.Equal(0, await store.PendingCountAsync(worker.Id, now + 122_000));
     }
+
+    [SkippableFact]
+    public async Task Open_Starts_Pair_Fifo_By_Resource_On_Postgres()
+    {
+        var connStr = await pg.NewDatabaseAsync();
+        var app = await StartAppAsync(connStr);
+        var session = "pg-pair-" + Guid.NewGuid().ToString("N")[..8];
+        async Task Post(string phase, string resource, long? duration = null)
+        {
+            var payload = new Dictionary<string, object?>
+            {
+                ["step"] = "lease-acquire",
+                ["phase"] = phase,
+                ["session"] = session,
+                ["resource"] = resource,
+                ["host"] = "test"
+            };
+            if (duration is not null) payload["durationMs"] = duration;
+            var resp = await app.Client.PostAsJsonAsync("/build/events", payload);
+            resp.EnsureSuccessStatusCode();
+        }
+
+        await Post("start", "testdb-budget");
+        await Post("start", "uat-it-2");
+        await Post("end", "uat-it-2", 11);
+        var status = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        var current = status.GetProperty("currentStep");
+        Assert.Equal(JsonValueKind.Object, current.ValueKind);
+        Assert.Equal(session, current.GetProperty("session").GetString());
+        Assert.Equal("testdb-budget", current.GetProperty("resource").GetString());
+        await app.DisposeAsync();
+    }
 }

@@ -58,16 +58,22 @@ public sealed class BuildStore : IBuildStore
     public async Task<IReadOnlyList<BuildStepEventRow>> ListOpenStartsAsync()
     {
         await using var conn = _db.Open();
+        // Load pairing events and walk FIFO in C#. A NOT EXISTS "any later close"
+        // predicate, even with resource added, would let one end retire every
+        // earlier start of that key.
         var rows = await conn.QueryAsync<BuildStepEventRow>(
-            "SELECT " + EventCols + @" FROM build_step_events s
-             WHERE s.phase = 'start'
-               AND NOT EXISTS (
-                 SELECT 1 FROM build_step_events e
-                 WHERE e.step = s.step AND e.phase IN ('end','fail')
-                   AND IFNULL(e.session,'') = IFNULL(s.session,'')
-                   AND e.ts >= s.ts AND e.id > s.id)
-             ORDER BY s.ts DESC");
-        return rows.ToList();
+            "SELECT " + EventCols + @" FROM build_step_events
+             WHERE phase IN ('start','end','fail')
+             ORDER BY ts ASC, id ASC");
+        return AgentHQ.Infrastructure.Services.BuildStartPairing.OpenStarts(rows.ToList());
+    }
+
+    public async Task ResolveFingerprintAsync(string fingerprint, long now)
+    {
+        await using var conn = _db.Open();
+        await conn.ExecuteAsync(
+            "UPDATE build_problems SET resolved_at = @NowMs WHERE fingerprint = @fingerprint AND resolved_at IS NULL",
+            new { NowMs = now, fingerprint });
     }
 
     public async Task<IReadOnlyList<long>> SuccessfulDurationsAsync(string step, int take)

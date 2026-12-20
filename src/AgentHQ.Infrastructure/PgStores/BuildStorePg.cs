@@ -58,16 +58,20 @@ public sealed class BuildStorePg : IBuildStore
     public async Task<IReadOnlyList<BuildStepEventRow>> ListOpenStartsAsync()
     {
         await using var conn = await _db.OpenAsync();
+        // Same FIFO walk as SQLite BuildStore. Do not restore NOT EXISTS.
         var rows = await conn.QueryAsync<BuildStepEventRow>(
-            "SELECT " + EventCols + @" FROM build_step_events s
-             WHERE s.phase = 'start'
-               AND NOT EXISTS (
-                 SELECT 1 FROM build_step_events e
-                 WHERE e.step = s.step AND e.phase IN ('end','fail')
-                   AND COALESCE(e.session,'') = COALESCE(s.session,'')
-                   AND e.ts >= s.ts AND e.id > s.id)
-             ORDER BY s.ts DESC");
-        return rows.ToList();
+            "SELECT " + EventCols + @" FROM build_step_events
+             WHERE phase IN ('start','end','fail')
+             ORDER BY ts ASC, id ASC");
+        return AgentHQ.Infrastructure.Services.BuildStartPairing.OpenStarts(rows.ToList());
+    }
+
+    public async Task ResolveFingerprintAsync(string fingerprint, long now)
+    {
+        await using var conn = await _db.OpenAsync();
+        await conn.ExecuteAsync(
+            "UPDATE build_problems SET resolved_at = @NowMs WHERE fingerprint = @fingerprint AND resolved_at IS NULL",
+            new { NowMs = now, fingerprint });
     }
 
     public async Task<IReadOnlyList<long>> SuccessfulDurationsAsync(string step, int take)

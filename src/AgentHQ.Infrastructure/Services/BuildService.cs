@@ -24,6 +24,8 @@ public sealed class BuildService
     public const int EventKeepDays = 14;
     public const int EventKeepPerStep = 500;
     public const int ResolvedProblemKeepDays = 30;
+    /// <summary>Unmatched starts older than the lease wait deadline (default 90 min) are orphans.</summary>
+    public const int OpenStartMaxAgeSeconds = 5400;
 
     private readonly IBuildStore _store;
     private readonly IEventStore _events;
@@ -115,7 +117,7 @@ public sealed class BuildService
         var leases = NormalizeLeases(snap);
         var stack = NormalizeStack(snap);
         var slots = NormalizeSlots(snap);
-        var open = await _store.ListOpenStartsAsync();
+        var open = await ListLiveOpenStartsAsync(now, snap);
         object current = "idle";
         if (open.Count > 0)
         {
@@ -226,14 +228,130 @@ public sealed class BuildService
             now);
     }
 
+    /// <summary>
+    /// Live open starts: FIFO-paired, then age-orphaned, then leftover
+    /// <c>lease-acquire</c> closed when that session already holds the resource.
+    /// A <c>lease-wait</c> younger than <see cref="OpenStartMaxAgeSeconds"/> stays
+    /// open even when the snapshot shows no holder — a live waiter never holds
+    /// the resource it is waiting for.
+    /// </summary>
+    internal async Task<IReadOnlyList<BuildStepEventRow>> ListLiveOpenStartsAsync(long now, JsonElement? snap)
+    {
+        var paired = await _store.ListOpenStartsAsync();
+        var holders = HolderPairs(snap);
+        var live = new List<BuildStepEventRow>();
+        var maxAgeMs = OpenStartMaxAgeSeconds * 1000L;
+        foreach (var start in paired)
+        {
+            var age = Math.Max(0, now - start.Ts);
+            if (age > maxAgeMs)
+            {
+                if (BuildStartPairing.LogCloseOnce(start, "orphan"))
+                    _log.Information(
+                        "BUILD: orphan start step={Step} session={Session} resource={Resource} ageMs={Age} boundMs={Bound}",
+                        start.Step, start.Session, start.Resource ?? "", age, maxAgeMs);
+                continue;
+            }
+
+            if (start.Step == "lease-acquire"
+                && holders.Contains(HolderKey(start.Session, start.Resource)))
+            {
+                if (BuildStartPairing.LogCloseOnce(start, "holder"))
+                    _log.Information(
+                        "BUILD: holder-close leftover acquire session={Session} resource={Resource} pidAlive-not-required",
+                        start.Session, start.Resource ?? "");
+                continue;
+            }
+
+            // Live wait stays listed even when this session does not hold the resource.
+            live.Add(start);
+        }
+        return live;
+    }
+
     private async Task EvaluateOpenStepsAsync(long now)
     {
-        foreach (var start in await _store.ListOpenStartsAsync())
+        var snap = await ReadSnapshotAsync();
+        var open = await ListLiveOpenStartsAsync(now, snap);
+        foreach (var start in open)
         {
             var elapsed = Math.Max(0, now - start.Ts);
             await MaybeSlowAsync(start.Step, elapsed, now, inProgress: true);
         }
+        await ResolveStaleInProgressSlowAsync(open, now);
     }
+
+    private async Task ResolveStaleInProgressSlowAsync(IReadOnlyList<BuildStepEventRow> open, long now)
+    {
+        var openByStep = open.GroupBy(s => s.Step, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+        foreach (var problem in await _store.ListProblemsAsync(openOnly: true))
+        {
+            if (!problem.Fingerprint.StartsWith("build/", StringComparison.Ordinal)
+                || !problem.Fingerprint.EndsWith("/slow", StringComparison.Ordinal))
+                continue;
+            var detail = problem.Detail ?? "";
+            if (!detail.Contains("inProgress=True", StringComparison.Ordinal))
+            {
+                // Finished slow stays until triage. Do not log keep on every status poll.
+                continue;
+            }
+
+            var step = problem.Fingerprint["build/".Length..^"/slow".Length];
+            var stillSlow = false;
+            if (openByStep.TryGetValue(step, out var starts))
+            {
+                foreach (var start in starts)
+                {
+                    var elapsed = Math.Max(0, now - start.Ts);
+                    var samples = await _store.SuccessfulDurationsAsync(step, NormWindow);
+                    if (samples.Count < NormMinSamples) continue;
+                    if (IsSlow(elapsed, Median(samples)))
+                    {
+                        stillSlow = true;
+                        break;
+                    }
+                }
+            }
+
+            if (stillSlow)
+            {
+                _log.Information(
+                    "BUILD: slow keep fingerprint={Fingerprint} reason=open-start-still-past-slow-rule",
+                    problem.Fingerprint);
+                continue;
+            }
+
+            await _store.ResolveFingerprintAsync(problem.Fingerprint, now);
+            _log.Information(
+                "BUILD: slow resolve fingerprint={Fingerprint} reason=no-open-start-past-slow-rule",
+                problem.Fingerprint);
+        }
+    }
+
+    private static HashSet<string> HolderPairs(JsonElement? snap)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        if (snap is not JsonElement s || s.ValueKind != JsonValueKind.Object
+            || !s.TryGetProperty("leases", out var leases) || leases.ValueKind != JsonValueKind.Object)
+            return set;
+        foreach (var lease in leases.EnumerateObject())
+        {
+            JsonElement arr = lease.Value;
+            if (lease.Value.ValueKind == JsonValueKind.Object && lease.Value.TryGetProperty("holders", out var h))
+                arr = h;
+            if (arr.ValueKind != JsonValueKind.Array) continue;
+            foreach (var holder in arr.EnumerateArray())
+            {
+                var session = Str(holder, "session");
+                set.Add(HolderKey(session, lease.Name));
+            }
+        }
+        return set;
+    }
+
+    private static string HolderKey(string? session, string? resource) =>
+        (session ?? "") + "\n" + (resource ?? "");
 
     private async Task EvaluateLivePictureAsync(JsonElement snap, long now)
     {
