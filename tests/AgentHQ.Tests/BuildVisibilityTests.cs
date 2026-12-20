@@ -1,0 +1,266 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using AgentHQ.Infrastructure.Services;
+using Microsoft.AspNetCore.TestHost;
+using ModelContextProtocol.Client;
+using Xunit;
+
+namespace AgentHQ.Tests;
+
+/// <summary>
+/// Build-system visibility: lease holders, stack, slow-step problems, retention, auth.
+/// Filter: FullyQualifiedName~Build
+/// </summary>
+public class BuildVisibilityTests(AgentHQApp app) : IClassFixture<AgentHQApp>
+{
+    private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
+
+    [Fact]
+    public void SlowFormula_Matches_The_Documented_Default()
+    {
+        Assert.False(BuildService.IsSlow(1000, 1000));
+        // Slow when durationMs > max(1.5 × median, median + 60000).
+        Assert.True(BuildService.IsSlow(70_000, 1000)); // 70000 > 61000
+        Assert.False(BuildService.IsSlow(20_000, 10_000)); // 20000 < 70000 floor
+        Assert.True(BuildService.IsSlow(80_000, 10_000)); // 80000 > 70000
+        Assert.Equal(20, BuildService.Median([10, 20, 30]));
+        Assert.Equal(15, BuildService.Median([10, 20]));
+    }
+
+    [Fact]
+    public async Task Snapshot_Shows_Six_Leases_Holder_Since_And_PidAlive()
+    {
+        var acquired = DateTimeOffset.UtcNow.AddMinutes(-12).ToUnixTimeMilliseconds();
+        var snap = new
+        {
+            leases = new Dictionary<string, object>
+            {
+                ["uat-it"] = new
+                {
+                    holders = new[]
+                    {
+                        new
+                        {
+                            session = "bc-holder",
+                            host = "builds",
+                            pid = 4242,
+                            pidAlive = true,
+                            acquiredAt = acquired,
+                            units = 1,
+                            hold = true
+                        }
+                    }
+                }
+            },
+            stack = new { up = true, healthy = true, buildSha = "abc123" }
+        };
+        var posted = await app.Client.PostAsJsonAsync("/build/snapshot", snap);
+        posted.EnsureSuccessStatusCode();
+
+        var status = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        foreach (var id in BuildService.ResourceIds)
+            Assert.True(status.GetProperty("leases").TryGetProperty(id, out _), $"missing lease {id}");
+        Assert.True(status.GetProperty("leases").GetProperty("tv").GetProperty("empty").GetBoolean());
+        var holder = status.GetProperty("leases").GetProperty("uat-it").GetProperty("holders")[0];
+        Assert.Equal("bc-holder", holder.GetProperty("session").GetString());
+        Assert.True(holder.GetProperty("pidAlive").GetBoolean());
+        Assert.False(string.IsNullOrWhiteSpace(holder.GetProperty("acquiredAt").GetString()));
+        Assert.Equal("abc123", status.GetProperty("stack").GetProperty("buildSha").GetString());
+        Assert.Equal("idle", status.GetProperty("currentStep").GetString());
+
+        var overview = await app.Client.GetFromJsonAsync<JsonElement>("/overview");
+        Assert.True(overview.TryGetProperty("build", out var build));
+        Assert.Equal("bc-holder", build.GetProperty("leases").GetProperty("uat-it")
+            .GetProperty("holders")[0].GetProperty("session").GetString());
+    }
+
+    [Fact]
+    public async Task Stale_Holder_Fixture_Opens_Problem()
+    {
+        var snap = new
+        {
+            leases = new
+            {
+                uat_it = new { holders = Array.Empty<object>() }
+            },
+            stack = new { up = true, healthy = true, buildSha = "deadpid" }
+        };
+        // camelCase wire: uat-it
+        var body = """
+            {"leases":{"uat-it":{"holders":[{"session":"bc-stale","host":"builds","pid":3088520,"pidAlive":false,"acquiredAt":1,"units":1}]}},"stack":{"up":true,"healthy":true,"buildSha":"deadpid"}}
+            """;
+        var resp = await app.Client.PostAsync("/build/snapshot",
+            new StringContent(body, Encoding.UTF8, "application/json"));
+        resp.EnsureSuccessStatusCode();
+        var problems = await app.Client.GetFromJsonAsync<JsonElement>("/build/problems");
+        var fps = problems.EnumerateArray().Select(p => p.GetProperty("fingerprint").GetString()).ToList();
+        Assert.Contains("build/uat-it/stale-holder", fps);
+        _ = snap;
+    }
+
+    [Fact]
+    public async Task Slow_Step_Opens_Problem_After_Norm_And_Inside_Norm_Does_Not()
+    {
+        // Unique step id so parallel facts cannot share a norm.
+        var step = "health-slow-" + Guid.NewGuid().ToString("N")[..8];
+        for (var i = 0; i < 3; i++)
+        {
+            await PostEvent(step, "end", durationMs: 1000, skipped: false);
+        }
+        await PostEvent(step, "end", durationMs: 1000, skipped: false);
+        var inside = await app.Client.GetFromJsonAsync<JsonElement>("/build/problems");
+        Assert.DoesNotContain(inside.EnumerateArray().Select(p => p.GetProperty("fingerprint").GetString()),
+            fp => fp == $"build/{step}/slow");
+
+        await PostEvent(step, "end", durationMs: 80_000, skipped: false);
+        var after = await app.Client.GetFromJsonAsync<JsonElement>("/build/problems");
+        var slow = after.EnumerateArray().FirstOrDefault(p => p.GetProperty("fingerprint").GetString() == $"build/{step}/slow");
+        Assert.Equal($"build/{step}/slow", slow.GetProperty("fingerprint").GetString());
+        Assert.Contains("durationMs=80000", slow.GetProperty("detail").GetString());
+        Assert.Contains("medianMs=", slow.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task Fewer_Than_Three_Successful_Samples_Does_Not_File_Slow()
+    {
+        var step = "seed-few-" + Guid.NewGuid().ToString("N")[..8];
+        await PostEvent(step, "end", durationMs: 1000, skipped: false);
+        await PostEvent(step, "end", durationMs: 90_000, skipped: false);
+        var problems = await app.Client.GetFromJsonAsync<JsonElement>("/build/problems");
+        Assert.DoesNotContain(problems.EnumerateArray().Select(p => p.GetProperty("fingerprint").GetString()),
+            fp => fp == $"build/{step}/slow");
+    }
+
+    [Fact]
+    public async Task Skipped_Samples_Do_Not_Enter_The_Norm()
+    {
+        var step = "image-skip-" + Guid.NewGuid().ToString("N")[..8];
+        await PostEvent(step, "end", durationMs: 10, skipped: true);
+        await PostEvent(step, "end", durationMs: 10, skipped: true);
+        await PostEvent(step, "end", durationMs: 10, skipped: true);
+        await PostEvent(step, "end", durationMs: 90_000, skipped: false);
+        var problems = await app.Client.GetFromJsonAsync<JsonElement>("/build/problems");
+        Assert.DoesNotContain(problems.EnumerateArray().Select(p => p.GetProperty("fingerprint").GetString()),
+            fp => fp == $"build/{step}/slow");
+    }
+
+    [Fact]
+    public async Task Retention_Keeps_At_Most_500_Rows_Per_Step_And_Reports_Last_Prune()
+    {
+        var step = "retain-" + Guid.NewGuid().ToString("N")[..8];
+        var store = app.Get<AgentHQ.Infrastructure.Stores.IBuildStore>();
+        var oldTs = DateTimeOffset.UtcNow.AddDays(-15).ToUnixTimeMilliseconds();
+        await store.InsertEventAsync(new AgentHQ.Infrastructure.Stores.BuildStepEventRow
+        {
+            Step = step, Phase = "end", Session = "retain", Ts = oldTs, DurationMs = 5, Skipped = 1,
+            Payload = "{}"
+        });
+        for (var i = 0; i < 501; i++)
+        {
+            await store.InsertEventAsync(new AgentHQ.Infrastructure.Stores.BuildStepEventRow
+            {
+                Step = step, Phase = "end", Session = "retain",
+                Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), DurationMs = 5, Skipped = 1,
+                Payload = "{}"
+            });
+        }
+        await PostEvent(step, "end", durationMs: 5, skipped: true);
+        Assert.True(await store.CountEventsForStepAsync(step) <= 500);
+        var health = await app.Client.GetFromJsonAsync<JsonElement>("/health");
+        Assert.True(health.GetProperty("build").TryGetProperty("lastPruneAt", out var prune));
+        Assert.False(string.IsNullOrWhiteSpace(prune.GetString()));
+        _ = JsonOpts;
+    }
+
+    [Fact]
+    public async Task Event_Ingest_LeaseAcquire_And_Health_Durations()
+    {
+        await PostEvent("lease-acquire", "start", durationMs: null, skipped: false);
+        await PostEvent("lease-acquire", "end", durationMs: 42, skipped: false);
+        await PostEvent("health", "start", durationMs: null, skipped: false);
+        await PostEvent("health", "end", durationMs: 17, skipped: false);
+        var status = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        var steps = status.GetProperty("recentSteps").EnumerateArray()
+            .Select(s => s.GetProperty("step").GetString()).ToList();
+        Assert.Contains("lease-acquire", steps);
+        Assert.Contains("health", steps);
+    }
+
+    [Fact]
+    public async Task Mcp_Catalog_Includes_Build_Tools()
+    {
+        var transport = new HttpClientTransport(new HttpClientTransportOptions
+        {
+            Endpoint = new Uri(app.Client.BaseAddress!, "/mcp"),
+            TransportMode = HttpTransportMode.StreamableHttp
+        }, app.Client);
+        await using var client = await McpClient.CreateAsync(transport);
+        var names = (await client.ListToolsAsync()).Select(t => t.Name).ToHashSet();
+        Assert.Contains("get_build_status", names);
+        Assert.Contains("list_build_problems", names);
+        var overview = await client.CallToolAsync("get_overview", new Dictionary<string, object?>());
+        var text = overview.Content.OfType<ModelContextProtocol.Protocol.TextContentBlock>().First().Text;
+        using var doc = JsonDocument.Parse(text);
+        Assert.True(doc.RootElement.TryGetProperty("build", out _));
+    }
+
+    private async Task PostEvent(string step, string phase, long? durationMs, bool skipped)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["step"] = step,
+            ["phase"] = phase,
+            ["session"] = "build-test",
+            ["host"] = "test",
+            ["skipped"] = skipped
+        };
+        if (durationMs is not null) payload["durationMs"] = durationMs;
+        var resp = await app.Client.PostAsJsonAsync("/build/events", payload);
+        resp.EnsureSuccessStatusCode();
+    }
+}
+
+public class BuildAuthTests(AuthFixture app) : IClassFixture<AuthFixture>
+{
+    private const string LanIp = "192.168.0.77";
+
+    private HttpClient AsRemote()
+    {
+        return new HttpClient(app.Host.GetTestServer().CreateHandler(
+            ctx => ctx.Connection.RemoteIpAddress = IPAddress.Parse(LanIp)))
+        { BaseAddress = app.Client.BaseAddress };
+    }
+
+    [Fact]
+    public async Task Unauthenticated_Build_Ingest_On_NonLoopback_Is_401()
+    {
+        var client = AsRemote();
+        var resp = await client.PostAsync("/build/events",
+            new StringContent("""{"step":"health","phase":"start"}""", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
+    }
+
+    [Fact]
+    public async Task Worker_Bearer_Build_Ingest_Is_403()
+    {
+        var identities = app.Get<AgentHQ.Infrastructure.Services.IdentityService>();
+        if ((await identities.ListIdentitiesAsync()).All(i => i.Username != "worker-bot"))
+            await identities.CreateIdentityAsync("worker-bot", "worker-pass-1", AgentHQ.Core.Auth.AuthRoles.Worker);
+        var loginClient = AsRemote();
+        var login = await loginClient.PostAsJsonAsync("/auth/login",
+            new { username = "worker-bot", password = "worker-pass-1", grant = "token" });
+        login.EnsureSuccessStatusCode();
+        var token = (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
+        var client = AsRemote();
+        var msg = new HttpRequestMessage(HttpMethod.Post, "/build/events")
+        {
+            Content = new StringContent("""{"step":"health","phase":"start"}""", Encoding.UTF8, "application/json")
+        };
+        msg.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        var resp = await client.SendAsync(msg);
+        Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
+    }
+}

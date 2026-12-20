@@ -236,6 +236,8 @@ public static class AgentHqHost
                 sp.GetRequiredService<AgentHqPgDb>()));
             builder.Services.AddSingleton<IMessageStore>(sp => new Infrastructure.PgStores.MessageStorePg(
                 sp.GetRequiredService<AgentHqPgDb>()));
+            builder.Services.AddSingleton<IBuildStore>(sp => new Infrastructure.PgStores.BuildStorePg(
+                sp.GetRequiredService<AgentHqPgDb>()));
         }
         else
         {
@@ -252,7 +254,12 @@ public static class AgentHqHost
             builder.Services.AddSingleton<IIdentityStore>(sp => new IdentityStore(sp.GetRequiredService<AgentHqDb>()));
             builder.Services.AddSingleton<IWorkerStore>(sp => new WorkerStore(sp.GetRequiredService<AgentHqDb>()));
             builder.Services.AddSingleton<IMessageStore>(sp => new MessageStore(sp.GetRequiredService<AgentHqDb>()));
+            builder.Services.AddSingleton<IBuildStore>(sp => new BuildStore(sp.GetRequiredService<AgentHqDb>()));
         }
+        builder.Services.AddSingleton(sp => new BuildService(
+            sp.GetRequiredService<IBuildStore>(),
+            sp.GetRequiredService<IEventStore>(),
+            logger.ForContext("Subsystem", "build")));
         // Exchange configuration is resolved once here, from the environment and the data dir —
         // services never read environment variables themselves (one composition root).
         var exchangeOptions = ExchangeOptions.FromEnvironment(Environment.GetEnvironmentVariable,
@@ -431,18 +438,25 @@ public static class AgentHqHost
             }
         });
 
-        app.MapGet("/health", () => Results.Json(new
+        app.MapGet("/health", async (BuildService? build) =>
         {
-            status = "ok",
-            provider = provider.Id,
-            providerSchema = provider.Health switch
+            object? retention = null;
+            if (build is not null)
+                retention = await build.RetentionAsync();
+            return Results.Json(new
             {
-                ProviderHealth.Ok => "ok",
-                ProviderHealth.SchemaAhead => "schema-ahead",
-                _ => "missing"
-            },
-            providerDetail = provider.HealthDetail
-        }));
+                status = "ok",
+                provider = provider.Id,
+                providerSchema = provider.Health switch
+                {
+                    ProviderHealth.Ok => "ok",
+                    ProviderHealth.SchemaAhead => "schema-ahead",
+                    _ => "missing"
+                },
+                providerDetail = provider.HealthDetail,
+                build = retention
+            });
+        });
         // Spoke mode keeps only the loopback engine surfaces: /health and the hook endpoints.
         // Everything below reads or serves the outside world — the hub's job.
         app.MapPost("/hooks/zcode/prompts", HookFeedService.HandleAsync);
@@ -454,6 +468,7 @@ public static class AgentHqHost
         if (spoke is null)
         {
             app.MapGet("/overview", ApiEndpoints.Overview);
+            app.MapBuild();
             app.MapRepositories();
             app.MapSessions();
             app.MapPlans();

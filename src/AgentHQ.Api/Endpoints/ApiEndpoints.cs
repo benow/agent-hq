@@ -8,6 +8,7 @@ using AgentHQ.Core.Plans;
 using AgentHQ.Core.Events;
 using AgentHQ.Infrastructure.Events;
 using AgentHQ.Infrastructure.Services;
+// BuildService is the operator picture for leases, UAT, and slow steps.
 using AgentHQ.Infrastructure.Stores;
 
 namespace AgentHQ.Api.Endpoints;
@@ -17,7 +18,7 @@ public static class ApiEndpoints
 {
     public static async Task<IResult> Overview(
         IRepositoryStore repos, IPlanStore plans, ISessionStore sessions, IEventStore events,
-        IWorkerStore workers)
+        IWorkerStore workers, BuildService build)
     {
         var repositories = await repos.ListAsync();
         var byStatus = new Dictionary<string, object>();
@@ -117,7 +118,8 @@ public static class ApiEndpoints
             blocked,
             verificationQueue,
             recentSessions,
-            lastEventSeq = await events.LastSeqAsync()
+            lastEventSeq = await events.LastSeqAsync(),
+            build = await build.StatusAsync()
         });
     }
 

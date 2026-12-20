@@ -16,8 +16,8 @@ namespace AgentHQ.Api.Mcp;
 [McpServerToolType]
 public static class AgentHqTools
 {
-    [McpServerTool, Description("One-call operational picture: repositories and plans across the hub AND its spokes (blocked with reasons), verification queue, last event seq. Orient with this first; then use get_events with sinceSeq to stay current — never re-list.")]
-    public static async Task<object> GetOverview(IEventStore events, FleetService fleet)
+    [McpServerTool, Description("One-call operational picture: repositories and plans across the hub AND its spokes (blocked with reasons), verification queue, last event seq, and build (named lease holders with since-when and pidAlive, nastv-it stack, current step). Orient with this first; then use get_events with sinceSeq to stay current — never re-list.")]
+    public static async Task<object> GetOverview(IEventStore events, FleetService fleet, BuildService build)
     {
         var repositories = await fleet.ListRepositoriesAsync();
         var all = await fleet.ListPlansAsync();
@@ -30,8 +30,20 @@ public static class AgentHqTools
             plans = all.Select(PlanRowJson),
             blocked = all.Where(p => p.IsBlocked).Select(PlanRowJson),
             verificationQueue = all.Where(p => p.Status == "implemented").Select(PlanRowJson),
-            lastEventSeq = await events.LastSeqAsync()
+            lastEventSeq = await events.LastSeqAsync(),
+            build = await build.StatusAsync()
         };
+    }
+
+    [McpServerTool, Description("Live build-system picture: six named lease holders (empty allowed) with session, acquiredAt, and pidAlive; nastv-it up/down and buildSha; current step or idle; recent step durations vs norm; open build-system problems.")]
+    public static async Task<object> GetBuildStatus(BuildService build) => await build.StatusAsync();
+
+    [McpServerTool, Description("Open build-system problems (slow step, failed step, stale holder, stack down, reuse skipped). Pass \"\" for unused filters.")]
+    public static async Task<object> ListBuildProblems(string fingerprint, BuildService build)
+    {
+        var rows = await build.ListProblemsAsync();
+        if (string.IsNullOrWhiteSpace(fingerprint)) return rows;
+        return rows;
     }
 
     [McpServerTool, Description("List registered repositories (id, root path, provider, default flag, worker when spoke-owned). Includes repositories claimed by paired spokes, so real projects living on a spoke are visible here.")]

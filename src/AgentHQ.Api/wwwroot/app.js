@@ -161,6 +161,51 @@ function renderMarkdown(md) {
 
 // ---------- data loading ----------
 
+async function loadBuild() {
+  try {
+    const status = await api("/build/status");
+    state.build = status;
+    renderBuild(status);
+  } catch {
+    $("#build-collected").textContent = "build status unavailable";
+  }
+}
+
+function renderBuild(status) {
+  const collected = status && status.collectedAt ? `snapshot ${ago(status.collectedAt)}` : "no snapshot yet";
+  $("#build-collected").textContent = collected;
+  const leases = (status && status.leases) || {};
+  const ids = ["testdb-budget", "testdb-shared", "tv", "live-nas", "openclaw", "uat-it"];
+  $("#build-leases-body").innerHTML = ids.map((id) => {
+    const row = leases[id] || { empty: true, holders: [] };
+    const holders = row.holders || [];
+    if (!holders.length) {
+      return `<tr><td><code>${id}</code></td><td class="muted">empty</td><td></td><td></td></tr>`;
+    }
+    return holders.map((h) => {
+      const alive = h.pidAlive ? `<span class="pid-alive">alive</span>` : `<span class="pid-dead">dead</span>`;
+      const since = h.acquiredAt ? `${escapeHtml(h.acquiredAt)} (${ago(h.acquiredAt)})` : "";
+      return `<tr><td><code>${id}</code></td><td>${escapeHtml(h.session || "")}</td><td>${since}</td><td>${h.pid ?? ""} ${alive}</td></tr>`;
+    }).join("");
+  }).join("");
+  const stack = (status && status.stack) || {};
+  $("#build-stack").textContent = stack.up
+    ? `nastv-it up · ${stack.buildSha || "no sha"}`
+    : "nastv-it down";
+  const step = status && status.currentStep;
+  $("#build-step").textContent = !step || step === "idle"
+    ? "idle"
+    : `${step.step} · ${Math.round((step.elapsedMs || 0) / 1000)}s · ${step.session || ""}`;
+  const recent = (status && status.recentSteps) || [];
+  $("#build-recent").innerHTML = recent.length
+    ? recent.map((s) => `<li><code>${escapeHtml(s.step)}</code> ${s.durationMs ?? "?"}ms${s.medianMs != null ? ` · median ${Math.round(s.medianMs)}ms` : ""}${s.skipped ? " · skipped" : ""}</li>`).join("")
+    : `<li class="muted">none yet</li>`;
+  const problems = (status && status.problems) || [];
+  $("#build-problems").innerHTML = problems.length
+    ? problems.map((p) => `<li><code>${escapeHtml(p.fingerprint)}</code> ${escapeHtml(p.title || "")}</li>`).join("")
+    : `<li class="muted">none open</li>`;
+}
+
 async function loadHealth() {
   try {
     state.health = await api("/health");
@@ -579,6 +624,11 @@ function applyEvent(evt, { silent = false } = {}) {
     case "session.updated":
       loadSessions();
       void backfillActivity();
+      break;
+    case "build.snapshot":
+    case "build.step":
+    case "build.problem":
+      void loadBuild();
       break;
     default:
       break;
@@ -1096,6 +1146,11 @@ $("#btn-cancel-submit").addEventListener("click", () => $("#submit-dialog").clos
 $("#btn-cancel-repo").addEventListener("click", () => $("#repos-dialog").close());
 $("#btn-clear").addEventListener("click", () => { $("#activity-list").innerHTML = ""; setUnread(0); });
 $("#btn-activity").addEventListener("click", () => toggleActivity());
+$("#btn-build").addEventListener("click", () => {
+  const panel = $("#build-panel");
+  const collapsed = panel.classList.toggle("collapsed");
+  $("#btn-build").setAttribute("aria-expanded", collapsed ? "false" : "true");
+});
 $("#btn-close-activity").addEventListener("click", () => setActivity(false));
 $("#scrim").addEventListener("click", () => {
   // Same dismissal as the X buttons: background click closes the front-most layer.
@@ -1140,6 +1195,8 @@ new ResizeObserver(syncTopbarHeight).observe($("#topbar"));
   await loadRepos();
   await loadPlans();
   await loadSessions();
+  await loadBuild();
+  setInterval(loadBuild, 15_000);
   // Start from the server's current position; history before load is not shown as live tail.
   // The unknown-type watcher starts one step back so an extension event recorded just before
   // the page opened still surfaces.

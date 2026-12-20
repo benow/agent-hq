@@ -29,9 +29,37 @@
     <button id="btn-submit" class="btn primary">Submit plan</button>
     <button id="btn-repos" class="btn">Repositories</button>
     <button id="btn-spokes" class="btn">Spokes <span id="spokes-count" class="count-badge hidden"></span></button>
+    <button id="btn-build" class="btn" aria-expanded="false" aria-controls="build-panel">Build</button>
   </header>
 
   <main>
+    <section id="build-panel" class="build-panel" aria-label="Build system">
+      <div class="build-head">
+        <h2>Build</h2>
+        <span class="muted" id="build-collected">no snapshot yet</span>
+      </div>
+      <div class="build-grid">
+        <div>
+          <h3>Leases</h3>
+          <table class="plans" id="build-leases">
+            <thead><tr><th>Resource</th><th>Holder</th><th>Since</th><th>PID</th></tr></thead>
+            <tbody id="build-leases-body"></tbody>
+          </table>
+        </div>
+        <div>
+          <h3>Stack</h3>
+          <div id="build-stack" class="muted">unknown</div>
+          <h3>Current step</h3>
+          <div id="build-step" class="muted">idle</div>
+        </div>
+        <div>
+          <h3>Recent steps</h3>
+          <ul id="build-recent" class="build-list"></ul>
+          <h3>Problems</h3>
+          <ul id="build-problems" class="build-list"></ul>
+        </div>
+      </div>
+    </section>
     <section id="board" aria-label="Plans">
       <div class="filters" id="filters">
         <select id="filter-status" aria-label="Filter by status">
