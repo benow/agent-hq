@@ -7,6 +7,16 @@ Behaviour is documented in [docs/features/events.md](../../docs/features/events.
 [docs/features/plan-lifecycle.md](../../docs/features/plan-lifecycle.md). This file records the
 traps.
 
+## Build open-start pairing (FIFO, not NOT EXISTS)
+
+`ListOpenStartsAsync` in both stores loads start/end/fail rows and walks them in
+`BuildStartPairing.OpenStarts`. Pair key is step+session+resource; one close retires the
+oldest unmatched start. Do not restore `NOT EXISTS` "any later close", even with resource
+added — one end would retire every earlier start of that key. `BuildService.ListLiveOpenStartsAsync`
+then age-orphans unmatched starts older than 5400 s and holder-closes leftover `lease-acquire`
+when the snapshot has that session+resource (`pidAlive` is not required). A live `lease-wait`
+younger than 5400 s stays listed with empty holders. Status and slow evaluate share that helper.
+
 ## Two store layers (SQLite spoke / PostgreSQL hub), never shared SQL
 
 Since part 1 of [docs/plans/distributed-agent-hq](../../docs/plans/distributed-agent-hq/00-OVERVIEW.md):
