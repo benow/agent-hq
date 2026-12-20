@@ -314,6 +314,38 @@ public class BuildVisibilityTests(AgentHQApp app) : IClassFixture<AgentHQApp>
     }
 
     [Fact]
+    public async Task Recent_Steps_Include_Resource()
+    {
+        var session = "recentres-" + Guid.NewGuid().ToString("N")[..8];
+        await PostEvent("lease-acquire", "start", durationMs: null, skipped: false,
+            session: session, resource: "testdb-budget");
+        await PostEvent("lease-acquire", "end", durationMs: 11, skipped: false,
+            session: session, resource: "testdb-budget");
+        await PostEvent("lease-acquire", "start", durationMs: null, skipped: false,
+            session: session, resource: "uat-it-2");
+        await PostEvent("lease-acquire", "end", durationMs: 13, skipped: false,
+            session: session, resource: "uat-it-2");
+        await PostEvent("health", "end", durationMs: 4, skipped: false, session: session);
+
+        var status = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        var rows = status.GetProperty("recentSteps").EnumerateArray()
+            .Where(s => s.GetProperty("session").GetString() == session)
+            .ToList();
+        Assert.Contains(rows, s =>
+            s.GetProperty("step").GetString() == "lease-acquire"
+            && s.GetProperty("phase").GetString() == "end"
+            && s.GetProperty("resource").GetString() == "testdb-budget");
+        Assert.Contains(rows, s =>
+            s.GetProperty("step").GetString() == "lease-acquire"
+            && s.GetProperty("phase").GetString() == "end"
+            && s.GetProperty("resource").GetString() == "uat-it-2");
+        Assert.Contains(rows, s =>
+            s.GetProperty("step").GetString() == "health"
+            && s.TryGetProperty("resource", out var res)
+            && res.GetString() == "");
+    }
+
+    [Fact]
     public async Task Live_Acquire_Without_Holder_Stays_CurrentStep()
     {
         var session = "liveacq-" + Guid.NewGuid().ToString("N")[..8];

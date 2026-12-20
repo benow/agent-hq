@@ -148,8 +148,11 @@ public sealed class BuildService
                 skipped = step.Skipped != 0,
                 medianMs = samples.Count >= NormMinSamples ? Median(samples) : (double?)null,
                 session = step.Session,
+                resource = step.Resource ?? "",
                 at = Iso(step.Ts)
             });
+            _log.Debug("BUILD: recentSteps step={Step} phase={Phase} session={Session} resource={Resource}",
+                step.Step, step.Phase, step.Session, step.Resource ?? "");
         }
         var problems = (await _store.ListProblemsAsync(openOnly: true)).Select(ProblemJson).ToList();
         var collected = await _store.GetSnapshotAsync();
