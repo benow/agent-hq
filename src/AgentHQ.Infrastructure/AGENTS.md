@@ -35,6 +35,8 @@ Since part 1 of [docs/plans/distributed-agent-hq](../../docs/plans/distributed-a
   journaled in `AgentHqPgSchemaVersions`). Never share one file between dialects; never edit
   an applied one in either set. `AgentHqPgDb.Migrate` filters the assembly's embedded scripts
   to the `.Migrations.Pg.` prefix — the SQLite scripts are embedded in the same assembly.
+  Feature write-ups landed as SQLite `0010_FeatureWriteups.sql` and PG `0008_FeatureWriteups.sql`
+  together. Videos live on disk under `feature-videos/`, not in those tables.
 - **`AgentHQ.Client` is a PackageReference in `AgentHQ.Api` and `AgentHQ.Infrastructure`, not a
   ProjectReference.** The Dockerfile builds the hub from a trimmed source tree, so a project
   reference fails there even though it builds locally — and a package reference needs
