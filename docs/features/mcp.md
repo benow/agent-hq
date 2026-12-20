@@ -43,7 +43,9 @@ machine without putting an authenticated reverse proxy in front of it — see
 
 | Tool | Purpose |
 |---|---|
-| `get_overview` | One-call operational picture: repositories and plans across the hub and its spokes, blocked plans with reasons, the verification queue, last event sequence |
+| `get_overview` | One-call operational picture: repositories and plans across the hub and its spokes, blocked plans with reasons, the verification queue, last event sequence, and `build` (six named lease holders with since-when and pidAlive, `nastv-it` stack, current step) |
+| `get_build_status` | Live build-system picture: six lease resource ids (empty holders allowed), stack up/down and `buildSha`, current step or `idle`, recent step durations vs norm, open build-system problems |
+| `list_build_problems` | Open build-system problems (`build/<step>/slow`, `/failed`, `build/<resource>/stale-holder`, `build/nastv-it/stack-down`, `build/compose-down/reuse-skipped`). Pass `""` when unused |
 | `get_events` | Catch-up poll: events after a sequence number, optionally filtered by type. Returns `lastSeq` for the next call |
 | `submit_plan` | Submit a plan (repository, name, markdown). Hub-local writes the file; a spoke-owned repository is queued to its spoke (`routed=true`, `workerId`, `commandId`). Returns the slug, status and soft-validation warnings |
 | `list_plans` | Plans from the hub and spokes, filtered by repository (id, root path, or spoke repo name), status, `ready`, `blocked` |

@@ -1,6 +1,8 @@
 # Web UI
 
-Open <http://127.0.0.1:5317/>. The UI is one page: a plans table, a plan fly-out, and an
+Open <http://127.0.0.1:5317/>. The UI is one page: a **Build** panel (six named lease
+holders with since-when and PID liveness, `nastv-it` stack SHA, current step, recent
+durations, open build-system problems), a plans table, a plan fly-out, and an
 activity panel. It is plain HTML, CSS and JavaScript served from
 `src/AgentHQ.Api/wwwroot/` — no build step, no framework, no external requests, no fonts or
 analytics loaded from anywhere.

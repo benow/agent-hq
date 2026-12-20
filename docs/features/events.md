@@ -58,6 +58,9 @@ The connection carries no per-client state; if it drops, reconnect with the last
 | `session.created` | A session first appears in the mirror | `sessionId`, `title`, `repositoryId`, `status` |
 | `session.updated` | Session metadata that consumers act on changed | `sessionId`, `title`, `lastOutcome`, `status` |
 | `hook.rejected` | A `/plan` prompt could not be applied | `sessionId`, `reason`, `prompt` (truncated) |
+| `build.snapshot` | Collector snapshot ingested | `collectedAt` |
+| `build.step` | A named step ended or failed | `step`, `phase`, `durationMs`, `skipped`, `session` |
+| `build.problem` | A build-system problem opened or repeated | `fingerprint`, `title`, `detail` |
 
 Two distinctions are easy to miss:
 

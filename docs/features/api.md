@@ -1,7 +1,9 @@
 # API reference
 
 JSON is camelCase; null fields are omitted. Requests arriving on **loopback are trusted** — no
-credentials (the ZCode hook keeps its no-token contract). Everything else — the LAN bind, the
+credentials (the ZCode hook keeps its no-token contract). The live hub container publishes
+`:5317`; a host curl to `127.0.0.1:5317` arrives from the Docker bridge, so that published
+port is **not** loopback-trusted. Everything else — the LAN bind, the published port, the
 external MCP point — requires a **bearer token or session cookie on every route**: REST, SSE,
 MCP and the static UI. See [Authentication](#authentication).
 
@@ -89,7 +91,8 @@ parity with sessions.
 ```
 
 `providerSchema` is `ok`, `schema-ahead` or `missing` and describes only the optional
-worker-agent integration; the service is healthy in all three cases.
+worker-agent integration; the service is healthy in all three cases. Health also reports
+`build.lastPruneAt` and row counts so a prune that stops is visible.
 
 ### `GET /overview`
 
@@ -99,7 +102,19 @@ sessions registry: hub and spoke sessions merged into one recency-ordered list c
 15, each entry `externalId`, `title`, `worker` (spokes), `repository`, `updated`,
 `started`, `status` (active = touched within 30 minutes, else idle; hub entries also
 `archived`/`deleted`), `taskType`, `lastOutcome`, and `planSlug` when the session is a
-plan's session of record (joined from the plan side).
+plan's session of record (joined from the plan side). Overview also includes `build`
+(same payload as `GET /build/status`).
+
+### Build system
+
+| Route | Role | Purpose |
+|---|---|---|
+| `POST /build/snapshot` | `agent` or `admin` (loopback synthetic admin) | Collector snapshot: six lease stores + `nastv-it` stack. Worker and `ci` are refused. |
+| `POST /build/events` | `agent` or `admin` | One named step event (`start`/`end`/`fail`, `durationMs` on end/fail, optional `skipped`). |
+| `GET /build/status` | authenticated read | Holders, stack, current step, recent durations, open problems, `collectedAt`. |
+| `GET /build/problems` | authenticated read | Open build-system problems. |
+
+Slow-step rule: median of the last 8 successful durations of that step id; skipped and failed samples do not enter the norm; fewer than 3 successful samples records the duration and files nothing; slow when `durationMs > max(1.5 × median, median + 60000)`. Unauthenticated `POST /build/events` on a non-loopback/published port returns 401. A worker bearer returns 403.
 
 ## Repositories
 
