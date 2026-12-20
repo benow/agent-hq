@@ -55,7 +55,12 @@ public class BuildVisibilityTests(AgentHQApp app) : IClassFixture<AgentHQApp>
                     }
                 }
             },
-            stack = new { up = true, healthy = true, buildSha = "abc123" }
+            stack = new { up = true, healthy = true, buildSha = "abc123" },
+            slots = new object[]
+            {
+                new { name = "nastv-it", slot = 1, healthPort = 18080, up = true, healthy = true, buildSha = "abc123" },
+                new { name = "nastv-it-2", slot = 2, healthPort = 18180, up = true, healthy = true, buildSha = "def456" }
+            }
         };
         var posted = await app.Client.PostAsJsonAsync("/build/snapshot", snap);
         posted.EnsureSuccessStatusCode();
@@ -69,6 +74,11 @@ public class BuildVisibilityTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         Assert.True(holder.GetProperty("pidAlive").GetBoolean());
         Assert.False(string.IsNullOrWhiteSpace(holder.GetProperty("acquiredAt").GetString()));
         Assert.Equal("abc123", status.GetProperty("stack").GetProperty("buildSha").GetString());
+        var slotRows = status.GetProperty("slots");
+        Assert.Equal(2, slotRows.GetArrayLength());
+        Assert.Equal("abc123", slotRows[0].GetProperty("buildSha").GetString());
+        Assert.Equal("def456", slotRows[1].GetProperty("buildSha").GetString());
+        Assert.True(slotRows[1].GetProperty("up").GetBoolean());
         Assert.Equal("idle", status.GetProperty("currentStep").GetString());
 
         var overview = await app.Client.GetFromJsonAsync<JsonElement>("/overview");

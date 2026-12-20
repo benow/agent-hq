@@ -14,7 +14,10 @@ namespace AgentHQ.Infrastructure.Services;
 public sealed class BuildService
 {
     public static readonly string[] ResourceIds =
-        ["testdb-budget", "testdb-shared", "tv", "live-nas", "openclaw", "uat-it"];
+        ["testdb-budget", "testdb-shared", "tv", "live-nas", "openclaw", "uat-it", "uat-it-2", "uat-image-build"];
+
+    public static readonly (string Name, int Slot, int HealthPort)[] SlotIds =
+        [("nastv-it", 1, 18080), ("nastv-it-2", 2, 18180)];
 
     public const int NormWindow = 8;
     public const int NormMinSamples = 3;
@@ -111,6 +114,7 @@ public sealed class BuildService
         var snap = await ReadSnapshotAsync();
         var leases = NormalizeLeases(snap);
         var stack = NormalizeStack(snap);
+        var slots = NormalizeSlots(snap);
         var open = await _store.ListOpenStartsAsync();
         object current = "idle";
         if (open.Count > 0)
@@ -152,6 +156,7 @@ public sealed class BuildService
             leases,
             waiters,
             stack,
+            slots,
             currentStep = current,
             recentSteps = recent,
             problems,
@@ -253,11 +258,18 @@ public sealed class BuildService
                 }
             }
         }
-        if (!StackUp(snap))
+        foreach (var slot in NormalizeSlots(snap))
         {
-            live.Add("build/nastv-it/stack-down");
-            await OpenProblemAsync("build/nastv-it/stack-down", "nastv-it is down",
-                "collector snapshot reports nastv-it down", now);
+            var json = JsonSerializer.SerializeToElement(slot);
+            var name = json.TryGetProperty("name", out var n) ? n.GetString() ?? "nastv-it" : "nastv-it";
+            var up = json.TryGetProperty("up", out var u) && u.ValueKind == JsonValueKind.True;
+            if (!up)
+            {
+                var fp = $"build/{name}/stack-down";
+                live.Add(fp);
+                await OpenProblemAsync(fp, $"{name} is down",
+                    $"collector snapshot reports {name} down", now);
+            }
         }
 
         // Keep slow/failed/reuse-skipped rows; only live-picture fingerprints auto-resolve.
@@ -265,7 +277,7 @@ public sealed class BuildService
         var keep = open.Select(p => p.Fingerprint)
             .Where(fp => live.Contains(fp)
                          || !(fp.EndsWith("/stale-holder", StringComparison.Ordinal)
-                              || fp == "build/nastv-it/stack-down"))
+                              || fp.EndsWith("/stack-down", StringComparison.Ordinal)))
             .ToHashSet(StringComparer.Ordinal);
         await _store.ResolveMissingAsync(keep, now);
     }
@@ -350,12 +362,74 @@ public sealed class BuildService
         var healthy = stack.TryGetProperty("healthy", out var h) && h.ValueKind == JsonValueKind.True || up;
         return new
         {
-            name = "nastv-it",
+            name = Str(stack, "name") ?? "nastv-it",
             up,
             healthy,
             buildSha = Str(stack, "buildSha"),
             images = stack.TryGetProperty("images", out var img) ? img : (JsonElement?)null
         };
+    }
+
+    private static List<object> NormalizeSlots(JsonElement? snap)
+    {
+        var byName = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        if (snap is JsonElement s && s.ValueKind == JsonValueKind.Object
+            && s.TryGetProperty("slots", out var slotsEl) && slotsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var row in slotsEl.EnumerateArray())
+            {
+                var name = Str(row, "name");
+                if (!string.IsNullOrWhiteSpace(name))
+                    byName[name!] = row;
+            }
+        }
+        var stack = NormalizeStack(snap);
+        var stackJson = JsonSerializer.SerializeToElement(stack);
+        var outSlots = new List<object>();
+        foreach (var spec in SlotIds)
+        {
+            if (byName.TryGetValue(spec.Name, out var row))
+            {
+                var up = row.TryGetProperty("up", out var u) && u.ValueKind == JsonValueKind.True;
+                var healthy = row.TryGetProperty("healthy", out var h) && h.ValueKind == JsonValueKind.True || up;
+                outSlots.Add(new
+                {
+                    name = spec.Name,
+                    slot = spec.Slot,
+                    healthPort = spec.HealthPort,
+                    up,
+                    healthy,
+                    buildSha = Str(row, "buildSha")
+                });
+                continue;
+            }
+            if (spec.Slot == 1)
+            {
+                var up = stackJson.TryGetProperty("up", out var u) && u.ValueKind == JsonValueKind.True;
+                var healthy = stackJson.TryGetProperty("healthy", out var h) && h.ValueKind == JsonValueKind.True || up;
+                outSlots.Add(new
+                {
+                    name = spec.Name,
+                    slot = spec.Slot,
+                    healthPort = spec.HealthPort,
+                    up,
+                    healthy,
+                    buildSha = stackJson.TryGetProperty("buildSha", out var sha) && sha.ValueKind == JsonValueKind.String
+                        ? sha.GetString() : null
+                });
+                continue;
+            }
+            outSlots.Add(new
+            {
+                name = spec.Name,
+                slot = spec.Slot,
+                healthPort = spec.HealthPort,
+                up = false,
+                healthy = false,
+                buildSha = (string?)null
+            });
+        }
+        return outSlots;
     }
 
     private static bool StackUp(JsonElement snap) =>

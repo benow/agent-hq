@@ -16,7 +16,7 @@ namespace AgentHQ.Api.Mcp;
 [McpServerToolType]
 public static class AgentHqTools
 {
-    [McpServerTool, Description("One-call operational picture: repositories and plans across the hub AND its spokes (blocked with reasons), verification queue, last event seq, and build (named lease holders with since-when and pidAlive, nastv-it stack, current step). Orient with this first; then use get_events with sinceSeq to stay current — never re-list.")]
+    [McpServerTool, Description("One-call operational picture: repositories and plans across the hub AND its spokes (blocked with reasons), verification queue, last event seq, and build (named lease holders with since-when and pidAlive, UAT slots nastv-it and nastv-it-2, current step). Orient with this first; then use get_events with sinceSeq to stay current — never re-list.")]
     public static async Task<object> GetOverview(IEventStore events, FleetService fleet, BuildService build)
     {
         var repositories = await fleet.ListRepositoriesAsync();
@@ -35,7 +35,7 @@ public static class AgentHqTools
         };
     }
 
-    [McpServerTool, Description("Live build-system picture: six named lease holders (empty allowed) with session, acquiredAt, and pidAlive; nastv-it up/down and buildSha; current step or idle; recent step durations vs norm; open build-system problems.")]
+    [McpServerTool, Description("Live build-system picture: named lease holders including uat-it and uat-it-2 (empty allowed) with session, acquiredAt, and pidAlive; each UAT slot up/down and buildSha matching that slot's /api/health; current step or idle; recent step durations vs norm; open build-system problems.")]
     public static async Task<object> GetBuildStatus(BuildService build) => await build.StatusAsync();
 
     [McpServerTool, Description("Open build-system problems (slow step, failed step, stale holder, stack down, reuse skipped). Pass \"\" for unused filters.")]

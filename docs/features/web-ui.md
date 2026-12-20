@@ -10,10 +10,10 @@ same board.
 
 ![Sign-in page](../images/login.png)
 
-The UI is one page: a **Build** panel (six named lease
-holders with since-when and PID liveness, `nastv-it` stack SHA, current step, recent
-durations, open build-system problems), a plans table, a plan fly-out, and an
-activity panel. It is plain HTML, CSS and JavaScript served from
+The UI is one page: a **Build** panel (named lease
+holders including `uat-it` and `uat-it-2` with since-when and PID liveness, both UAT
+slot SHAs, current step, recent durations, open build-system problems), a plans table,
+a plan fly-out, and an activity panel. It is plain HTML, CSS and JavaScript served from
 `src/AgentHQ.Api/wwwroot/` — no build step, no framework, no external requests, no fonts or
 analytics loaded from anywhere.
 

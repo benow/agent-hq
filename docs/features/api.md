@@ -110,7 +110,7 @@ plan's session of record (joined from the plan side). Overview also includes `bu
 
 | Route | Role | Purpose |
 |---|---|---|
-| `POST /build/snapshot` | `agent` or `admin` (loopback synthetic admin) | Collector snapshot: six lease stores + `nastv-it` stack. Worker and `ci` are refused. |
+| `POST /build/snapshot` | `agent` or `admin` (loopback synthetic admin) | Collector snapshot: named lease stores including `uat-it` and `uat-it-2`, plus UAT slots `nastv-it` and `nastv-it-2`. Worker and `ci` are refused. |
 | `POST /build/events` | `agent` or `admin` | One named step event (`start`/`end`/`fail`, `durationMs` on end/fail, optional `skipped`). |
 | `GET /build/status` | authenticated read | Holders, stack, current step, recent durations, open problems, `collectedAt`. |
 | `GET /build/problems` | authenticated read | Open build-system problems. |

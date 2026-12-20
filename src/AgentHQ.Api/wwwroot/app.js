@@ -175,7 +175,7 @@ function renderBuild(status) {
   const collected = status && status.collectedAt ? `snapshot ${ago(status.collectedAt)}` : "no snapshot yet";
   $("#build-collected").textContent = collected;
   const leases = (status && status.leases) || {};
-  const ids = ["testdb-budget", "testdb-shared", "tv", "live-nas", "openclaw", "uat-it"];
+  const ids = ["testdb-budget", "testdb-shared", "tv", "live-nas", "openclaw", "uat-it", "uat-it-2", "uat-image-build"];
   $("#build-leases-body").innerHTML = ids.map((id) => {
     const row = leases[id] || { empty: true, holders: [] };
     const holders = row.holders || [];
@@ -188,10 +188,18 @@ function renderBuild(status) {
       return `<tr><td><code>${id}</code></td><td>${escapeHtml(h.session || "")}</td><td>${since}</td><td>${h.pid ?? ""} ${alive}</td></tr>`;
     }).join("");
   }).join("");
-  const stack = (status && status.stack) || {};
-  $("#build-stack").textContent = stack.up
-    ? `nastv-it up · ${stack.buildSha || "no sha"}`
-    : "nastv-it down";
+  const slots = (status && status.slots) || [];
+  if (slots.length) {
+    $("#build-stack").textContent = slots.map((s) => {
+      const name = s.name || "slot";
+      return s.up ? `${name} up · ${s.buildSha || "no sha"}` : `${name} down`;
+    }).join(" · ");
+  } else {
+    const stack = (status && status.stack) || {};
+    $("#build-stack").textContent = stack.up
+      ? `nastv-it up · ${stack.buildSha || "no sha"}`
+      : "nastv-it down";
+  }
   const step = status && status.currentStep;
   $("#build-step").textContent = !step || step === "idle"
     ? "idle"
