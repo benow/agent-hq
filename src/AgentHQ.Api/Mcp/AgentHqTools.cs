@@ -374,5 +374,11 @@ public static class AgentHqTools
         ## Sessions
         L0 list → L1 digest per session → L2 messages only when needed. Digests are deterministic;
         condense into your own notes (workspace MEMORY.md) — re-derive, don't remember.
+
+        ## Feature write-ups
+        After a user-visible feature is verified, record a short user-perspective note with
+        feature_writeup_record, store the demo video, then feature_writeup_publish (which notifies
+        and returns the generated /summary link). List unseen items with feature_writeup_list_unseen;
+        listing does not mark them seen. Capture is same-session on the stack that proved the build.
         """;
 }

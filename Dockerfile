@@ -22,7 +22,7 @@ COPY --from=build /out ./
 ENV AGENTHQ_URL=http://0.0.0.0:5317 \
     AGENTHQ_DATA=/data
 VOLUME /data
-RUN useradd --system --uid 1001 agenthq && mkdir -p /data && chown agenthq /data
+RUN useradd --system --uid 1001 agenthq && mkdir -p /data /data/feature-videos && chown -R agenthq /data
 USER agenthq
 EXPOSE 5317
 ENTRYPOINT ["./AgentHQ.Api"]

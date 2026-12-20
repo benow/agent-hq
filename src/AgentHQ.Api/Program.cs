@@ -12,6 +12,7 @@ using AgentHQ.Infrastructure.PgStores;
 using AgentHQ.Infrastructure.Exchange;
 using AgentHQ.Infrastructure.Services;
 using AgentHQ.Infrastructure.Stores;
+using AgentHQ.Infrastructure.FeatureWriteups;
 using AgentHQ.Infrastructure.Watching;
 using AgentHQ.Providers.ZCode;
 using Serilog;
@@ -80,6 +81,10 @@ public static class Program
             var url = Environment.GetEnvironmentVariable("AGENTHQ_URL")
                       ?? $"http://127.0.0.1:{Environment.GetEnvironmentVariable("AGENTHQ_PORT") ?? "5317"}";
             builder.WebHost.UseUrls(url);
+            // Demo uploads are capped at 512 MiB. Kestrel's default 30 MB body limit would
+            // refuse a real screen recording before the handler could stream it to disk.
+            builder.WebHost.ConfigureKestrel(o =>
+                o.Limits.MaxRequestBodySize = AgentHQ.Infrastructure.FeatureWriteups.FeatureWriteupOptions.DefaultMaxVideoBytes + 64 * 1024);
 
             var app = await AgentHqHost.BuildAsync(builder, new AgentHqOptions(
                 AgentHqDbPath: Environment.GetEnvironmentVariable("AGENTHQ_DB")
@@ -238,6 +243,8 @@ public static class AgentHqHost
                 sp.GetRequiredService<AgentHqPgDb>()));
             builder.Services.AddSingleton<IBuildStore>(sp => new Infrastructure.PgStores.BuildStorePg(
                 sp.GetRequiredService<AgentHqPgDb>()));
+            builder.Services.AddSingleton<IFeatureWriteupStore>(sp => new Infrastructure.PgStores.FeatureWriteupStorePg(
+                sp.GetRequiredService<AgentHqPgDb>()));
         }
         else
         {
@@ -255,6 +262,7 @@ public static class AgentHqHost
             builder.Services.AddSingleton<IWorkerStore>(sp => new WorkerStore(sp.GetRequiredService<AgentHqDb>()));
             builder.Services.AddSingleton<IMessageStore>(sp => new MessageStore(sp.GetRequiredService<AgentHqDb>()));
             builder.Services.AddSingleton<IBuildStore>(sp => new BuildStore(sp.GetRequiredService<AgentHqDb>()));
+            builder.Services.AddSingleton<IFeatureWriteupStore>(sp => new FeatureWriteupStore(sp.GetRequiredService<AgentHqDb>()));
         }
         builder.Services.AddSingleton(sp => new BuildService(
             sp.GetRequiredService<IBuildStore>(),
@@ -266,6 +274,17 @@ public static class AgentHqHost
             options.DataDir ?? Program.DataDir);
         builder.Services.AddSingleton(exchangeOptions);
         builder.Services.AddSingleton(sp => new BlobStore(exchangeOptions.BlobDir, exchangeOptions.BlobMaxBytes));
+        var featureOptions = AgentHQ.Infrastructure.FeatureWriteups.FeatureWriteupOptions.FromEnvironment(
+            Environment.GetEnvironmentVariable, options.DataDir ?? Program.DataDir, exchangeOptions.BlobDir);
+        builder.Services.AddSingleton(featureOptions);
+        builder.Services.AddSingleton(sp => new AgentHQ.Infrastructure.FeatureWriteups.FeatureVideoStore(
+            featureOptions.VideoDir, featureOptions.BlobDir, featureOptions.MaxVideoBytes,
+            logger.ForContext("Subsystem", "feature-writeups")));
+        builder.Services.AddSingleton(sp => new FeatureWriteupService(
+            sp.GetRequiredService<IFeatureWriteupStore>(),
+            sp.GetRequiredService<AgentHQ.Infrastructure.FeatureWriteups.FeatureVideoStore>(),
+            featureOptions,
+            logger.ForContext("Subsystem", "feature-writeups")));
         builder.Services.AddSingleton(sp => new ExchangeService(
             sp.GetRequiredService<IAgentHqConnectionFactory>(),
             sp.GetRequiredService<IExchangeStore>(),
@@ -437,12 +456,39 @@ public static class AgentHqHost
                 }
             }
         });
+        if (spoke is null)
+        {
+            var writeups = app.Services.GetRequiredService<FeatureWriteupService>();
+            await writeups.EnsureReadyAsync();
+            _ = Task.Run(async () =>
+            {
+                using var timer = new PeriodicTimer(TimeSpan.FromHours(24));
+                while (await timer.WaitForNextTickAsync(app.Lifetime.ApplicationStopping))
+                {
+                    try
+                    {
+                        await writeups.SweepAsync(app.Lifetime.ApplicationStopping);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.Error(ex, "feature-video sweep failed; the next daily tick retries. Alarm fires if no success in 7 days");
+                    }
+                }
+            });
+        }
 
-        app.MapGet("/health", async (BuildService? build) =>
+        app.MapGet("/health", async (BuildService? build, FeatureWriteupService? writeups) =>
         {
             object? retention = null;
             if (build is not null)
                 retention = await build.RetentionAsync();
+            object? featureVideos = null;
+            if (writeups is not null)
+                featureVideos = await writeups.RetentionAsync();
             return Results.Json(new
             {
                 status = "ok",
@@ -454,7 +500,8 @@ public static class AgentHqHost
                     _ => "missing"
                 },
                 providerDetail = provider.HealthDetail,
-                build = retention
+                build = retention,
+                featureVideos
             });
         });
         // Spoke mode keeps only the loopback engine surfaces: /health and the hook endpoints.
@@ -469,6 +516,7 @@ public static class AgentHqHost
         {
             app.MapGet("/overview", ApiEndpoints.Overview);
             app.MapBuild();
+            app.MapFeatureWriteups();
             app.MapRepositories();
             app.MapSessions();
             app.MapPlans();

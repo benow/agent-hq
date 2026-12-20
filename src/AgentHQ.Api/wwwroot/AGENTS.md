@@ -1,7 +1,8 @@
 # Web UI (wwwroot) — feature knowledge
 
-`index.html`, `app.js`, `ui.css`, `favicon.svg`. Plain ES modules — **no framework, no build step,
-no external requests**. Anything that needs a bundler or a CDN is out of scope by design: the
+`index.html`, `app.js`, `ui.css`, `favicon.svg`, plus the separate digest assets `summary.css`
+(the `/summary` HTML is server-rendered). Plain ES modules — **no framework, no build step,
+no external requests**. Do not hang the digest on `/` or rewrite the plan table for it. Anything that needs a bundler or a CDN is out of scope by design: the
 assets are served straight from the assembly, are reviewable in a diff, and work identically under
 `dotnet run`, systemd and the in-memory test host.
 

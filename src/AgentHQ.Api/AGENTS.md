@@ -113,6 +113,8 @@ is diagnosed. A new failure mode added here must record one too.
   (`Mcp/ExchangeTools.cs` is the example; tests assert camelCase).
 - `GetGuide`'s `GuideText` and the server `ServerInstructions` are the layered guidance model: keep
   them consistent with the behaviour, and with `docs/features/mcp.md`.
+- Feature write-up MCP tools live in `Mcp/FeatureWriteupTools.cs` and call `FeatureWriteupService`.
+  Listing unseen must not mark items seen. Video bytes go to `/data/feature-videos`, never `BlobStore`.
 
 ## Logging
 
