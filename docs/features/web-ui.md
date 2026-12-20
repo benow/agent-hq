@@ -6,6 +6,10 @@ a Docker-published port (typically not loopback-trusted), an anonymous browser i
 to `/login`. Sign in with an identity; the session is a cookie. After sign-in you get the
 same board.
 
+![Plans board from a scratch seed-demo instance](../images/board.png)
+
+![Sign-in page](../images/login.png)
+
 The UI is one page: a **Build** panel (six named lease
 holders with since-when and PID liveness, `nastv-it` stack SHA, current step, recent
 durations, open build-system problems), a plans table, a plan fly-out, and an

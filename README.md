@@ -28,6 +28,8 @@ scripts/agent-hq-deploy.sh && scripts/agent-hq-deploy.sh install
 The hub path is numbered in [Installation](docs/installation.md). After either shape is healthy,
 follow [Basic usage](docs/usage.md) for the first hour: health, the board, a plan, MCP.
 
+![Plans board from a scratch seed-demo instance](docs/images/board.png)
+
 > New here? [Start with the concepts](docs/concepts.md) — five minutes, no prerequisites.
 
 ## The problem it solves
