@@ -32,6 +32,23 @@
   <div id="err"></div>
 </form>
 <script>
+  // Return URL after sign-in: same-origin path+query only. Off-site, scheme-relative,
+  // backslash, and empty next all land on the board. The password never goes on this path.
+  function loginReturnPath() {
+    const raw = new URLSearchParams(location.search).get("next") || "";
+    const next = raw.trim();
+    if (!next) {
+      console.info("LOGIN_RETURN: empty next → /");
+      return "/";
+    }
+    if (!next.startsWith("/") || next.startsWith("//") || next.includes("\\") || next.includes("://")) {
+      console.info("LOGIN_RETURN: refused next → /");
+      return "/";
+    }
+    console.info("LOGIN_RETURN: accepted next");
+    return next;
+  }
+  const returnTo = loginReturnPath();
   document.getElementById("f").addEventListener("submit", async (e) => {
     e.preventDefault();
     const err = document.getElementById("err");
@@ -43,7 +60,7 @@
         body: JSON.stringify({ username: document.getElementById("u").value.trim(),
                                password: document.getElementById("p").value, grant: "cookie" })
       });
-      if (res.ok) { location.href = "/"; return; }
+      if (res.ok) { location.href = returnTo; return; }
       err.textContent = res.status === 429 ? "Too many attempts — wait five minutes."
                                             : "Wrong username or password.";
     } catch { err.textContent = "Could not reach the hub."; }

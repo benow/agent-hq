@@ -43,6 +43,18 @@ records the rules a change has to respect.
   content — that was a real user report.
 - **The top bar's height is measured** into `--topbar-h` with a `ResizeObserver`; overlays anchor
   under it. Do not hard-code the bar height (it wraps below ~560 px).
+- **Every HQ page must touch-scroll on a phone viewport** (`max-width: 560px`), including the
+  default `/` landing after the Build snapshot has loaded (`#build-collected` is not
+  `no snapshot yet`). Measured failure: Build is about 1800 px, `body` and `main` were both
+  `overflow: hidden`, and the plan table started below the viewport, so a swipe left `scrollY`
+  at 0. On a phone, `main` is the vertical touch scroller and `#build-panel` stays in document
+  flow. Desktop above 560 px keeps `body`/`main` `overflow: hidden` and `#board { height: 100% }`.
+  Collapsing Build is not the scroll fix. `/summary` and `/summary/{id}` stay document-scrollable
+  with `body` overflow `visible`.
+- **Anonymous HTML navigation redirects to `/login?next=`** plus the URL-encoded original path
+  and query. After sign-in, `login.html` follows `next` only when it starts with `/`, does not
+  start with `//`, and contains neither `\` nor `://`. Anything else, including an empty `next`,
+  goes to `/`.
 - The table has its own sort state (click a header to sort, click again to reverse) over the loaded
   rows, because the plan list is small and already whole.
 
@@ -52,6 +64,12 @@ records the rules a change has to respect.
 in any asset**, every field the UI reads exists in the API response, the command route records
 history and events, and an unknown event type is serialized generically. Changing a response field
 or a route means updating that test deliberately, not by loosening it.
+
+`PhoneScrollContractTests` pins the phone CSS (main scrolls at `max-width: 560px`; desktop stays
+overflow-hidden), that `login.html` reads `next` and allow-lists a same-origin path, and that the
+HTML login redirect includes `next` plus the original query. Browser touch proof at 390×844 and
+360×740 is still required: wait for the Build snapshot, then swipe. Horizontal `scrollWidth` is
+not coverage. A pre-snapshot table on screen is not a pass.
 
 When verifying a UI change by hand, use the browser: navigate, take a snapshot **and** a screenshot,
 read the console for errors, and investigate any non-2xx response. A DOM snapshot alone will not

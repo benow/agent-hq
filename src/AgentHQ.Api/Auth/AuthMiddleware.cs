@@ -17,6 +17,8 @@ public sealed class AuthMiddleware
     public const string CookieName = "agent_hq_token";
     public const string EdgeHeader = "X-AgentHQ-Edge";
 
+    private static readonly Serilog.ILogger Log = Serilog.Log.ForContext("Subsystem", "auth");
+
     private readonly RequestDelegate _next;
     private readonly IdentityService _identities;
     private readonly string? _edgeToken;
@@ -108,7 +110,14 @@ public sealed class AuthMiddleware
                             && ctx.Request.Headers.Accept.ToString().Contains("text/html");
             if (wantsHtml)
             {
-                ctx.Response.Redirect("/login");
+                // Keep the original path and query so sign-in can return there. The login
+                // page allow-lists next; this redirect only ever names this request's own URL.
+                var returnTo = path + (ctx.Request.QueryString.HasValue ? ctx.Request.QueryString.Value : "");
+                if (string.IsNullOrEmpty(returnTo)) returnTo = "/";
+                var loginUrl = "/login?next=" + Uri.EscapeDataString(returnTo);
+                Log.Information("[auth] HTML navigation {ReturnTo} from {Source} redirected to login with next",
+                    returnTo, source);
+                ctx.Response.Redirect(loginUrl);
                 return;
             }
             await _identities.DenyAsync("no valid token", path, source);

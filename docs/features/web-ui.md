@@ -3,8 +3,9 @@
 **First open.** On the laptop shape, open <http://127.0.0.1:5317/> — loopback is trusted, so
 the board appears with no login. When the bind is **not** loopback, or the request arrives on
 a Docker-published port (typically not loopback-trusted), an anonymous browser is redirected
-to `/login`. Sign in with an identity; the session is a cookie. After sign-in you get the
-same board.
+to `/login?next=` plus the original path and query. Sign in with an identity; the session is a
+cookie. After sign-in you return to that same-origin path, or to the board when `next` is empty
+or not a same-origin path.
 
 ![Plans board from a scratch seed-demo instance](../images/board.png)
 
@@ -16,6 +17,14 @@ slot SHAs, current step, recent durations, open build-system problems), a plans 
 a plan fly-out, and an activity panel. It is plain HTML, CSS and JavaScript served from
 `src/AgentHQ.Api/wwwroot/` — no build step, no framework, no external requests, no fonts or
 analytics loaded from anywhere.
+
+**Phone scroll.** Every HQ page must touch-scroll on a phone viewport (390×844 and 360×740),
+including the default board landing after the Build snapshot has loaded. The measured failure
+was that landing: Build is about 1800 px tall, `main` clipped it, and the plan table started
+below the viewport, so a swipe did nothing. On `max-width: 560px`, `main` is the vertical
+touch scroller and Build stays in document flow. Desktop above 560 px keeps the overflow-hidden
+board. `/summary` and `/summary/{id}` stay document-scrollable. Anonymous HTML navigation
+returns through `/login?next=` to the original same-origin path and query.
 
 ## The plans table
 
@@ -129,6 +138,9 @@ These are deliberate and should survive future changes:
   enforces this.
 - **Scrollable regions show their scrollbars.** Table, fly-out body and activity list use
   themed, always-visible scrollbars: an invisible scrollbar reads as unscrollable content.
+- **A phone viewport must touch-scroll every page**, default board landing included, after
+  the Build snapshot has loaded. At `max-width: 560px`, `main` is the page scroller. Desktop
+  above 560 px keeps the overflow-hidden board.
 - **The top bar's height is measured, not assumed.** Overlays anchor beneath a CSS variable set
   by a `ResizeObserver`, so they keep working when the bar wraps on a narrow screen.
 

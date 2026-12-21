@@ -120,7 +120,7 @@ public class AuthTests(AuthFixture app) : IClassFixture<AuthFixture>
         var nav = await LanAsync(HttpMethod.Get, "/", configure: m =>
             m.Headers.Accept.ParseAdd("text/html"));
         Assert.Equal(HttpStatusCode.Found, nav.StatusCode);
-        Assert.Equal("/login", nav.Headers.Location?.ToString());
+        Assert.Equal("/login?next=" + Uri.EscapeDataString("/"), nav.Headers.Location?.ToString());
 
         var loginPage = await LanAsync(HttpMethod.Get, "/login", configure: m =>
             m.Headers.Accept.ParseAdd("text/html"));
