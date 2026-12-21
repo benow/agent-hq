@@ -48,7 +48,10 @@ public static class ReaderMcpCatalog
         "exchange_presence",
         "exchange_reply",
         "exchange_upload",
-        "exchange_watch"
+        "exchange_watch",
+        "pause_build",
+        "resume_build",
+        "cancel_build"
     ];
 
     public static bool IsReader(string? role) =>

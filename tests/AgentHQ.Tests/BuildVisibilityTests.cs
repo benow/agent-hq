@@ -417,6 +417,32 @@ public class BuildVisibilityTests(AgentHQApp app) : IClassFixture<AgentHQApp>
     }
 
     [Fact]
+    public async Task Pause_Build_Records_Receipt_And_Never_Grants_A_Slot()
+    {
+        var transport = new HttpClientTransport(new HttpClientTransportOptions
+        {
+            Endpoint = new Uri(app.Client.BaseAddress!, "/mcp"),
+            TransportMode = HttpTransportMode.StreamableHttp
+        }, app.Client);
+        await using var client = await McpClient.CreateAsync(transport);
+        var result = await client.CallToolAsync("pause_build", new Dictionary<string, object?>
+        {
+            ["requestId"] = "req-" + Guid.NewGuid().ToString("N")[..8],
+            ["scope"] = "fleet",
+            ["actor"] = "build-test",
+            ["reason"] = "s2-compat",
+            ["expectedEpoch"] = 1
+        });
+        var text = result.Content.OfType<ModelContextProtocol.Protocol.TextContentBlock>().First().Text;
+        using var doc = JsonDocument.Parse(text);
+        Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+        Assert.True(doc.RootElement.GetProperty("routed").GetBoolean());
+        Assert.False(doc.RootElement.GetProperty("applied").GetBoolean());
+        Assert.False(doc.RootElement.GetProperty("grantedSlot").GetBoolean());
+        Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("commandId").GetString()));
+    }
+
+    [Fact]
     public async Task Mcp_Catalog_Includes_Build_Tools()
     {
         var transport = new HttpClientTransport(new HttpClientTransportOptions
@@ -429,6 +455,9 @@ public class BuildVisibilityTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         Assert.Contains("get_build_status", names);
         Assert.Contains("list_build_problems", names);
         Assert.Contains("get_events", names);
+        Assert.Contains("pause_build", names);
+        Assert.Contains("resume_build", names);
+        Assert.Contains("cancel_build", names);
         var overview = await client.CallToolAsync("get_overview", new Dictionary<string, object?>());
         var text = overview.Content.OfType<ModelContextProtocol.Protocol.TextContentBlock>().First().Text;
         using var doc = JsonDocument.Parse(text);
