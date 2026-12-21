@@ -74,13 +74,71 @@ criterion: criterion → evidence (command + outcome, or diff pointer, or user
 sign-off) → PASS/FAIL/PENDING-user. Commit with an explicit pathspec.
 
 ## 5. Verdict
-- **All PASS** (user items signed off) → `/plan pass docs/plans/<name>.md`
+- **All PASS** (user items signed off) → do **not** record `/plan pass` yet.
+  Criteria PASS without the write-up post-processing in §5.1 is not a pass.
+  Complete §5.1 in this same session, then `/plan pass docs/plans/<name>.md`
   records `verifying → verified`, then `/plan done docs/plans/<name>.md` to
   land it — do NOT stop and ask "merge or not?" between the two. `done` is
   the operator's gate, and typing `verified` is not it: a verified plan that
   is left unmerged and unarchived is an unfinished job, and asking again
   after the operator already asked for it is a defect. `done` performs the
   merge, the push, the archive and the cleanup (its template, step 7).
+
+### 5.1 Feature write-up, publish, and send — required before `/plan pass`
+After every criterion PASSes, this same verify session records a user-perspective
+write-up and demo, publishes through the existing Agent HQ tools, **sends Andy
+the generated `/summary` link unsolicited**, writes the Status Log tokens, and
+only then records `/plan pass`. A later session cannot do this: the proving
+surface is gone once the next holder replaces images. Do not defer capture to
+`/plan:done`, overnight, or another session. Do not capture on live NASTV,
+production, or the TV. Do not print a hub token.
+
+**Capture surface.** An HQ plan is captured on the implement-hub that proved
+the HQ build; `/plan:done` later republishes those same write-up and video
+bytes onto live HQ. A NASTV user-visible feature is captured on the proving
+UAT slot (`nastv-it` / `uat-it`, or `nastv-it-2` / `uat-it-2`). Hold that
+slot's lease until send or named skip. Do **not** run `scripts/nastv-uat.sh down`
+before send or named skip. Current `down` does not itself wait for the
+write-up; this command is the wait.
+
+**User-visible path.** Write a title plus 2–6 user-perspective sentences, max
+800 characters, and record a demo video of the proved surface. Then:
+1. `feature_writeup_record`
+2. `POST /api/feature-writeups/{id}/video`
+3. `feature_writeup_publish` and use the `link` it returns
+Publish stamps `notifiedAt` and returns the URL to this session. That stamp is
+not the send. Mail is optional and is not the send. Do not invent a second
+publisher.
+
+Append exactly:
+`FEATURE_WRITEUP: published id=<uuid> link=<url>`
+then send Andy that generated `/summary` URL unsolicited, then append:
+`FEATURE_WRITEUP: sent link=<url>`
+
+**Send.** Unsolicited: the generated `/summary` URL appears in the message
+Andy reads for this session, in this same session. A ZCode or other session
+that talks to Andy puts the URL in that session's user-visible reply. A
+Project worker puts the URL in the coordinator message and requires the
+coordinator to put that URL in the user-facing Project reply in the same
+turn. A worker report that only the coordinator can read is not the send.
+"On request" is not the send. Prose without the sent token is not the send.
+
+**Named skip.** Allowed only for one of these reasons, each logged with its
+token:
+- `not-user-visible`
+- `tools-missing` — only for a feature verified before those HQ write-up
+  tools existed. They exist now, so a current verify must not use this skip.
+- `capture-unreachable` — after one logged retry of the capture surface
+A skip is not "a later session will capture." Append:
+`FEATURE_WRITEUP: skip reason=<not-user-visible|tools-missing|capture-unreachable>`
+then send Andy one line that no write-up was published and why, then append:
+`FEATURE_WRITEUP: sent skip reason=<same>`
+
+`/plan pass` waits until Andy has been sent the generated `/summary` URL, or a
+named skip was logged and Andy was told. Record `/plan pass` only after the
+Status Log has `FEATURE_WRITEUP: sent link=` or
+`FEATURE_WRITEUP: sent skip reason=`. User-scope `/plan pass` refuses the
+transition without those sent tokens.
 - **Any FAIL or declined user item** → `/plan fail docs/plans/<name>.md
   <reason>` records `verifying → fixing`; the reason is the failure summary.
   Classify each failure: a foreseeable oversight becomes a drafted lesson in

@@ -22,6 +22,31 @@ the plan was not verified yet: stop and run /plan:verify first.
   Check the hub: status `verified` → proceed. Anything else → confirm with
   the user before proceeding (and expect the hub to have flagged it).
 
+## 1.1 Feature write-up send gate
+Re-read the plan Status Log on main before archive. `/plan:done` refuses close
+unless the log has `FEATURE_WRITEUP: sent link=` or
+`FEATURE_WRITEUP: sent skip reason=`. Prose without those tokens is not the
+send. Do not print a hub token. Do not invent a new publisher. Mail is not
+the send.
+
+- Missing send and missing named skip → stop. Do not archive, land, or close HQ.
+- The log shows `FEATURE_WRITEUP: published` without `FEATURE_WRITEUP: sent link=`
+  → send that already generated `/summary` URL to Andy unsolicited, append
+  `FEATURE_WRITEUP: sent link=<url>`, then continue. A Project worker puts the
+  URL in the coordinator message and requires the coordinator to put that URL
+  in the user-facing Project reply in the same turn. A coordinator-only worker
+  report is not the send.
+- The log shows `FEATURE_WRITEUP: skip reason=` (`not-user-visible`,
+  `tools-missing`, or `capture-unreachable`) without
+  `FEATURE_WRITEUP: sent skip reason=` → send Andy one line that no write-up
+  was published and why, append `FEATURE_WRITEUP: sent skip reason=<same>`,
+  then continue.
+- Done does not recapture, except when the skip token is `capture-unreachable`
+  and the capture surface is reachable again: then record, video-upload,
+  publish, and send as `/plan:verify` §5.1 requires, logging the published and
+  sent tokens, before archive.
+- User-scope `/plan done` carries the same refuse.
+
 ## 2. Pre-flight on main
 - `git status --porcelain` — staged files you did not stage are not yours to
   commit (shared checkout). Foreign staged content → stop and report.
