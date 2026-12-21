@@ -19,10 +19,11 @@ public sealed record AgentHqPrincipal(string Username, string Role, string? Toke
 /// The one authorization helper (roles, not scopes): the middleware resolves a principal,
 /// this decides whether it may touch the route. Group map per the recorded decision —
 /// <c>admin</c> everything; <c>agent</c> reads + plan commands + exchange + MCP + the worker
-/// list (the Spokes page reads presence); <c>worker</c> its own spoke slice (register,
-/// heartbeat, snapshot, events, commands — per-worker scoping is the 404 own-id rule the
-/// endpoints enforce) plus read on <c>/events</c>, the down-signal stream (part 3 rules 0);
-/// <c>ci</c> the hook ingest and the CI event ingest.
+/// list (the Spokes page reads presence); <c>reader</c> MCP only (the read catalog is
+/// enforced in <c>ReaderMcpFilters</c>; REST stays closed); <c>worker</c> its own spoke
+/// slice (register, heartbeat, snapshot, events, commands — per-worker scoping is the 404
+/// own-id rule the endpoints enforce) plus read on <c>/events</c>, the down-signal stream
+/// (part 3 rules 0); <c>ci</c> the hook ingest and the CI event ingest.
 /// </summary>
 public static class AuthPolicy
 {
@@ -38,6 +39,9 @@ public static class AuthPolicy
                     path.StartsWith("/auth/tokens", StringComparison.Ordinal)) return false; // admin-only
                 if (path.StartsWith("/hooks/", StringComparison.Ordinal)) return false;     // ci-only
                 return true;
+            case AuthRoles.Reader:
+                // Login is anonymous and never reaches here. REST, SSE, and the UI stay closed.
+                return path.StartsWith("/mcp", StringComparison.Ordinal);
             case AuthRoles.Ci:
                 return path.StartsWith("/hooks/", StringComparison.Ordinal)
                        || path.StartsWith("/ci/", StringComparison.Ordinal);

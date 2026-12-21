@@ -360,8 +360,10 @@ public static class AgentHqHost
                 .WithToolsFromAssembly()
                 .WithRequestFilters(filters =>
                 {
-                    // Bind fails before GetEvents. Inspect advertised required keys
-                    // before next so a missing caller argument names the key.
+                    // Reader catalog first so a write call is refused as a role
+                    // denial, not as a missing-argument bind error. Required-arg
+                    // naming still runs for allowed tools.
+                    ReaderMcpFilters.Register(filters);
                     filters.AddCallToolFilter(RequiredArgumentFilter.Filter);
                 });
         }

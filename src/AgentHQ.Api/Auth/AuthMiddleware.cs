@@ -71,6 +71,16 @@ public sealed class AuthMiddleware
                 await WriteErrorAsync(ctx, "unauthorized");
                 return;
             }
+            // Role policy still applies through the edge. A worker or ci bearer that
+            // reached /mcp only because the path was allowlisted is 403 here.
+            if (!AuthPolicy.IsAllowed(edgePrincipal, method, path))
+            {
+                await _identities.DenyAsync(
+                    $"role '{edgePrincipal.Role}' not permitted on route", path, source, edgePrincipal.Username);
+                ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await WriteErrorAsync(ctx, "forbidden");
+                return;
+            }
             ctx.Items[AgentHqPrincipalExtensions.ItemsKey] = edgePrincipal;
             await _next(ctx);
             return;

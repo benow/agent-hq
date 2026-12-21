@@ -37,8 +37,11 @@ Behaviour is documented in [docs/features/api.md](../../docs/features/api.md),
   token or the `agent_hq_token` cookie resolves an identity; `POST /auth/login` passes
   anonymously (the rate limit and audit live in `IdentityService`). Edge-forwarded requests
   (matching `X-AgentHQ-Edge` secret) are restricted to `/auth/login` + `/mcp`, everything else
-  404 — never 401. Role enforcement is one helper, `AuthPolicy.IsAllowed`, consulted by the
-  middleware; endpoints never re-check roles (double-enforcement drifts).
+  404 — never 401. After the edge bearer resolves, `AuthPolicy.IsAllowed` still runs
+  (`reader` may `/mcp`; `worker`/`ci` on edge `/mcp` are 403). Role enforcement is one
+  helper, `AuthPolicy.IsAllowed`, consulted by the middleware; endpoints never re-check
+  roles (double-enforcement drifts). Reader MCP names are a second hard grant:
+  `ReaderMcpFilters` omits writes from `tools/list` and refuses `tools/call`.
 - **MCP tools read the caller via `IHttpContextAccessor`** for attribution (`UpdatePlanStatus`
   records the authenticated username as the actor; loopback keeps `openclaw`).
 - **The `/events` route is special-cased** (`MapEvents` streams SSE; `?sinceSeq=` switches to JSON)

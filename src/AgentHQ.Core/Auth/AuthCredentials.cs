@@ -8,8 +8,10 @@ public static class AuthRoles
     public const string Agent = "agent";
     public const string Worker = "worker";
     public const string Ci = "ci";
+    /// <summary>Read-only MCP: status and diagnosis tools. No plan writes, no REST board.</summary>
+    public const string Reader = "reader";
 
-    public static readonly IReadOnlyList<string> All = [Admin, Agent, Worker, Ci];
+    public static readonly IReadOnlyList<string> All = [Admin, Agent, Worker, Ci, Reader];
 
     public static bool IsValid(string role) => All.Contains(role, StringComparer.Ordinal);
 }
