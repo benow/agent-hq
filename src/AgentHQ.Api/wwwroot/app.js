@@ -174,6 +174,26 @@ async function loadBuild() {
 function renderBuild(status) {
   const collected = status && status.collectedAt ? `snapshot ${ago(status.collectedAt)}` : "no snapshot yet";
   $("#build-collected").textContent = collected;
+  const diagnosis = (status && status.diagnosis) || {};
+  const paused = diagnosis.paused && diagnosis.paused.state ? diagnosis.paused.state : "unknown";
+  const quarantined = diagnosis.quarantined && diagnosis.quarantined.state ? diagnosis.quarantined.state : "unknown";
+  const pushed = diagnosis.alreadyPushedDeploymentOutstanding && diagnosis.alreadyPushedDeploymentOutstanding.state
+    ? diagnosis.alreadyPushedDeploymentOutstanding.state : "unknown";
+  const pending = diagnosis.pendingDelivery && diagnosis.pendingDelivery.state ? diagnosis.pendingDelivery.state : "unknown";
+  const demo = diagnosis.retainedDemo || {};
+  const demoText = demo.state === "known" && demo.ageSeconds != null ? `${demo.ageSeconds}s` : "unknown";
+  const leftovers = diagnosis.leftoverTestdb || [];
+  const leftoverText = leftovers.length
+    ? leftovers.map((h) => `${h.resource || "testdb"} ${h.session || ""} ${h.releaseOverdue ? "overdue" : "held"}`).join("; ")
+    : "none";
+  const staleText = diagnosis.stale ? "stale" : (diagnosis.unknown ? "unknown" : "fresh");
+  const hb = diagnosis.heartbeat || {};
+  const progress = hb.x != null && hb.y != null ? `${hb.x}/${hb.y}` : (hb.progress || "unknown");
+  const eta = hb.eta || "unknown";
+  const diagEl = $("#build-diagnosis");
+  if (diagEl) {
+    diagEl.textContent = `${staleText} · paused ${paused} · quarantined ${quarantined} · pushed/outstanding ${pushed} · pending ${pending} · leftover testdb ${leftoverText} · demo age ${demoText} · progress ${progress} · ETA ${eta}`;
+  }
   const leases = (status && status.leases) || {};
   const ids = ["testdb-budget", "testdb-shared", "tv", "live-nas", "openclaw", "uat-it", "uat-it-2", "uat-image-build"];
   $("#build-leases-body").innerHTML = ids.map((id) => {
@@ -206,7 +226,7 @@ function renderBuild(status) {
     : `${step.step} · ${Math.round((step.elapsedMs || 0) / 1000)}s · ${step.session || ""}`;
   const recent = (status && status.recentSteps) || [];
   $("#build-recent").innerHTML = recent.length
-    ? recent.map((s) => `<li><code>${escapeHtml(s.step)}</code> ${s.durationMs ?? "?"}ms${s.medianMs != null ? ` · median ${Math.round(s.medianMs)}ms` : ""}${s.skipped ? " · skipped" : ""}</li>`).join("")
+    ? recent.map((s) => `<li><code>${escapeHtml(s.step)}</code> ${escapeHtml(s.phase || "")} ${s.durationMs ?? "?"}ms${s.medianMs != null ? ` · median ${Math.round(s.medianMs)}ms` : ""}${s.startedAt ? ` · start ${escapeHtml(s.startedAt)}` : ""}${s.endedAt ? ` · end ${escapeHtml(s.endedAt)}` : ""}${s.incomplete ? " · incomplete" : ""}${s.skipped ? " · skipped" : ""}</li>`).join("")
     : `<li class="muted">none yet</li>`;
   const problems = (status && status.problems) || [];
   $("#build-problems").innerHTML = problems.length

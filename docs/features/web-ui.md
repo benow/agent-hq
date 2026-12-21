@@ -12,7 +12,10 @@ same board.
 
 The UI is one page: a **Build** panel (named lease
 holders including `uat-it` and `uat-it-2` with since-when and PID liveness, both UAT
-slot SHAs, current step, recent durations, open build-system problems), a plans table,
+slot SHAs, current step, recent durations with start/end when known, a diagnosis line
+for stale/unknown, paused, quarantined, already pushed / deployment outstanding,
+pending delivery, leftover testdb owners and retained demo age, open build-system
+problems), a plans table,
 a plan fly-out, and an activity panel. It is plain HTML, CSS and JavaScript served from
 `src/AgentHQ.Api/wwwroot/` — no build step, no framework, no external requests, no fonts or
 analytics loaded from anywhere.

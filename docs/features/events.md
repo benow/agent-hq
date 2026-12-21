@@ -59,7 +59,7 @@ The connection carries no per-client state; if it drops, reconnect with the last
 | `session.updated` | Session metadata that consumers act on changed | `sessionId`, `title`, `lastOutcome`, `status` |
 | `hook.rejected` | A `/plan` prompt could not be applied | `sessionId`, `reason`, `prompt` (truncated) |
 | `build.snapshot` | Collector snapshot ingested | `collectedAt` |
-| `build.step` | A named step ended or failed | `step`, `phase`, `durationMs`, `skipped`, `session` |
+| `build.step` | A named step started, ended or failed | `step`, `phase`, `durationMs`, `skipped`, `session`, `resource`, `sha`, `operationId`, `attempt`, `eventId`, `incomplete`, `startedAt`, `endedAt` |
 | `build.problem` | A build-system problem opened or repeated | `fingerprint`, `title`, `detail` |
 
 Two distinctions are easy to miss:

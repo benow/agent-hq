@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using AgentHQ.Infrastructure.Events;
 using AgentHQ.Infrastructure.Stores;
@@ -63,6 +64,21 @@ public sealed class BuildService
         long? duration = null;
         if (body.TryGetProperty("durationMs", out var d) && d.TryGetInt64(out var dv)) duration = dv;
 
+        var eventId = Str(body, "eventId");
+        if (!string.IsNullOrWhiteSpace(eventId))
+        {
+            foreach (var existing in await _store.ListEventsAsync(limit: 400))
+            {
+                if (string.Equals(BuildEventPayload.EventId(existing), eventId, StringComparison.Ordinal))
+                {
+                    _log.Information("BUILD: duplicate eventId={EventId} step={Step} phase={Phase} — ingest skipped",
+                        eventId, step, phase);
+                    return new { ok = true, step, phase, duplicate = true, eventId };
+                }
+            }
+        }
+
+        var payloadText = StampIncomplete(body);
         var row = new BuildStepEventRow
         {
             Step = step!,
@@ -74,11 +90,11 @@ public sealed class BuildService
             Ts = ts,
             DurationMs = duration,
             Skipped = skipped ? 1 : 0,
-            Payload = body.GetRawText()
+            Payload = payloadText
         };
         await _store.InsertEventAsync(row);
-        _log.Information("BUILD: {Phase} step={Step} session={Session} durationMs={Duration} skipped={Skipped}",
-            phase, step, row.Session, duration, skipped);
+        _log.Information("BUILD: {Phase} step={Step} session={Session} durationMs={Duration} skipped={Skipped} eventId={EventId} operationId={OperationId}",
+            phase, step, row.Session, duration, skipped, eventId ?? "", Str(body, "operationId") ?? "");
 
         if (phase == "fail")
         {
@@ -103,10 +119,32 @@ public sealed class BuildService
         }
 
         await EvaluateOpenStepsAsync(now);
+        await EvaluateRepeatedStallsAsync(now);
         await PruneAsync(now);
-        if (phase is "end" or "fail")
-            await _events.AppendAsync("build.step", new { step, phase, durationMs = duration, skipped, session = row.Session });
-        return new { ok = true, step, phase };
+        var incomplete = BuildEventPayload.Incomplete(row);
+        await _events.AppendAsync("build.step", new
+        {
+            step,
+            phase,
+            durationMs = duration,
+            skipped,
+            session = row.Session,
+            resource = row.Resource ?? "",
+            sha = row.Sha,
+            host = row.Host,
+            eventId,
+            operationId = Str(body, "operationId"),
+            attempt = Str(body, "attempt"),
+            owner = Str(body, "owner"),
+            plan = Str(body, "plan"),
+            stage = Str(body, "stage"),
+            incomplete,
+            startedAt = phase == "start" ? Iso(ts) : (string?)null,
+            endedAt = phase is "end" or "fail" ? Iso(ts) : (string?)null
+        });
+        _log.Information("BUILD: appended build.step phase={Phase} step={Step} incomplete={Incomplete}",
+            phase, step, incomplete);
+        return new { ok = true, step, phase, eventId, incomplete };
     }
 
     public async Task<object> StatusAsync()
@@ -128,18 +166,37 @@ public sealed class BuildService
                 session = cur.Session,
                 resource = cur.Resource,
                 startedAt = Iso(cur.Ts),
-                elapsedMs = Math.Max(0, now - cur.Ts)
+                elapsedMs = Math.Max(0, now - cur.Ts),
+                operationId = BuildEventPayload.OperationId(cur),
+                attempt = BuildEventPayload.Attempt(cur),
+                owner = BuildEventPayload.Str(cur, "owner"),
+                plan = BuildEventPayload.Str(cur, "plan"),
+                stage = BuildEventPayload.Str(cur, "stage"),
+                sha = cur.Sha,
+                incomplete = BuildEventPayload.Incomplete(cur)
             };
         }
         var waiters = open.Where(e => e.Step == "lease-wait")
             .Select(e => new { session = e.Session, resource = e.Resource, startedAt = Iso(e.Ts) })
             .ToList();
         var recent = new List<object>();
-        foreach (var step in (await _store.ListEventsAsync(limit: 40))
-                     .Where(e => e.Phase is "end" or "fail")
-                     .Take(20))
+        var listed = await _store.ListEventsAsync(limit: 80);
+        foreach (var step in listed.Take(20))
         {
             var samples = await _store.SuccessfulDurationsAsync(step.Step, NormWindow);
+            var op = BuildEventPayload.OperationId(step);
+            string? startedAt = step.Phase == "start" ? Iso(step.Ts) : null;
+            string? endedAt = step.Phase is "end" or "fail" ? Iso(step.Ts) : null;
+            if (!string.IsNullOrWhiteSpace(op))
+            {
+                var pair = listed.FirstOrDefault(e =>
+                    BuildEventPayload.OperationId(e) == op && e.Id != step.Id);
+                if (pair is not null)
+                {
+                    if (pair.Phase == "start") startedAt = Iso(pair.Ts);
+                    if (pair.Phase is "end" or "fail") endedAt = Iso(pair.Ts);
+                }
+            }
             recent.Add(new
             {
                 step = step.Step,
@@ -149,13 +206,19 @@ public sealed class BuildService
                 medianMs = samples.Count >= NormMinSamples ? Median(samples) : (double?)null,
                 session = step.Session,
                 resource = step.Resource ?? "",
-                at = Iso(step.Ts)
+                at = Iso(step.Ts),
+                startedAt,
+                endedAt,
+                operationId = op,
+                eventId = BuildEventPayload.EventId(step),
+                incomplete = BuildEventPayload.Incomplete(step)
             });
-            _log.Debug("BUILD: recentSteps step={Step} phase={Phase} session={Session} resource={Resource}",
-                step.Step, step.Phase, step.Session, step.Resource ?? "");
+            _log.Debug("BUILD: recentSteps step={Step} phase={Phase} session={Session} resource={Resource} incomplete={Incomplete}",
+                step.Step, step.Phase, step.Session, step.Resource ?? "", BuildEventPayload.Incomplete(step));
         }
         var problems = (await _store.ListProblemsAsync(openOnly: true)).Select(ProblemJson).ToList();
         var collected = await _store.GetSnapshotAsync();
+        var diagnosis = BuildDiagnosis(snap, collected?.CollectedAt, now);
         return new
         {
             leases,
@@ -165,7 +228,8 @@ public sealed class BuildService
             currentStep = current,
             recentSteps = recent,
             problems,
-            collectedAt = collected is null ? null : Iso(collected.CollectedAt)
+            collectedAt = collected is null ? null : Iso(collected.CollectedAt),
+            diagnosis
         };
     }
 
@@ -468,7 +532,138 @@ public sealed class BuildService
             updatedAt = TimeField(holder, "updatedAt"),
             expiresAt = TimeField(holder, "expiresAt"),
             units = holder.TryGetProperty("units", out var u) && u.TryGetInt32(out var uv) ? uv : 1,
-            hold = holder.TryGetProperty("hold", out var hd) && hd.ValueKind == JsonValueKind.True
+            hold = holder.TryGetProperty("hold", out var hd) && hd.ValueKind == JsonValueKind.True,
+            leftover = holder.TryGetProperty("leftover", out var lf) && lf.ValueKind == JsonValueKind.True,
+            releaseOverdue = holder.TryGetProperty("releaseOverdue", out var od) && od.ValueKind == JsonValueKind.True
+        };
+    }
+
+    private static string StampIncomplete(JsonElement body)
+    {
+        var incomplete = true;
+        if (body.ValueKind == JsonValueKind.Object
+            && body.TryGetProperty("schema", out var schema)
+            && schema.ValueKind == JsonValueKind.String
+            && schema.GetString() == "build-events/v2"
+            && body.TryGetProperty("operationId", out var op)
+            && op.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(op.GetString()))
+            incomplete = false;
+        if (body.ValueKind == JsonValueKind.Object
+            && body.TryGetProperty("incomplete", out var flag)
+            && flag.ValueKind == JsonValueKind.True)
+            incomplete = true;
+
+        using var doc = JsonDocument.Parse(body.GetRawText());
+        var map = new Dictionary<string, JsonElement>();
+        foreach (var p in doc.RootElement.EnumerateObject())
+            map[p.Name] = p.Value.Clone();
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            foreach (var kv in map)
+            {
+                if (kv.Key == "incomplete") continue;
+                writer.WritePropertyName(kv.Key);
+                kv.Value.WriteTo(writer);
+            }
+            writer.WriteBoolean("incomplete", incomplete);
+            writer.WriteEndObject();
+        }
+        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    private async Task EvaluateRepeatedStallsAsync(long now)
+    {
+        var open = await ListLiveOpenStartsAsync(now, await ReadSnapshotAsync());
+        foreach (var group in open.GroupBy(s => s.Step, StringComparer.Ordinal))
+        {
+            var stalled = 0;
+            foreach (var start in group)
+            {
+                var elapsed = Math.Max(0, now - start.Ts);
+                var samples = await _store.SuccessfulDurationsAsync(start.Step, NormWindow);
+                if (samples.Count >= NormMinSamples && IsSlow(elapsed, Median(samples)))
+                    stalled++;
+            }
+            if (stalled < 2) continue;
+            await OpenProblemAsync($"build/{group.Key}/repeated-stall",
+                $"{group.Key} stalled more than once",
+                $"step {group.Key} has {stalled} open starts past the slow rule",
+                now);
+        }
+    }
+
+    private static object BuildDiagnosis(JsonElement? snap, long? collectedAt, long now)
+    {
+        var stale = collectedAt is null || now - collectedAt.Value > 90_000;
+        object paused = new { state = "unknown", reason = "no-snapshot-field" };
+        object quarantined = new { state = "unknown", reason = "no-snapshot-field" };
+        object delivery = new { state = "unknown", reason = "no-snapshot-field" };
+        object pending = new { state = "unknown", reason = "no-snapshot-field" };
+        object demo = new { state = "unknown", ageSeconds = (int?)null, reason = "no-snapshot-field" };
+        object heartbeat = new { progress = "unknown", eta = "unknown", x = (int?)null, y = (int?)null };
+        var leftovers = new List<object>();
+
+        if (snap is JsonElement s && s.ValueKind == JsonValueKind.Object)
+        {
+            if (s.TryGetProperty("heartbeat", out var hb) && hb.ValueKind == JsonValueKind.Object)
+                heartbeat = JsonSerializer.Deserialize<object>(hb.GetRawText()) ?? heartbeat;
+            if (s.TryGetProperty("diagnosis", out var d) && d.ValueKind == JsonValueKind.Object)
+            {
+                if (d.TryGetProperty("paused", out var p)) paused = JsonSerializer.Deserialize<object>(p.GetRawText()) ?? paused;
+                if (d.TryGetProperty("quarantined", out var q)) quarantined = JsonSerializer.Deserialize<object>(q.GetRawText()) ?? quarantined;
+                if (d.TryGetProperty("alreadyPushedDeploymentOutstanding", out var a))
+                    delivery = JsonSerializer.Deserialize<object>(a.GetRawText()) ?? delivery;
+                if (d.TryGetProperty("pendingDelivery", out var pd))
+                    pending = JsonSerializer.Deserialize<object>(pd.GetRawText()) ?? pending;
+                if (d.TryGetProperty("retainedDemo", out var rd))
+                    demo = JsonSerializer.Deserialize<object>(rd.GetRawText()) ?? demo;
+                if (d.TryGetProperty("leftoverTestdb", out var lt) && lt.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var row in lt.EnumerateArray())
+                        leftovers.Add(JsonSerializer.Deserialize<object>(row.GetRawText())!);
+                }
+            }
+        }
+
+        if (leftovers.Count == 0 && snap is JsonElement snapEl)
+        {
+            var leases = NormalizeLeases(snapEl);
+            foreach (var id in new[] { "testdb-budget", "testdb-shared" })
+            {
+                if (!leases.TryGetValue(id, out var leaseObj)) continue;
+                var json = JsonSerializer.SerializeToElement(leaseObj);
+                if (!json.TryGetProperty("holders", out var holders)) continue;
+                foreach (var h in holders.EnumerateArray())
+                {
+                    var leftover = h.TryGetProperty("leftover", out var lf) && lf.ValueKind == JsonValueKind.True;
+                    var stalePid = h.TryGetProperty("stale", out var st) && st.ValueKind == JsonValueKind.True;
+                    if (!leftover && !stalePid) continue;
+                    leftovers.Add(new
+                    {
+                        resource = id,
+                        session = Str(h, "session"),
+                        pidAlive = h.TryGetProperty("pidAlive", out var pa) && pa.ValueKind == JsonValueKind.True,
+                        releaseOverdue = h.TryGetProperty("releaseOverdue", out var od) && od.ValueKind == JsonValueKind.True,
+                        reason = leftover ? "collector-leftover" : "pid-dead"
+                    });
+                }
+            }
+        }
+
+        return new
+        {
+            stale,
+            unknown = stale || collectedAt is null,
+            paused,
+            quarantined,
+            alreadyPushedDeploymentOutstanding = delivery,
+            pendingDelivery = pending,
+            leftoverTestdb = leftovers,
+            retainedDemo = demo,
+            heartbeat
         };
     }
 

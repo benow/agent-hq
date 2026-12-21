@@ -428,10 +428,148 @@ public class BuildVisibilityTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         var names = (await client.ListToolsAsync()).Select(t => t.Name).ToHashSet();
         Assert.Contains("get_build_status", names);
         Assert.Contains("list_build_problems", names);
+        Assert.Contains("get_events", names);
         var overview = await client.CallToolAsync("get_overview", new Dictionary<string, object?>());
         var text = overview.Content.OfType<ModelContextProtocol.Protocol.TextContentBlock>().First().Text;
         using var doc = JsonDocument.Parse(text);
         Assert.True(doc.RootElement.TryGetProperty("build", out _));
+    }
+
+    [Fact]
+    public async Task Legacy_Event_Is_Incomplete_And_Start_Appears_In_GetEvents()
+    {
+        var session = "legacy-" + Guid.NewGuid().ToString("N")[..8];
+        var before = await app.Client.GetFromJsonAsync<JsonElement>("/overview");
+        var since = before.GetProperty("lastEventSeq").GetInt64();
+        await PostEvent("health", "start", durationMs: null, skipped: false, session: session);
+        try
+        {
+            var status = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+            var store = app.Get<AgentHQ.Infrastructure.Stores.IBuildStore>();
+            var stored = (await store.ListEventsAsync("health", 200))
+                .First(e => e.Session == session && e.Phase == "start");
+            Assert.True(BuildEventPayloadIncomplete(stored.Payload));
+            Assert.True(status.TryGetProperty("diagnosis", out var diagnosis));
+            Assert.True(diagnosis.TryGetProperty("paused", out _));
+            Assert.True(diagnosis.TryGetProperty("retainedDemo", out _));
+
+            var transport = new HttpClientTransport(new HttpClientTransportOptions
+            {
+                Endpoint = new Uri(app.Client.BaseAddress!, "/mcp"),
+                TransportMode = HttpTransportMode.StreamableHttp
+            }, app.Client);
+            await using var client = await McpClient.CreateAsync(transport);
+            var events = await client.CallToolAsync("get_events", new Dictionary<string, object?>
+            {
+                ["sinceSeq"] = since,
+                ["types"] = "build.step"
+            });
+            var eventsText = events.Content.OfType<ModelContextProtocol.Protocol.TextContentBlock>().First().Text;
+            Assert.Contains(session, eventsText);
+            Assert.Contains("start", eventsText);
+        }
+        finally
+        {
+            await PostEvent("health", "end", durationMs: 5, skipped: false, session: session);
+        }
+    }
+
+    [Fact]
+    public async Task OperationId_Pairs_Missing_End_And_Older_Start_Does_Not_Reopen()
+    {
+        var session = "opid-" + Guid.NewGuid().ToString("N")[..8];
+        var op = "op-" + Guid.NewGuid().ToString("N")[..8];
+        var startTs = DateTimeOffset.UtcNow.AddSeconds(-20).ToUnixTimeMilliseconds();
+        await PostV2("seed", "end", session, op, durationMs: 12, ts: startTs + 5000);
+        await PostV2("seed", "start", session, op, durationMs: null, ts: startTs);
+
+        var status = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        if (status.GetProperty("currentStep").ValueKind == JsonValueKind.Object)
+        {
+            var current = status.GetProperty("currentStep");
+            Assert.False(current.GetProperty("session").GetString() == session,
+                "older start must not reopen a terminal operation");
+        }
+        var store = app.Get<AgentHQ.Infrastructure.Stores.IBuildStore>();
+        var stored = (await store.ListEventsAsync("seed", 200))
+            .Where(e => e.Session == session)
+            .ToList();
+        Assert.Contains(stored, e => e.Payload.Contains(op) && e.Payload.Contains("\"incomplete\":false"));
+    }
+
+    private static bool BuildEventPayloadIncomplete(string payload)
+    {
+        using var doc = JsonDocument.Parse(payload);
+        return doc.RootElement.TryGetProperty("incomplete", out var flag) && flag.GetBoolean();
+    }
+
+    [Fact]
+    public async Task Duplicate_EventId_Is_Ignored()
+    {
+        var session = "dup-" + Guid.NewGuid().ToString("N")[..8];
+        var eventId = Guid.NewGuid().ToString();
+        var body = new Dictionary<string, object?>
+        {
+            ["schema"] = "build-events/v2",
+            ["step"] = "health",
+            ["phase"] = "end",
+            ["session"] = session,
+            ["host"] = "test",
+            ["durationMs"] = 9,
+            ["eventId"] = eventId,
+            ["operationId"] = "dup-op-" + session
+        };
+        var first = await app.Client.PostAsJsonAsync("/build/events", body);
+        first.EnsureSuccessStatusCode();
+        var second = await app.Client.PostAsJsonAsync("/build/events", body);
+        second.EnsureSuccessStatusCode();
+        var json = await second.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(json.GetProperty("duplicate").GetBoolean());
+        var store = app.Get<AgentHQ.Infrastructure.Stores.IBuildStore>();
+        var rows = (await store.ListEventsAsync("health", 200))
+            .Where(e => e.Session == session).ToList();
+        Assert.Single(rows);
+    }
+
+    [Fact]
+    public async Task Snapshot_Diagnosis_Shows_Leftover_Testdb_And_Unknown_Demo()
+    {
+        var body = """
+            {"schema":"build-snapshot/v2","leases":{"testdb-budget":{"holders":[{"session":"bc-left","host":"legion","pid":9,"pidAlive":false,"leftover":true,"releaseOverdue":true,"acquiredAt":1}]},"testdb-shared":{"holders":[]}},"stack":{"up":true,"healthy":true,"buildSha":"diag"},"heartbeat":{"progress":"unknown","eta":"unknown"},"diagnosis":{"paused":{"state":"unknown"},"quarantined":{"state":"unknown"},"alreadyPushedDeploymentOutstanding":{"state":"unknown"},"pendingDelivery":{"state":"pending","pendingEvents":2},"leftoverTestdb":[{"resource":"testdb-budget","session":"bc-left","releaseOverdue":true}],"retainedDemo":{"state":"unknown","reason":"no-durable-capture-dir"}}}
+            """;
+        var resp = await app.Client.PostAsync("/build/snapshot",
+            new StringContent(body, Encoding.UTF8, "application/json"));
+        resp.EnsureSuccessStatusCode();
+        var status = await app.Client.GetFromJsonAsync<JsonElement>("/build/status");
+        var diagnosis = status.GetProperty("diagnosis");
+        Assert.Equal("unknown", diagnosis.GetProperty("paused").GetProperty("state").GetString());
+        Assert.Equal("pending", diagnosis.GetProperty("pendingDelivery").GetProperty("state").GetString());
+        Assert.Equal("unknown", diagnosis.GetProperty("retainedDemo").GetProperty("state").GetString());
+        Assert.Contains(diagnosis.GetProperty("leftoverTestdb").EnumerateArray(),
+            h => h.GetProperty("session").GetString() == "bc-left");
+        var holder = status.GetProperty("leases").GetProperty("testdb-budget").GetProperty("holders")[0];
+        Assert.True(holder.GetProperty("leftover").GetBoolean());
+        Assert.True(holder.GetProperty("releaseOverdue").GetBoolean());
+    }
+
+    private async Task PostV2(string step, string phase, string session, string operationId,
+        long? durationMs, long ts)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["schema"] = "build-events/v2",
+            ["step"] = step,
+            ["phase"] = phase,
+            ["session"] = session,
+            ["host"] = "test",
+            ["operationId"] = operationId,
+            ["eventId"] = Guid.NewGuid().ToString(),
+            ["ts"] = ts,
+            ["incomplete"] = false
+        };
+        if (durationMs is not null) payload["durationMs"] = durationMs;
+        var resp = await app.Client.PostAsJsonAsync("/build/events", payload);
+        resp.EnsureSuccessStatusCode();
     }
 
     private async Task PostEvent(string step, string phase, long? durationMs, bool skipped,

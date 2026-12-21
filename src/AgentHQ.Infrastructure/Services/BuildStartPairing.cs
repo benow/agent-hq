@@ -4,10 +4,12 @@ using AgentHQ.Infrastructure.Stores;
 namespace AgentHQ.Infrastructure.Services;
 
 /// <summary>
-/// FIFO pairing of build-step starts to later end/fail rows. A match is the same
-/// step, session, and resource (empty pairs with empty). One close retires the
-/// oldest unmatched start of that key. Stores share this walk so Postgres and
-/// SQLite cannot drift onto a <c>NOT EXISTS</c> "any later close" predicate.
+/// Pairing of build-step starts to later end/fail rows. When both sides carry
+/// <c>operationId</c>, that id is the match key and a terminal close stays
+/// terminal even if an older start is ingested later. Legacy rows without an
+/// operation id keep FIFO on step+session+resource. Stores share this walk so
+/// Postgres and SQLite cannot drift onto a <c>NOT EXISTS</c> "any later close"
+/// predicate.
 /// </summary>
 public static class BuildStartPairing
 {
@@ -29,35 +31,83 @@ public static class BuildStartPairing
             .Where(e => e.Phase == "start")
             .OrderBy(e => e.Ts).ThenBy(e => e.Id)
             .ToList();
-        var closesByKey = events
+        var closes = events
             .Where(e => e.Phase is "end" or "fail")
             .OrderBy(e => e.Ts).ThenBy(e => e.Id)
+            .ToList();
+
+        var terminalOps = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var close in closes)
+        {
+            var op = BuildEventPayload.OperationId(close);
+            if (!string.IsNullOrWhiteSpace(op))
+                terminalOps.Add(op!);
+        }
+
+        var closesByOp = closes
+            .Select(c => (Close: c, Op: BuildEventPayload.OperationId(c)))
+            .Where(x => !string.IsNullOrWhiteSpace(x.Op))
+            .GroupBy(x => x.Op!, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Select(x => x.Close).ToList(), StringComparer.Ordinal);
+        var nextOpClose = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        var legacyCloses = closes
+            .Where(c => string.IsNullOrWhiteSpace(BuildEventPayload.OperationId(c)))
             .GroupBy(e => PairKey(e.Step, e.Session, e.Resource))
             .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
-        var nextClose = new Dictionary<string, int>(StringComparer.Ordinal);
+        var nextLegacy = new Dictionary<string, int>(StringComparer.Ordinal);
         var open = new List<BuildStepEventRow>();
 
         foreach (var start in starts)
         {
+            var op = BuildEventPayload.OperationId(start);
+            if (!string.IsNullOrWhiteSpace(op))
+            {
+                if (terminalOps.Contains(op!))
+                {
+                    LogCloseOnce(start, "operation-terminal");
+                    continue;
+                }
+
+                if (!closesByOp.TryGetValue(op!, out var opCloses))
+                {
+                    open.Add(start);
+                    continue;
+                }
+
+                var i = nextOpClose.GetValueOrDefault(op!);
+                if (i < opCloses.Count)
+                {
+                    nextOpClose[op!] = i + 1;
+                    LogCloseOnce(start, opCloses[i].Phase);
+                }
+                else
+                {
+                    nextOpClose[op!] = i;
+                    open.Add(start);
+                }
+                continue;
+            }
+
             var key = PairKey(start.Step, start.Session, start.Resource);
-            if (!closesByKey.TryGetValue(key, out var closes))
+            if (!legacyCloses.TryGetValue(key, out var fifo))
             {
                 open.Add(start);
                 continue;
             }
 
-            var i = nextClose.GetValueOrDefault(key);
-            while (i < closes.Count && !CloseIsLater(closes[i], start))
-                i++;
-            if (i < closes.Count)
+            var j = nextLegacy.GetValueOrDefault(key);
+            while (j < fifo.Count && !CloseIsLater(fifo[j], start))
+                j++;
+            if (j < fifo.Count)
             {
-                var close = closes[i];
-                nextClose[key] = i + 1;
+                var close = fifo[j];
+                nextLegacy[key] = j + 1;
                 LogCloseOnce(start, close.Phase);
             }
             else
             {
-                nextClose[key] = i;
+                nextLegacy[key] = j;
                 open.Add(start);
             }
         }
