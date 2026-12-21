@@ -16,7 +16,7 @@ namespace AgentHQ.Api.Mcp;
 [McpServerToolType]
 public static class AgentHqTools
 {
-    [McpServerTool, Description("One-call operational picture: repositories and plans across the hub AND its spokes (blocked with reasons), verification queue, last event seq, and build (named lease holders with since-when and pidAlive, UAT slots nastv-it and nastv-it-2, current step). Orient with this first; then use get_events with sinceSeq to stay current — never re-list.")]
+    [McpServerTool, Description("One-call operational picture: repositories and plans across the hub AND its spokes (blocked with reasons), verification queue, last event seq, and build (named lease holders with since-when and pidAlive, UAT slots nastv-it and nastv-it-2, current step). Orient with this first; then use get_events(sinceSeq, types) to stay current — never re-list. Pass types=\"\" for every type.")]
     public static async Task<object> GetOverview(IEventStore events, FleetService fleet, BuildService build)
     {
         var repositories = await fleet.ListRepositoriesAsync();
@@ -54,7 +54,7 @@ public static class AgentHqTools
             @default = r.IsDefault, worker = r.Worker
         });
 
-    [McpServerTool, Description("List development agent sessions. Pass updatedSince to cheaply catch up instead of re-listing.")]
+    [McpServerTool, Description("List development agent sessions. Required: rootPath, updatedSince, status — pass \"\" for unused filters. Pass updatedSince to cheaply catch up instead of re-listing.")]
     public static async Task<object> ListSessions(Core.Domain.IAgentProvider provider, string rootPath, string updatedSince, string status) =>
         await provider.ListSessionsAsync(new Core.Domain.SessionQuery(
             string.IsNullOrWhiteSpace(rootPath) ? null : rootPath,
@@ -282,7 +282,7 @@ public static class AgentHqTools
             contentHash = l.ContentHash, firstSeenAt = l.FirstSeenAt
         }).ToList();
 
-    [McpServerTool, Description("Catch-up poll: events since seq N, optional types filter. The rhythm: get_overview first, then this each turn. Returns lastSeq for the next call.")]
+    [McpServerTool, Description("Catch-up poll: events since seq N. Required: sinceSeq (0 is the start of the stream) and types (pass \"\" for every type; comma-separated type names to filter). The rhythm: get_overview first, then this each turn. Returns lastSeq for the next call.")]
     public static async Task<object> GetEvents(long sinceSeq, string types, IEventStore events)
     {
         var filter = types?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
@@ -344,7 +344,7 @@ public static class AgentHqTools
 
         ## Orientation rhythm
         1. get_overview once at conversation start.
-        2. get_events(sinceSeq) each turn to stay current — never re-list.
+        2. get_events(sinceSeq, types) each turn to stay current — never re-list. Pass types="" for every type.
         3. All list tools take updatedSince for cheap catch-up.
 
         ## Plan lifecycle

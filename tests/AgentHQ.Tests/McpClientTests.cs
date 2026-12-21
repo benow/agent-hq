@@ -132,6 +132,53 @@ public class McpClientTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         Assert.Equal("spoke-x", pdoc.RootElement.GetProperty("transportedBy").GetString());
     }
 
+    /// <summary>
+    /// VC1: omitted types is a named bind error, not a generic invoke-error, and the
+    /// result is not an events payload. A check that merely "contains types" is not coverage.
+    /// </summary>
+    [Fact]
+    public async Task GetEventsOmittedTypesNamesTheMissingArgument()
+    {
+        await using var client = await ConnectAsync();
+        var result = await client.CallToolAsync("get_events", new Dictionary<string, object?>
+        {
+            ["sinceSeq"] = 0
+        });
+        var text = Text(result);
+        Assert.True(result.IsError, text);
+        Assert.Equal("missing required argument 'types'", text);
+        Assert.DoesNotContain("events", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("An error occurred invoking", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>VC1: empty args name sinceSeq first, matching SDK bind order.</summary>
+    [Fact]
+    public async Task GetEventsEmptyArgsNamesSinceSeq()
+    {
+        await using var client = await ConnectAsync();
+        var result = await client.CallToolAsync("get_events", new Dictionary<string, object?>());
+        var text = Text(result);
+        Assert.True(result.IsError, text);
+        Assert.Equal("missing required argument 'sinceSeq'", text);
+        Assert.DoesNotContain("events", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>VC2: full sentinels still return events and lastSeq.</summary>
+    [Fact]
+    public async Task GetEventsFullSentinelsReturnEventsAndLastSeq()
+    {
+        await using var client = await ConnectAsync();
+        var result = await client.CallToolAsync("get_events", new Dictionary<string, object?>
+        {
+            ["sinceSeq"] = 0, ["types"] = ""
+        });
+        var text = Text(result);
+        Assert.False(result.IsError == true, text);
+        using var doc = JsonDocument.Parse(text);
+        Assert.Equal(JsonValueKind.Array, doc.RootElement.GetProperty("events").ValueKind);
+        Assert.True(doc.RootElement.GetProperty("lastSeq").GetInt64() >= 0);
+    }
+
     private static string Text(CallToolResult result) =>
         string.Concat(result.Content.OfType<TextContentBlock>().Select(b => b.Text));
 }

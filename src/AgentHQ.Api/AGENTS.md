@@ -106,7 +106,7 @@ is diagnosed. A new failure mode added here must record one too.
   apply immediately and spoke-projected plans route downward.
   `retire_duplicate_holder` goes through `FleetService.RetireDuplicateHolderAsync` the same way.
 - **Descriptions are the interface**: each carries the contract and the etiquette (use
-  `updatedSince`, use `ready=true`, prefer `get_events(sinceSeq)` over re-listing).
+  `updatedSince`, use `ready=true`, prefer `get_events(sinceSeq, types)` with `types=""` for every type over re-listing).
 - **`JsonElement` payloads must be serialized to text** in tool results (see `GetEvents`), or the
   SDK renders `{"ValueKind": …}`.
 - **MCP results are camelCase on the wire whatever you author** — the SDK serializer applies the

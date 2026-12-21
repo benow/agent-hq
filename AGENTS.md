@@ -32,7 +32,7 @@ managed lifecycle. Before working:
    first lesson is captured; that is expected.
 2. Read the plan you are acting on, including its Status Log.
 3. The Agent HQ MCP tools are self-describing; orient with `get_overview`, then stay current with
-   `get_events(sinceSeq)` — never re-list.
+   `get_events(sinceSeq, types)` — pass `types=""` for every type — never re-list.
 
 The lifecycle, who may move what, and every `/plan` command are documented in
 [docs/features/plan-lifecycle.md](docs/features/plan-lifecycle.md). The invariant that matters
@@ -59,7 +59,7 @@ run in a different session, and evidence goes in the plan's Status Log, not in a
 - **Sessions are read through, not mirrored.** Only metadata needed for joins and events may be
   persisted. Message content belongs to the provider's index.
 - **The hub is turn-based-first.** A project-manager agent re-derives its picture from one cheap
-  call (`get_overview`) plus a cursor (`get_events(sinceSeq)`). Never make a tool that requires it
+  call (`get_overview`) plus a cursor (`get_events(sinceSeq, types)`, `types=""` for every type). Never make a tool that requires it
   to remember state between calls.
 
 ## Working rules

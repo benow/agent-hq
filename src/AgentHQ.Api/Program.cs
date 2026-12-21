@@ -354,10 +354,16 @@ public static class AgentHqHost
                 {
                     o.ServerInfo = new() { Name = "agent-hq", Version = "1.0.0" };
                     o.ServerInstructions =
-                        "You manage the work; you never replace it — plans can be development, research, operations or writing. Orient with get_overview, stay current with get_events(sinceSeq), herd plans through their lifecycle, and verify from recorded evidence — never your own implementation. Close a plan whose file is already in docs/plans/done/ or docs/plans/archive/ with close_archived_plan. If a duplicate row holds the archive path, retire it with retire_duplicate_holder, then close. A live-path {slug}-N holder whose canonical row still owns the same path is retired with retire_duplicate_holder; leave the canonical row unchanged. The tools are self-describing; get_guide carries the full playbook.";
+                        "You manage the work; you never replace it — plans can be development, research, operations or writing. Orient with get_overview, stay current with get_events(sinceSeq, types) and types=\"\" for every type, herd plans through their lifecycle, and verify from recorded evidence — never your own implementation. Close a plan whose file is already in docs/plans/done/ or docs/plans/archive/ with close_archived_plan. If a duplicate row holds the archive path, retire it with retire_duplicate_holder, then close. A live-path {slug}-N holder whose canonical row still owns the same path is retired with retire_duplicate_holder; leave the canonical row unchanged. The tools are self-describing; get_guide carries the full playbook.";
                 })
                 .WithHttpTransport()
-                .WithToolsFromAssembly();
+                .WithToolsFromAssembly()
+                .WithRequestFilters(filters =>
+                {
+                    // Bind fails before GetEvents. Inspect advertised required keys
+                    // before next so a missing caller argument names the key.
+                    filters.AddCallToolFilter(RequiredArgumentFilter.Filter);
+                });
         }
 
         var app = builder.Build();

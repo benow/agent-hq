@@ -67,7 +67,7 @@ Obtain `<token>` from `POST /auth/login`. Anonymous MCP off loopback is `401`. S
 | `get_overview` | One-call operational picture: repositories and plans across the hub and its spokes, blocked plans with reasons, the verification queue, last event sequence, and `build` (named lease holders including `uat-it` and `uat-it-2` with since-when and pidAlive, UAT slots `nastv-it` and `nastv-it-2`, current step) |
 | `get_build_status` | Live build-system picture: named lease resource ids including both UAT slots (empty holders allowed), each slot's up/down and `buildSha`, waiters from live `lease-wait` starts, current step or `idle`, recent step durations vs norm, open build-system problems. Pairing is FIFO on step+session+resource. A wait younger than 5400 s stays listed even with no holder. Unmatched starts older than 5400 s drop. A holder closes a leftover acquire for that session and resource without requiring `pidAlive`. Holder-close stays `lease-acquire` only. `currentStep` is the newest live open start. Each `recentSteps` row includes `resource` (empty string when the event has none). `lease-refresh` and `lease-release` are ordinary step ids. In-progress slow rows resolve when that open start is gone. |
 | `list_build_problems` | Open build-system problems (`build/<step>/slow`, `/failed`, `build/<resource>/stale-holder`, `build/nastv-it/stack-down`, `build/nastv-it-2/stack-down`, `build/compose-down/reuse-skipped`). Pass `""` when unused |
-| `get_events` | Catch-up poll: events after a sequence number, optionally filtered by type. Returns `lastSeq` for the next call |
+| `get_events` | Catch-up poll: events after a sequence number. Required `sinceSeq` and `types`; `types=""` means every type. Returns `lastSeq` for the next call |
 | `submit_plan` | Submit a plan (repository, name, markdown). Hub-local writes the file; a spoke-owned repository is queued to its spoke (`routed=true`, `workerId`, `commandId`). Returns the slug, status and soft-validation warnings |
 | `list_plans` | Plans from the hub and spokes, filtered by repository (id, root path, or spoke repo name), status, `ready`, `blocked` |
 | `read_plan` | One plan (hub-local or spoke-projected): metadata, progress, content, transition history, dependencies |
@@ -130,7 +130,8 @@ pass `""` to mean "no filter" / "not supplied", and `-9223372036854775808` (`lon
 for numeric sentinels. Boolean filters (`ready`, `blocked`) are passed as `"true"`, `"false"`
 or `""`. The C# MCP SDK's argument binding fails on missing optional arguments, so this is a
 deliberate constraint of the implementation, not an API preference. It is documented in each
-tool's description.
+tool's description. A missing required caller key returns the tool result text
+`missing required argument '<name>'` with `IsError` true, not the generic invoke-error.
 
 ## The orientation rhythm
 
@@ -139,8 +140,8 @@ are designed around the opposite discipline:
 
 1. **Orient once, at the start of a conversation** — `get_overview`. It answers "what is the
    state of everything" in one call.
-2. **Stay current with a cursor, each turn** — `get_events(sinceSeq)` returns only what happened
-   since. Never re-list to find out what changed.
+2. **Stay current with a cursor, each turn** — `get_events(sinceSeq, types)` returns only what happened
+   since. Pass `types=""` for every type. Never re-list to find out what changed.
 3. **Use `updatedSince` on list calls** when you need a list rather than a picture.
 
 The rule behind it: **never remember what you can re-derive in one cheap call.** A fresh context
@@ -156,7 +157,7 @@ agent: get_overview()
     verificationQueue: [ { slug: demo-verification-queue, implementedBy: ses_01… } ]
     lastEventSeq: 1042
 
-agent: get_events(sinceSeq: 1042)
+agent: get_events(sinceSeq: 1042, types: "")
   → 3 events: plan.updated (progress 2/3 on report-draft), plan.status_changed
     (implementing → implemented on export-csv, actor ses_02…), session.created
     lastSeq: 1045
