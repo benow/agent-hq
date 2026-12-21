@@ -130,7 +130,7 @@ failed verification that was foreseeable becomes a new lesson entry.
 Loopback stays trusted: a local process on the laptop shape can open the board and call MCP
 with no credential. **Non-loopback access is authenticated.** REST, SSE, MCP, and the UI need a
 bearer token or a session cookie. A browser that hits `/` without a cookie is sent to `/login`.
-An anonymous API or MCP call is `401`. Identities have roles (`admin`, `agent`, `worker`, `ci`).
+An anonymous API or MCP call is `401`. Identities have roles (`admin`, `agent`, `reader`, `worker`, `ci`).
 See [Operations — identities](operations.md#identities-and-authentication) and
 [API — Authentication](features/api.md#authentication).
 

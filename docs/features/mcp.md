@@ -38,7 +38,9 @@ works.
 ```
 
 **Off loopback** — a widened bind, a LAN address, or a Docker-published host port — MCP needs
-the `agent` or `admin` role. Send the header `Authorization: Bearer <token>`:
+the `reader`, `agent`, or `admin` role. A `reader` bearer sees only the read catalog on
+`tools/list`; writes such as `submit_plan` and `update_plan_status` are omitted and refused.
+Send the header `Authorization: Bearer <token>`:
 
 ```json
 {

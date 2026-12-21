@@ -29,6 +29,7 @@ principals; revisited if exposure widens beyond the external MCP point.
 |---|---|
 | `admin` | Everything, including identity management |
 | `agent` | Reads, plan commands, exchange, MCP — the Linda (project-manager) role |
+| `reader` | MCP read catalog only (status and diagnosis). No plan writes, no REST board, no identity admin |
 | `worker` | The spoke endpoints only (they arrive with the spoke part; nothing yet) |
 | `ci` | The hook ingest endpoint only |
 
@@ -73,14 +74,22 @@ identity is created before the port opens. Later starts with the same variables 
 Requests through the trusted edge proxy (identified by the `X-AgentHQ-Edge` secret header,
 `AGENTHQ_EDGE_TOKEN`) are restricted to `POST /auth/login` and `/mcp`. **Every other path
 answers `404`, never `401`** — a remote caller must not be able to confirm which surfaces exist.
-The UI and everything else stay LAN-only, permanently. Standing the edge up is a recorded
-security decision — see [Operations](../operations.md#identities-and-authentication).
+After the bearer resolves, the edge still applies `AuthPolicy`: a `worker` or `ci` token on
+edge `/mcp` is `403`. A `reader` token may call `/mcp`. The UI and everything else stay
+LAN-only, permanently. Standing the edge up is a recorded security decision — see
+[Operations](../operations.md#identities-and-authentication). The household public door
+exposes `/hq/auth/login` and `/hq/mcp` on `home.benow.ca` (rewritten to these hub paths);
+unprefixed `/mcp` on that door stays 404.
 
 ### MCP
 
-MCP requires the `agent` role (or `admin`). A tool call by an authenticated identity records
-that identity as the actor in what the tool writes (plan history, exchange rows) — attribution
-parity with sessions.
+MCP requires the `reader`, `agent`, or `admin` role. A `reader` principal's `tools/list`
+returns only the read catalog (`get_overview`, `list_plans`, `read_plan`, `get_events`,
+`list_repositories`, `list_lessons`, `get_guide`, `get_build_status`, `list_build_problems`,
+`list_sessions`, `get_session_digest`, `get_session_messages`, `feature_writeup_list_unseen`,
+`exchange_list_open`). `tools/call` of any other name is refused and logged. A tool call by
+an authenticated identity records that identity as the actor in what the tool writes (plan
+history, exchange rows) — attribution parity with sessions.
 
 ## Health and overview
 

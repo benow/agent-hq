@@ -218,7 +218,8 @@ AGENTHQ_ADMIN_USER=<admin-user> AGENTHQ_ADMIN_PASSWORD=<admin-password>   # comp
 the admin identity is created **before the port opens**. Later starts with the same variables
 warn and ignore — bootstrap is first-start only; the env never overwrites an existing identity.
 Further identities come from the admin-only endpoints (`POST /auth/identities` with role
-`admin` / `agent` / `worker` / `ci` — see the roles table in the API reference).
+`admin` / `agent` / `reader` / `worker` / `ci` — see the roles table in the API reference).
+A `reader` identity is the Muse / Linda V1 grant: MCP reads only, minted on the LAN hub.
 
 Passwords are PBKDF2 (210k iterations, per-user salt); bearer tokens are random 256-bit values
 stored only as SHA-256 hashes. Tokens have **no expiry by default** — recorded as an accepted
@@ -246,9 +247,12 @@ An external MCP point is **deliberate and recorded, never a config default**. A 
 may forward TLS to the hub's `/auth/login` and `/mcp` only, presenting the shared
 `X-AgentHQ-Edge` secret the hub demands before trusting the forwarding (`AGENTHQ_EDGE_TOKEN`).
 The hub answers **404, not 401**, for every other path through the edge — a remote caller cannot
-confirm which surfaces exist. Prerequisites: identities exist, widening the bind is an explicit
-operator decision, and the edge secret is set. Standing up a public hub hostname is outside
-this documentation's install path.
+confirm which surfaces exist. After the bearer resolves, role policy still applies: `reader`
+may use `/mcp`; `worker` or `ci` on edge `/mcp` are `403`. Prerequisites: identities exist,
+widening the bind is an explicit operator decision, and the edge secret is set. The household
+public door is `https://home.benow.ca/hq/mcp` and `/hq/auth/login` on the existing NASTV
+edge — not a sibling `hq.benow.ca` host, and not WAN `:5317`. Standing up a public hub
+hostname is outside this documentation's install path.
 
 ## Security and limits
 
