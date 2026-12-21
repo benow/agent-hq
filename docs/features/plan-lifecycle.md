@@ -255,14 +255,14 @@ agent what the phase means and how to do the work.
 | `/plan sendback <file> <reason>` | `in_review → refining` | yes | The review found author-level problems |
 | `/plan implement <file>` | `in_review → implementing` | — | Executing an approved plan |
 | `/plan implemented <file>` | `implementing`/`fixing → implemented` | — | Claiming completion **with evidence** in the Status Log |
-| `/plan verify <file>` | `implemented → verifying` (short-cut from `implementing`/`fixing`) | — | Starting adversarial verification |
-| `/plan pass <file>` | `verifying → verified` | — | Every criterion checked ✓ |
+| `/plan verify <file>` | `implemented → verifying` (short-cut from `implementing`/`fixing`) | — | Starting adversarial verification. After criteria pass, capture or named-skip the feature write-up and send Andy the generated `/summary` link (or the skip note) before `/plan pass`. |
+| `/plan pass <file>` | `verifying → verified` | — | Every criterion checked ✓, and the Status Log already has the feature write-up send or named-skip send token |
 | `/plan fail <file> <reason>` | `verifying → fixing` | yes | A criterion failed; draft a lesson if foreseeable |
 | `/plan block <file> <reason>` | sets the blocked flag | yes | Something outside your control stops the work |
 | `/plan unblock <file>` | clears the blocked flag | — | Resuming after the obstacle cleared |
 | `/plan defer <file> <reason>` | any → `deferred` | yes | Postponing, with the revival condition recorded |
 | `/plan reactivate <file>` | `deferred → refining` | — | Reviving a deferred plan |
-| `/plan done <file>` | `verified → done` | — | Closing out |
+| `/plan done <file>` | `verified → done` | — | Closing out. Refuse close unless the Status Log has the feature write-up send or named-skip send token. |
 | `/plan abandon <file> <reason>` | any → `abandoned` | yes | Superseded or no longer needed |
 
 Every command also accepts the colon spelling of its
