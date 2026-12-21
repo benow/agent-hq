@@ -426,6 +426,57 @@ public class AuthExternalTests(AuthExternalFixture app) : IClassFixture<AuthExte
             Assert.Equal(HttpStatusCode.OK, init.StatusCode);
         }
     }
+
+    [Fact]
+    public async Task Edge_Reader_Mcp_Works_And_Overview_Stays_404()
+    {
+        await app.Get<IdentityService>().CreateIdentityAsync(
+            "edge-reader", "edge-reader-pass", AgentHQ.Core.Auth.AuthRoles.Reader);
+        string token;
+        using (var login = AsEdge())
+        {
+            var resp = await login.PostAsJsonAsync("/auth/login",
+                new { username = "edge-reader", password = "edge-reader-pass", grant = "token" });
+            resp.EnsureSuccessStatusCode();
+            token = (await resp.Content.ReadFromJsonAsync<JsonElement>(JsonOpts)).GetProperty("token").GetString()!;
+        }
+
+        using (var client = AsEdge(token))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/overview")).StatusCode);
+            var init = await client.PostAsJsonAsync("/mcp", new
+            {
+                jsonrpc = "2.0", id = 1, method = "initialize",
+                @params = new { protocolVersion = "2025-03-26", capabilities = new { },
+                    clientInfo = new { name = "reader-edge-probe", version = "1.0" } }
+            });
+            Assert.Equal(HttpStatusCode.OK, init.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Edge_Worker_Mcp_Initialize_Is_Refused()
+    {
+        await app.Get<IdentityService>().CreateIdentityAsync(
+            "edge-worker", "edge-worker-pass", AgentHQ.Core.Auth.AuthRoles.Worker);
+        string token;
+        using (var login = AsEdge())
+        {
+            var resp = await login.PostAsJsonAsync("/auth/login",
+                new { username = "edge-worker", password = "edge-worker-pass", grant = "token" });
+            resp.EnsureSuccessStatusCode();
+            token = (await resp.Content.ReadFromJsonAsync<JsonElement>(JsonOpts)).GetProperty("token").GetString()!;
+        }
+
+        using var client = AsEdge(token);
+        var init = await client.PostAsJsonAsync("/mcp", new
+        {
+            jsonrpc = "2.0", id = 1, method = "initialize",
+            @params = new { protocolVersion = "2025-03-26", capabilities = new { },
+                clientInfo = new { name = "worker-edge-probe", version = "1.0" } }
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, init.StatusCode);
+    }
 }
 
 /// <summary>
@@ -578,6 +629,25 @@ public class AuthPgTests(PostgresFixture pg) : IClassFixture<PostgresFixture>
             Assert.Contains(audit, a => a.Kind == "bootstrap_ok" && a.Username == "boss");
             Assert.Contains(audit, a => a.Kind == "login_ok" && a.Username == "boss");
             Assert.Contains(audit, a => a.Kind == "denied" && (a.Detail ?? "").Contains("revoked"));
+        }
+        finally { await app.DisposeAsync(); }
+    }
+
+    [SkippableFact]
+    public async Task Postgres_Check_Accepts_Reader()
+    {
+        var connStr = await pg.NewDatabaseAsync();
+        var app = new AgentHQApp
+        {
+            DbProvider = "postgres", PgConnStr = connStr,
+            AdminUser = "boss", AdminPassword = "boss-pass", StartWatchers = false
+        };
+        await app.InitializeAsync();
+        try
+        {
+            var row = await app.Get<IdentityService>().CreateIdentityAsync(
+                "pg-reader", "pg-reader-pass", AgentHQ.Core.Auth.AuthRoles.Reader);
+            Assert.Equal("reader", row.Role);
         }
         finally { await app.DisposeAsync(); }
     }
