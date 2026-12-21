@@ -13,7 +13,7 @@ public class FeatureSummaryAuthTests(FeatureSummaryFixture app) : IClassFixture<
         var html = await FeatureSummaryHarness.LanAsync(app, HttpMethod.Get, "/summary", configure: m =>
             m.Headers.Accept.ParseAdd("text/html"));
         Assert.Equal(HttpStatusCode.Found, html.StatusCode);
-        Assert.Equal("/login", html.Headers.Location?.ToString());
+        Assert.Equal("/login?next=" + Uri.EscapeDataString("/summary"), html.Headers.Location?.ToString());
 
         var json = await FeatureSummaryHarness.LanAsync(app, HttpMethod.Get, "/summary", configure: m =>
             m.Headers.Accept.ParseAdd("application/json"));
