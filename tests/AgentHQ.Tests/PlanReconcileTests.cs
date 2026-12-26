@@ -1184,29 +1184,29 @@ public class PlanReconcileIntegrationTests
         Assert.Contains("only operates on local SQLite", serverProvider.ToString());
         Assert.Equal(afterFirst, await SnapshotAsync(store));
 
-        // A failing action exits 1 (apply warning, failed=1).
+        // A failing action exits 1 (apply warning, failed=1). The failure must NOT depend on file
+        // permissions: CI runs the suite as root, which reads a mode-000 file fine (the original
+        // chmod-000 setup passed locally and failed in CI). Seed a second non-abandoned row at the
+        // resolved done/ path instead — the file is present in the working tree so the planner
+        // still emits the moved row's mark-done + re-point, and the re-point refuses
+        // deterministically (root or not) because the target is still owned by a non-abandoned row.
         using var gitC = new ReconcileGitRepo();
         gitC.Write("docs/plans/done/chmod.md", "# Chmod\n");
         gitC.Commit("init");
         gitC.SetOriginMain();
         var repoC = await store.RegisterAsync(gitC.Root);
         var chmodRow = await store.SeedAsync(repoC, "chmod", "submitted", "docs/plans/chmod.md");
-        var target = Path.Combine(gitC.Root, "docs", "plans", "done", "chmod.md");
-        // Note: moving chmod.md into a plans dir means the row path resolves moved; target exists
-        // locally but is unreadable, so the re-point fails during apply.
-        File.SetUnixFileMode(target, UnixFileMode.None);
-        try
-        {
-            var failOut = new StringWriter();
-            var failCode = await ReconcilePlans.RunAsync(["--apply", "--repo", repoC.Id], failOut, store.DbPath);
-            Assert.Equal(1, failCode);
-            Assert.Contains("failed=1", failOut.ToString());
-            Assert.Equal("submitted", (await store.Plans.GetAsync(chmodRow.Id))!.Status);
-        }
-        finally
-        {
-            File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
+        var holderRow = await store.SeedAsync(repoC, "chmod-holder", "submitted",
+            "docs/plans/done/chmod.md", name: "Chmod holder", contentHash: "hash-chmod-holder");
+
+        var failOut = new StringWriter();
+        var failCode = await ReconcilePlans.RunAsync(["--apply", "--repo", repoC.Id], failOut, store.DbPath);
+        Assert.Equal(1, failCode);
+        Assert.Contains("failed=1", failOut.ToString());
+        Assert.Contains("still registered to non-abandoned plan 'chmod-holder'", failOut.ToString());
+        Assert.Equal("submitted", (await store.Plans.GetAsync(chmodRow.Id))!.Status);
+        // The other planned correction (the holder, already at its finished path) still applied.
+        Assert.Equal("done", (await store.Plans.GetAsync(holderRow.Id))!.Status);
     }
 
     private static async Task<string> SnapshotAsync(ReconcileTempStore store)
