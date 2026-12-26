@@ -21,7 +21,7 @@ public sealed record PlanView(
     string Id, string Slug, string Name, string RepositoryId, string FilePath, string Status,
     long Priority, bool IsBlocked, string? BlockedReason, string? SessionExternalId,
     string? ImplementedBySessionId, long Checked, long Total, long Version,
-    DateTimeOffset Updated, string? Worker);
+    DateTimeOffset CreatedAt, DateTimeOffset Updated, DateTimeOffset? FinishedAt, string? Worker);
 
 public sealed record PlanDependencyView(string Id, string Slug, string Status);
 
@@ -456,12 +456,15 @@ public sealed class FleetService
     private static PlanView ToView(PlanRow p) => new(
         p.Id, p.Slug, p.Name, p.RepositoryId, p.FilePath, p.Status, p.Priority, p.IsBlockedBool,
         p.BlockedReason, p.SessionExternalId, p.ImplementedBySessionId, p.Checked, p.Total,
-        p.Version, p.Updated, Worker: null);
+        p.Version, p.Created, p.Updated, p.Finished, Worker: null);
 
     private static PlanView ToView(WorkerPlanRow p, string worker) => new(
         p.Id, p.Slug, p.Name, p.RepositoryId, p.FilePath, p.Status, p.Priority, p.IsBlocked != 0,
         p.BlockedReason, p.SessionExternalId, p.ImplementedBySessionId, p.Checked, p.Total,
-        p.Version, DateTimeOffset.FromUnixTimeMilliseconds(p.UpdatedAt), worker);
+        p.Version, DateTimeOffset.FromUnixTimeMilliseconds(p.CreatedAt),
+        DateTimeOffset.FromUnixTimeMilliseconds(p.UpdatedAt),
+        p.FinishedAt is { } finished ? DateTimeOffset.FromUnixTimeMilliseconds(finished) : null,
+        worker);
 
     private static LessonView ToView(LessonRow l) => new(
         l.RepositoryId, l.EntryId, l.Title, l.Category, l.SourcePlanId, l.ContentHash, l.FirstSeenAt);

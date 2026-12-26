@@ -204,6 +204,10 @@ public static class ApiEndpoints
 
     public static WebApplication MapPlans(this WebApplication app)
     {
+        // Activity dashboard (activity-dashboard plan): mapped from the ApiEndpoints group
+        // Program.cs already calls, so the composition root stays untouched.
+        app.MapDashboard();
+
         app.MapPost("/plans", async (SubmitPlanRequest req, FleetService fleet) =>
         {
             // One path for REST and MCP: hub-local write/adopt or downward routing to the

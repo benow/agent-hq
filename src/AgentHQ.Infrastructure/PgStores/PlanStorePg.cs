@@ -16,14 +16,14 @@ public sealed class PlanStorePg(AgentHqPgDb db) : IPlanStore
         await using var conn = await db.OpenAsync();
         await conn.ExecuteAsync(
             @"INSERT INTO plans (id, slug, name, repository_id, file_path, status, priority, is_blocked,
-                  content_hash, checked, total, version, created_at, updated_at)
+                  content_hash, checked, total, version, created_at, updated_at, finished_at)
               VALUES (@Id, @Slug, @Name, @RepositoryId, @FilePath, @Status, @Priority, @IsBlocked,
-                  @ContentHash, @Checked, @Total, @Version, @CreatedAt, @UpdatedAt)",
+                  @ContentHash, @Checked, @Total, @Version, @CreatedAt, @UpdatedAt, @FinishedAt)",
             new
             {
                 plan.Id, plan.Slug, plan.Name, plan.RepositoryId, plan.FilePath, plan.Status,
                 plan.Priority, plan.IsBlocked, plan.ContentHash, plan.Checked, plan.Total,
-                plan.Version, plan.CreatedAt, plan.UpdatedAt
+                plan.Version, plan.CreatedAt, plan.UpdatedAt, plan.FinishedAt
             });
         return plan;
     }
@@ -209,8 +209,13 @@ public sealed class PlanStorePg(AgentHqPgDb db) : IPlanStore
     public async Task SetStatusAsync(string id, string status)
     {
         await using var conn = await db.OpenAsync();
+        // Mirror of the SQLite store: entering verified/done records finished_at; leaving
+        // verified/done clears it. Postgres evaluates the CASE on the parameter, same shape.
         await conn.ExecuteAsync(
-            "UPDATE plans SET status = @status, updated_at = @now WHERE id = @id",
+            @"UPDATE plans SET status = @status,
+                  finished_at = CASE WHEN @status IN ('verified', 'done') THEN @now ELSE NULL END,
+                  updated_at = @now
+              WHERE id = @id",
             new { id, status, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
     }
 
