@@ -105,7 +105,14 @@ agent tools (Cursor, DSH, ZCode — no single-tool dependency).
 - [x] 6. Build panel UI: collapsed by default, choice persisted in `localStorage`; collapsed
   header sums up state · current step · open problem count · snapshot age; Problems capped at
   5 with "show all"; Recent steps capped at 10; the plan board is visible on load without a
-  click. Keep `WebUiContractTests` green.
+  click. **Reachability (V4 D1 fix, branch commit `42ec34f`):** `main` is the page's vertical
+  scroll container (`overflow-y: auto; overflow-x: hidden`) and `#board` fills the viewport
+  (`height: 100%; flex: none`), so the collapsed Build summary below the board is reached by
+  wheel/scroll at 1440×1000 and 1280×800; the topbar Build button still expands and scrolls
+  the panel header into view; table scrolling still works. Keep `WebUiContractTests` green.
+  Evidence: worktree `.scratch/ui-check/d1-{1440x1000,1280x800}-result.json`, screenshots
+  `d1-*-01-initial.png`, `d1-*-02-scrolled-to-build-summary.png`, `d1-*-03-expanded.png`,
+  and `d1-table-scroll-result.json`.
 - [x] 7. Activity feed: hide `build.snapshot`, `build.step`, `build.problem` by default behind a
   "Show build activity" toggle; add all three to `KNOWN_EVENTS`; activity breakdown counts
   exclude build events unless toggled. Contract test.
@@ -141,9 +148,14 @@ agent tools (Cursor, DSH, ZCode — no single-tool dependency).
 - V3 — After prune, no fingerprint has more than 50 `build.problem` rows and none is older than
   48 h; the live hub's existing backlog is gone (count before/after recorded).
 - V4 — Browser (DOM + screenshot): landing shows the board with Table sorted Updated desc and
-  the Build panel collapsed; reload keeps it collapsed; the collapsed header names current
-  state/step/problem count; expanding shows at most 5 problems plus show-all; Activity shows
-  plan/session events with no `build.*` rows; the toggle reveals them.
+  the Build panel collapsed; the collapsed Build summary below the board is reachable by
+  scrolling main at 1440×1000 and 1280×800 (state/step/problem count/age readable); reload
+  keeps it collapsed; the collapsed header names current state/step/problem count; expanding
+  shows at most 5 problems plus show-all and 10 recent steps; topbar Build expands and scrolls
+  the panel into view; table scrolling still works and the drawer/Activity scrim are
+  unaffected; Activity shows plan/session events with no `build.*` rows; the toggle reveals
+  them. Evidence: worktree `.scratch/ui-check/d1-1440x1000-*`, `d1-1280x800-*`,
+  `d1-table-scroll-result.json`.
 - V5 — Live `get_dashboard`: demo repo rows absent; blocked plans absent from `stalled`; the
   Cursor qa-batch plans (`session bc-94791888…`, live build steps) report
   `sessionLive=true`, are not stalled, and appear in `activeSessions` with the build source;
@@ -231,3 +243,41 @@ agent tools (Cursor, DSH, ZCode — no single-tool dependency).
   - **Handoff:** branch is committed, clean, and rebase-ready (only plan-doc commits on main
     since base). No push, no deploy. Lead to land after independent verification; live demo
     cleanup + V5/V6 live probes + deploy/verify remain lead-owned.
+
+- 2026-12-26 — **V4 D1 fix + D2/D3 follow-ups (worker `reliability`), rebased onto current
+  main `bd0b7bb` (contains `838101f`; branch base `1c14feb`).** Branch commits: `d7345e9`
+  (original implementation, rebased) + `42ec34f` (this fix). This shared-main plan commit adds
+  this entry.
+  - **D1 (V4 fail):** `main` now scrolls (`overflow-y: auto; overflow-x: hidden`) with
+    `#board { height: 100%; flex: none; }`; `main` is in the thin-scrollbar selector lists.
+    Verified headless Chromium/Playwright on a scratch hub (:5399, 10 plan rows): at
+    1440×1000 and 1280×800 the board is first (`boardTop=52`, board height = viewport − 52),
+    Build is collapsed, `main.scrollHeight` > `main.clientHeight` (1021>948 / 821>748), a wheel
+    over the table brings the collapsed summary header into view (`summaryInViewport=true`;
+    e.g. summary top 954 at 1440×1000; text `stale · idle · 9 open problems · snapshot 32m ago`),
+    reload stays collapsed (explicit collapse stores `agenthq.buildPanel.collapsed=1` and
+    survives reload); topbar Build expands and scrolls the panel header to the topbar edge
+    (1440×1000 panel fully in view; at 1280×800 the expanded panel is taller than the viewport,
+    header lands at top=52 and the bottom is reachable by further main scroll —
+    `bottomInViewport=true` at max scroll); expanded shows 5 problems + `Show all (9)` → 9 and
+    10 recent steps; drawer/scrim/Activity remain fixed and close cleanly; 0 console/page
+    errors, 0 non-2xx. With 40 plan rows in the scratch repo, `#table-wrap` scrolls first at
+    1280×800 (wrap scrollTop 500, main 0, board height stays 748) and after the table reaches
+    its end the wheel chains to main, revealing the Build summary. Evidence:
+    `/home/andy/.zcode/worktrees/agent-hq/dashboard-reliability/.scratch/ui-check/d1-1440x1000-result.json`,
+    `d1-1280x800-result.json`, `d1-table-scroll-result.json`, and the screenshots beside them.
+  - **D2:** `scripts/seed-demo.sh` strips the scheme, then takes a bracketed IPv6 literal whole
+    before stripping `:port`/`/path`. `SEED_API=http://[::1]:1` now passes the loopback guard
+    and reaches curl; `http://192.168.0.178:5317` still refuses; `--allow-remote` still warns
+    then proceeds. `bash -n` clean.
+  - **D3:** `docs/features/mcp.md` `get_build_status` row now states reads are side-effect-free
+    (no slow-step evaluation, event append, problem open or `seen` bump — ingest only) and
+    documents the `lease-release` snapshot close (empty or held by another), matching
+    `docs/operations.md`.
+  - **Tests:** `node --check src/AgentHQ.Api/wwwroot/app.js` clean. `scripts/test.sh` full run
+    after rebase: **429 passed, 4 skipped (LiveSmokeTests, `AGENTHQ_LIVE` off), 0 failed of
+    433** (local 17:58). One preceding full-parallel run hit the known pre-existing timing
+    flake `SpokeE2eTests.Routed_command_claims_on_sse_even_when_heartbeat_is_long` (~5.0 s cap)
+    and passed on retry; no test files were changed by this fix.
+  - Steps 9 and 10 remain unchecked for their lead-owned live parts (production demo cleanup,
+    deploy, post-deploy verify).
