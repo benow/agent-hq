@@ -373,3 +373,26 @@ registration token be re-minted (or the deploy run by hand) so the builds hub se
 build for the D2 live receipts? No `verified` claim until then. Operator answer the same
 turn: **leave it parked** — V5 stays PENDING-Andy, the plan stays `verifying`, no `blocked`
 flag, no `pass`/`fail`.
+
+### 2026-12-26 — V5 live receipts captured, partial (verifier session `sessionsnow-verify-20261226`)
+
+Full evidence: `~/.nastv/sessionsnow-v5/EVIDENCE.md` (screenshots `~/.nastv/sessionsnow-v5-*.png`).
+Hub `agent-hq:fd6f8f9` (builds, 192.168.0.178:5317), 402 plans / lastEventSeq 332208.
+
+- **Now chip — PASS.** `26 of 402 plans` (6.5%) in the UI and `GET /plans?now=true`; same at
+  23:27Z and 23:34Z. Not swamped by stale planned rows.
+- **Sessions panel reading — PASS.** 15 entries, each `worker · status · since→ago` (e.g.
+  `LEGION · IDLE / Fallback models for outdated dsh install / nastv · since 12/26/2026 · 4h ago`);
+  8/15 muted (>7 d quiet); all 15 idle; 0 active sessions at capture.
+- **Plan link in the live panel — NOT PRESENT.** `recentSessions` is 15/15 `planSlug: null` and
+  the DOM has 0 `a.session-plan` links. Cause measured, not inferred: the hub is container mode
+  (hub `sessions` table 0 rows), the registry is ZCode-only (Cursor/DSH ids absent), only 6 of
+  72 plans carrying `sessionExternalId` join a ZCode session, and those sessions rank 19/60/225/
+  228/356/361 in recency — outside the 15-entry pulse (only rank 19 is inside the hub's 50-row
+  window). A labelled synthetic `.session-plan` probe opened the plan overlay
+  (`sessionsnow-v5-link-probe.png`); the E2E `StartedPlanLinksItsSessionInTheOverviewRegistry`
+  stays green. The link mechanism works; the live top-15 contains nothing to link.
+- **Verdict:** V1–V4 PASS, V5 **partial** (2 of 3 receipts; plan-link receipt not reproducible
+  in live data). The plan stays `verifying`; this is a plan-wording/cap question (D2 asks for a
+  working plan link; B1 fixes the pulse at 15) for Linda/Andy, not an implementation defect.
+  Outstanding item filed: `agent-hq/sessionsnow-plan-link-live`.

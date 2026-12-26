@@ -38,8 +38,8 @@ history — the documents that were written *before* the code, with the reasons 
 decisions were made. They are useful when you need to know *why* something works the way it does;
 the pages above describe *what* it does.
 
-- [`plans/create.md`](plans/create.md) — the v1 architecture plan (v12 after the rename to Agent HQ)
-- [`plans/web-ui.md`](plans/web-ui.md) — the web UI plan
+- [`plans/done/create.md`](plans/done/create.md) — the v1 architecture plan (v12 after the rename to Agent HQ)
+- [`plans/done/web-ui.md`](plans/done/web-ui.md) — the web UI plan
 - [`plans/conversation-enhancements-etc.md`](plans/conversation-enhancements-etc.md) — addressed
   conversation between actors (Exchange v2), and the retirement of the separate Fleet Room
 - `plans/lessons.md` — accumulated lessons for repositories managed by Agent HQ

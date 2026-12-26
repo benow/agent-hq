@@ -820,7 +820,7 @@ gaps fixed, each checked against the source:
 - **Sizes and routes were ambiguous.** Phase 2 now fixes the build order, the REST table, the
   error-code list, the options record with env var names and defaults, and the event types.
 - **Criterion 14 was wrong.** The activity panel already collapses nothing today and
-  `session.updated` churn was already fixed at the source (see `docs/plans/web-ui.md`,
+  `session.updated` churn was already fixed at the source (see `docs/plans/done/web-ui.md`,
   2026-10-24). The criterion now asks for aggregation of *incoming* events while the panel is
   closed, with a stated reconciliation rule, so poll fallback cannot double-count.
 - **The plan's own identity workaround is now part of the work.** `docs/README.md` links
