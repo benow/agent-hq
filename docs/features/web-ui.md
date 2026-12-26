@@ -15,8 +15,8 @@ holders including `uat-it` and `uat-it-2` with since-when and PID liveness, both
 slot SHAs, current step, recent durations with start/end when known, a diagnosis line
 for stale/unknown, paused, quarantined, already pushed / deployment outstanding,
 pending delivery, leftover testdb owners and retained demo age, open build-system
-problems), a plans table,
-a plan fly-out, and an activity panel. It is plain HTML, CSS and JavaScript served from
+problems), a plans table (or the **Board** view), a plan fly-out, and an activity panel.
+It is plain HTML, CSS and JavaScript served from
 `src/AgentHQ.Api/wwwroot/` — no build step, no framework, no external requests, no fonts or
 analytics loaded from anywhere.
 
@@ -41,6 +41,41 @@ is small and already complete.
 
 The table follows the event stream, so a plan that changes in another tab, by an agent, or by a
 `/plan` command updates in place without a refresh.
+
+## The board view
+
+The **Table / Board** toggle in the filter bar switches the same page to the activity board
+(`GET /dashboard`, the server's fleet-wide snapshot — see
+[Activity dashboard](activity-dashboard.md)). Table-only controls (status, chips, repository,
+search) hide in Board mode; the toggle is the only mode control.
+
+The board renders the server's buckets directly; it never re-derives readiness or ordering:
+
+- **In progress** — `implementing`/`verifying`/`fixing` cards with step progress, the linked
+  session with its live/idle state and last-seen time, and a **stalled** badge when no live
+  session is attached.
+- **Queued** — ready work (`in_review`, not blocked, dependencies verified/done) in server rank
+  order: `#rank`, priority badge, step progress, direct dependencies and the unmet blockers it
+  is waiting on. Priority (`PATCH /plans/{id}` or the fly-out's Priority control) is the
+  ordering lever; `created_at` ascending breaks ties.
+- **Verification** — `implemented` cards with the claiming session (`implemented by …`) and
+  how long they have been waiting.
+- **Recently finished** — `verified`/`done` cards with their `finishedAt` in the window
+  (7 days; `windowDays` is server-side, a `?windowDays=` query on `/dashboard`).
+- **Attention strip** above the lanes — blocked plans with their reason and unmet blockers,
+  stalled in-progress plans, and the verification queue repeated so it is flagged separately.
+
+Each card is a button (click or Enter/Space) that opens the existing plan fly-out, so every
+action still goes through the same state machine. A short summary line above the strip shows the
+bucket totals and window.
+
+Live updates ride the existing `/events` stream: `plan.updated` patches the card's progress and
+version in place from the payload, while structural events (`plan.created`,
+`plan.status_changed`, `plan.blocked`/`plan.unblocked`, `plan.session_linked`,
+`session.created`/`session.updated`) coalesce into a `GET /dashboard` refetch. After a stream
+reconnect the board refetches the whole snapshot, so a gap cannot leave stale cards. On narrow
+screens the four lanes stack; the board region and lanes keep visible scrollbars like the
+table.
 
 ## The plan fly-out
 
@@ -151,6 +186,7 @@ Re-running is idempotent.
 ## See also
 
 - [API reference](api.md) — every endpoint the UI calls
-- [Events](events.md) — the stream the table and the activity panel follow
+- [Activity dashboard](activity-dashboard.md) — the snapshot behind the Board view
+- [Events](events.md) — the stream the table, board and activity panel follow
 - [Plan lifecycle](plan-lifecycle.md) — the states the action menu mirrors
 - [Basic usage](../usage.md) — the first hour after install

@@ -23,8 +23,9 @@ point at the page that owns a topic.
 | [Sessions](features/sessions.md) | How agent sessions are discovered and tracked, digests, schema guard, degraded modes | You want to see what agents are doing, or session tracking looks empty |
 | [Events and the activity feed](features/events.md) | The durable event log, SSE streaming with replay, event types, the activity panel | You are integrating with live updates, or investigating missing feed entries |
 | [MCP tools](features/mcp.md) | The project-manager façade: every tool, auth off loopback, Exchange tool names, the orientation rhythm | You are wiring a project-manager agent to Agent HQ |
+| [Activity dashboard](features/activity-dashboard.md) | `GET /dashboard` and MCP `get_dashboard`: buckets, queue ordering and priority, attention, SSE behaviour, verification | You want one live view of in-flight work, the next-up queue, recently finished work or attention items |
 | [Exchange](features/exchange.md) | Addressed questions, messages, files; inbox, claim, reply, blobs | You need agents and people to leave each other work that is not a plan |
-| [Web UI](features/web-ui.md) | Login when required, the Build panel, the table, filters, fly-out, activity panel | You are using or changing the browser interface |
+| [Web UI](features/web-ui.md) | Login when required, the Build panel, the table, Board view, filters, fly-out, activity panel | You are using or changing the browser interface |
 | [Feature summary](features/feature-summary.md) | Andy's date-range digest: write-ups, demo videos, seen state, capture timing | You are recording a landed feature or opening `/summary` |
 | [API reference](features/api.md) | Every REST endpoint with parameters, plus the data shapes they return | You are writing a client |
 | [The ZCode integration](features/zcode-integration.md) | The `/plan` command pack, the prompt hook, the installer, and what it writes into your home directory | You are setting up or debugging the shipped worker-agent adapter |

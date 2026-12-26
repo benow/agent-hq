@@ -63,7 +63,11 @@
     </section>
     <section id="board" aria-label="Plans">
       <div class="filters" id="filters">
-        <select id="filter-status" aria-label="Filter by status">
+        <div class="view-toggle" role="group" aria-label="View">
+          <button id="btn-view-table" class="chip active" type="button" aria-pressed="true">Table</button>
+          <button id="btn-view-board" class="chip" type="button" aria-pressed="false">Board</button>
+        </div>
+        <select id="filter-status" class="table-only" aria-label="Filter by status">
           <option value="">All statuses</option>
           <option value="__queue_implemented">Verification queue</option>
           <option value="fixing">Fixing (rework)</option>
@@ -78,13 +82,13 @@
           <option value="deferred">Deferred</option>
           <option value="abandoned">Abandoned</option>
         </select>
-        <button class="chip" data-filter="ready">Ready</button>
-        <button class="chip" data-filter="blocked">Blocked</button>
-        <button class="chip" data-filter="__now" title="Moving (implementing/verifying/fixing/in review), blocked, or touched in the last 7 days — done and verified never count">Now</button>
-        <select id="repo-filter" aria-label="Repository filter"><option value="">All repositories</option></select>
-        <input id="search" type="search" placeholder="Search plans…" aria-label="Search plans">
+        <button class="chip table-only" data-filter="ready">Ready</button>
+        <button class="chip table-only" data-filter="blocked">Blocked</button>
+        <button class="chip table-only" data-filter="__now" title="Moving (implementing/verifying/fixing/in review), blocked, or touched in the last 7 days — done and verified never count">Now</button>
+        <select id="repo-filter" class="table-only" aria-label="Repository filter"><option value="">All repositories</option></select>
+        <input id="search" class="table-only" type="search" placeholder="Search plans…" aria-label="Search plans">
         <span class="spacer"></span>
-        <span id="result-count" class="muted"></span>
+        <span id="result-count" class="muted table-only"></span>
       </div>
       <div id="table-wrap" class="table-wrap">
         <table id="plans-table" class="plans">
@@ -102,6 +106,29 @@
           <tbody id="plans-body"></tbody>
         </table>
         <div id="empty" class="empty hidden">No plans match. Submit one, or run the demo seed script.</div>
+      </div>
+
+      <div id="board-view" class="board-view hidden" aria-label="Activity board">
+        <div id="board-summary" class="board-summary muted"></div>
+        <section id="attention-strip" class="attention-strip" aria-label="Attention"></section>
+        <div class="lanes">
+          <section class="lane" id="lane-in-progress" data-lane="in-progress" aria-label="In progress">
+            <header class="lane-head"><h2>In progress <span class="lane-count" id="count-in-progress">0</span></h2></header>
+            <div class="lane-cards" id="cards-in-progress"></div>
+          </section>
+          <section class="lane" id="lane-queued" data-lane="queued" aria-label="Queued">
+            <header class="lane-head"><h2>Queued <span class="lane-count" id="count-queued">0</span></h2></header>
+            <div class="lane-cards" id="cards-queued"></div>
+          </section>
+          <section class="lane" id="lane-verification" data-lane="verification" aria-label="Verification">
+            <header class="lane-head"><h2>Verification <span class="lane-count" id="count-verification">0</span></h2></header>
+            <div class="lane-cards" id="cards-verification"></div>
+          </section>
+          <section class="lane" id="lane-recently-finished" data-lane="recently-finished" aria-label="Recently finished">
+            <header class="lane-head"><h2>Recently finished <span class="lane-count" id="count-recently-finished">0</span></h2></header>
+            <div class="lane-cards" id="cards-recently-finished"></div>
+          </section>
+        </div>
       </div>
     </section>
 

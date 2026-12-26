@@ -30,18 +30,22 @@ h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: v
 
 /* Scrollbars are always visible where content scrolls: the default overlay bars hide
    themselves, which reads as "there is no way to scroll". */
-.table-wrap, .panel-scroll, .markdown, .history, .drawer-side, dialog {
+.table-wrap, .panel-scroll, .markdown, .history, .drawer-side, dialog,
+.board-view, .lane-cards {
   scrollbar-width: thin;
   scrollbar-color: var(--scrollthumb) transparent;
 }
 .table-wrap::-webkit-scrollbar, .panel-scroll::-webkit-scrollbar, .markdown::-webkit-scrollbar,
-.history::-webkit-scrollbar, .drawer-side::-webkit-scrollbar { width: 10px; height: 10px; }
+.history::-webkit-scrollbar, .drawer-side::-webkit-scrollbar, .board-view::-webkit-scrollbar,
+.lane-cards::-webkit-scrollbar { width: 10px; height: 10px; }
 .table-wrap::-webkit-scrollbar-thumb, .panel-scroll::-webkit-scrollbar-thumb, .markdown::-webkit-scrollbar-thumb,
-.history::-webkit-scrollbar-thumb, .drawer-side::-webkit-scrollbar-thumb {
+.history::-webkit-scrollbar-thumb, .drawer-side::-webkit-scrollbar-thumb, .board-view::-webkit-scrollbar-thumb,
+.lane-cards::-webkit-scrollbar-thumb {
   background: var(--scrollthumb); border-radius: 5px; border: 2px solid var(--bg);
 }
 .table-wrap::-webkit-scrollbar-track, .panel-scroll::-webkit-scrollbar-track, .markdown::-webkit-scrollbar-track,
-.history::-webkit-scrollbar-track, .drawer-side::-webkit-scrollbar-track { background: transparent; }
+.history::-webkit-scrollbar-track, .drawer-side::-webkit-scrollbar-track, .board-view::-webkit-scrollbar-track,
+.lane-cards::-webkit-scrollbar-track { background: transparent; }
 
 #topbar {
   display: flex; align-items: center; gap: 14px; padding: 0 16px; min-width: 0;
@@ -326,3 +330,84 @@ ul.spoke-plans li .name { min-width: 0; overflow: hidden; text-overflow: ellipsi
 .msg-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
 .msg-author { font-weight: 600; }
 .msg-body { margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Activity board (activity-dashboard plan): the Table/Board toggle swaps the plans table for
+   four server-bucketed lanes plus the attention strip. Table-only filters stay in the DOM
+   but hide in board mode, so the toggle is the only mode control. */
+#board.board-mode .table-only { display: none; }
+.view-toggle { display: flex; gap: 4px; }
+.view-toggle .chip { padding: 4px 10px; }
+.board-view {
+  flex: 1; min-height: 0; overflow: auto; padding: 12px 16px 24px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.board-summary { font-size: 12px; }
+.attention-strip {
+  flex: none; display: flex; flex-direction: column; gap: 10px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 10px 12px;
+}
+.attention-head { display: flex; align-items: center; gap: 8px; }
+.attention-head h2 { margin: 0; }
+.attention-group { display: flex; flex-direction: column; gap: 6px; }
+.attention-title {
+  font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
+}
+.attention-cards {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px;
+  align-items: start;
+}
+.lanes {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: start;
+}
+.lane {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  display: flex; flex-direction: column; min-width: 0;
+}
+.lane-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-bottom: 1px solid var(--line);
+}
+.lane-head h2 { margin: 0; }
+.lane-count {
+  display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 9px;
+  background: rgba(255,255,255,.07); color: var(--text); font-size: 11px; font-weight: 600;
+  text-align: center; font-variant-numeric: tabular-nums;
+}
+.lane-cards {
+  display: flex; flex-direction: column; gap: 8px; padding: 8px;
+  overflow: auto; min-height: 60px; max-height: calc(100vh - 290px);
+}
+.lane-empty { padding: 8px 4px; }
+.board-card {
+  background: var(--panel-2); border: 1px solid var(--line); border-left: 3px solid var(--line);
+  border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+  cursor: pointer; min-width: 0;
+}
+.board-card:hover { border-color: #3a4352; }
+.board-card:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.board-card.selected { background: rgba(91,140,255,.10); border-left-color: var(--accent); }
+.board-card[data-bucket="progress"] { border-left-color: var(--warn); }
+.board-card[data-bucket="queued"] { border-left-color: var(--accent); }
+.board-card[data-bucket="verification"] { border-left-color: #c987ff; }
+.board-card[data-bucket="finished"] { border-left-color: var(--ok); }
+.board-card[data-bucket="blocked"] { border-left-color: var(--blocked); }
+.board-card[data-bucket="stalled"] { border-left-color: var(--bad); }
+.card-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.card-title { font-weight: 600; font-size: 13px; line-height: 1.3; overflow-wrap: anywhere; }
+.card-sub { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.card-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 11px; }
+.card-note { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.card-note.warn { color: #f0a06a; }
+.rank-badge { font-size: 11px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
+.badge.stalled { background: rgba(248,81,73,.16); color: #ffb4ae; }
+.session-state { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; white-space: nowrap; }
+.session-state.live { color: var(--ok); }
+.session-state.quiet { color: var(--warn); }
+@media (max-width: 1100px) {
+  .lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lane-cards { max-height: none; }
+}
+@media (max-width: 680px) {
+  .lanes { grid-template-columns: 1fr; }
+}

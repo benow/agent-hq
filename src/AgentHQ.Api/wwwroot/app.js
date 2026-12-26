@@ -48,6 +48,9 @@ const state = {
   tab: "content",
   workers: [],
   pairingNonce: null,
+  view: "table",
+  dashboard: null,
+  boardRefreshTimer: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -488,6 +491,246 @@ function markSelected() {
   for (const tr of document.querySelectorAll("#plans-body tr")) {
     tr.classList.toggle("selected", tr.dataset.id === state.selected);
   }
+  for (const card of document.querySelectorAll("#board-view .board-card")) {
+    card.classList.toggle("selected", card.dataset.planId === state.selected);
+  }
+}
+
+// ---------- activity board ----------
+// The Board view renders the server's GET /dashboard snapshot — the same buckets, ordering
+// and attention membership every other consumer reads. The client never re-derives a bucket:
+// structural events refetch the snapshot, and a plan.updated event carries the new progress
+// so a card patches in place without a refresh.
+
+function shortSession(id) {
+  return String(id || "").replace(/^session_/, "").slice(0, 8) || "—";
+}
+
+function boardItems(snapshot) {
+  const lists = [
+    snapshot.inProgress, snapshot.queued, snapshot.verificationQueue, snapshot.recentlyFinished,
+    snapshot.attention && snapshot.attention.blocked,
+    snapshot.attention && snapshot.attention.stalledInProgress,
+    snapshot.attention && snapshot.attention.verificationQueue,
+  ];
+  return lists.flatMap((list) => (list || []));
+}
+
+function mergeBoardPlan(item) {
+  const existing = state.plans.get(item.id) || {};
+  state.plans.set(item.id, {
+    ...existing,
+    id: item.id, slug: item.slug, name: item.name, status: item.status, priority: item.priority,
+    blocked: item.blocked, blockedReason: item.blockedReason,
+    session: item.session ? item.session.id : null,
+    implementedBy: item.implementedBy ?? existing.implementedBy ?? null,
+    progress: item.progress,
+    version: item.version ?? existing.version,
+    updated: item.updated,
+    repositoryId: item.repositoryId || existing.repositoryId,
+    worker: item.worker ?? existing.worker,
+    finishedAt: item.finishedAt ?? null,
+  });
+}
+
+async function loadDashboard() {
+  try {
+    const snapshot = await api("/dashboard");
+    state.dashboard = snapshot;
+    for (const item of boardItems(snapshot)) mergeBoardPlan(item);
+    if (state.view === "board") renderBoard();
+  } catch (e) {
+    console.warn("[dashboard] snapshot load failed", e);
+    const summary = $("#board-summary");
+    if (summary) summary.textContent = `Dashboard unavailable — ${e.message}. The next event retries.`;
+  }
+}
+
+function scheduleBoardRefresh() {
+  if (state.view !== "board") return;
+  clearTimeout(state.boardRefreshTimer);
+  state.boardRefreshTimer = setTimeout(() => { void loadDashboard(); }, 120);
+}
+
+function patchBoardProgress(planId, progress, version) {
+  const next = progress
+    ? { checkedCount: progress.checkedCount ?? progress.checked ?? 0, total: progress.total ?? 0 }
+    : null;
+  if (next || version !== undefined) {
+    if (state.dashboard) {
+      for (const item of boardItems(state.dashboard)) {
+        if (item.id !== planId) continue;
+        if (next) item.progress = { ...next };
+        if (version !== undefined) item.version = version;
+      }
+      if (state.view === "board") renderBoard();
+    }
+    const plan = state.plans.get(planId);
+    if (plan) {
+      if (next) plan.progress = { ...next };
+      if (version !== undefined) plan.version = version;
+      renderTable();
+    }
+  }
+}
+
+function setView(view) {
+  state.view = view;
+  const board = view === "board";
+  $("#board").classList.toggle("board-mode", board);
+  $("#table-wrap").classList.toggle("hidden", board);
+  $("#board-view").classList.toggle("hidden", !board);
+  $("#btn-view-table").classList.toggle("active", !board);
+  $("#btn-view-board").classList.toggle("active", board);
+  $("#btn-view-table").setAttribute("aria-pressed", String(!board));
+  $("#btn-view-board").setAttribute("aria-pressed", String(board));
+  if (board) void loadDashboard();
+  else renderTable();
+}
+
+function boardProgressEl(item) {
+  const progress = item.progress || { checkedCount: 0, total: 0 };
+  const wrap = el("div", "progress");
+  const bar = el("div", "bar");
+  const fill = el("i");
+  fill.style.width = progress.total ? `${Math.round((progress.checkedCount / progress.total) * 100)}%` : "0";
+  bar.append(fill);
+  wrap.append(bar, el("span", "n", progress.total ? `${progress.checkedCount}/${progress.total}` : "0/0"));
+  return wrap;
+}
+
+function boardCard(item, kind) {
+  const card = el("div", "board-card");
+  card.dataset.planId = item.id;
+  card.dataset.bucket = kind;
+  card.tabIndex = 0;
+  card.setAttribute("role", "button");
+  card.setAttribute("aria-label", `${item.name} (${STATUS_LABEL[item.status] || item.status})`);
+  if (item.id === state.selected) card.classList.add("selected");
+
+  const head = el("div", "card-head");
+  if (item.rank) head.append(el("span", "rank-badge", `#${item.rank}`));
+  if (item.priority) head.append(el("span", "badge pri", `P${item.priority}`));
+  if (item.worker) head.append(el("span", "badge worker", `⬡ ${item.worker}`));
+  if (item.stalled) head.append(el("span", "badge stalled", "stalled"));
+  if (item.blocked) head.append(el("span", "badge blocked", "blocked"));
+  head.append(el("span", `status status-${item.status}`, STATUS_LABEL[item.status] || item.status));
+  card.append(head);
+
+  card.append(el("div", "card-title", item.name));
+  card.append(el("div", "card-sub", item.worker ? `${item.slug} · ${item.repositoryId || ""}` : item.slug));
+  card.append(boardProgressEl(item));
+
+  if (kind === "progress") {
+    const session = item.session;
+    if (session) {
+      const line = el("div", "card-line");
+      line.append(el("span", `session-state ${session.live ? "live" : "quiet"}`,
+        session.live ? "live session" : `session ${session.status || "idle"}`));
+      line.append(el("span", "session-chip", shortSession(session.id)));
+      if (session.updated) line.append(el("span", "muted", `last seen ${ago(session.updated)}`));
+      card.append(line);
+      if (session.title) card.append(el("div", "card-note", session.title));
+    } else {
+      card.append(el("div", "card-line muted", "no linked session — stalled"));
+    }
+  }
+  if (kind === "queued" || kind === "blocked") {
+    if (item.unmetDependencies && item.unmetDependencies.length) {
+      card.append(el("div", "card-note warn",
+        "waiting on " + item.unmetDependencies.map((d) => `${d.slug} (${d.status})`).join(", ")));
+    }
+    if (item.dependencies && item.dependencies.length) {
+      card.append(el("div", "card-note muted", "deps: " + item.dependencies
+        .map((d) => `${d.slug}${d.met ? " ✓" : ` (${d.status})`}`).join(", ")));
+    }
+  }
+  if (kind === "blocked" && item.blockedReason) card.append(el("div", "card-note warn", item.blockedReason));
+  if (kind === "verification") {
+    if (item.implementedBy) card.append(el("div", "card-line muted", `implemented by ${shortSession(item.implementedBy)}`));
+    card.append(el("div", "card-line muted", `waiting ${ago(item.updated)}`));
+  }
+  if (kind === "finished") {
+    card.append(el("div", "card-line muted", item.finishedAt ? `finished ${ago(item.finishedAt)}` : "finished"));
+  }
+  if (kind === "stalled") {
+    const session = item.session;
+    if (session) {
+      card.append(el("div", "card-note muted",
+        `session ${shortSession(session.id)} · ${session.live ? "live" : (session.status || "idle")}`
+        + (session.updated ? ` · last seen ${ago(session.updated)}` : "")));
+    } else {
+      card.append(el("div", "card-note muted", "no linked session"));
+    }
+  }
+
+  card.addEventListener("click", () => { void openPlan(item.id); });
+  card.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void openPlan(item.id); }
+  });
+  return card;
+}
+
+function renderLane(listId, countId, list, total, kind, emptyText) {
+  const box = $(`#${listId}`);
+  box.innerHTML = "";
+  const items = list || [];
+  $(`#${countId}`).textContent = String(total ?? items.length);
+  if (!items.length) { box.append(el("div", "lane-empty muted", emptyText)); return; }
+  for (const item of items) box.append(boardCard(item, kind));
+  if ((total ?? items.length) > items.length) {
+    box.append(el("div", "lane-empty muted", `showing the first ${items.length} of ${total}`));
+  }
+}
+
+function renderAttention(d) {
+  const strip = $("#attention-strip");
+  strip.innerHTML = "";
+  const attention = d.attention || {};
+  const blocked = attention.blocked || [];
+  const stalled = attention.stalledInProgress || [];
+  const verification = attention.verificationQueue || [];
+  const head = el("div", "attention-head");
+  head.append(el("h2", "", "Attention"));
+  head.append(el("span", "lane-count", String(d.counts?.attention ?? 0)));
+  strip.append(head);
+  if (!blocked.length && !stalled.length && !verification.length) {
+    strip.append(el("div", "muted", "Nothing needs attention."));
+    return;
+  }
+  const group = (title, list, kind) => {
+    if (!list.length) return;
+    const wrap = el("div", "attention-group");
+    wrap.append(el("div", "attention-title", `${title} (${list.length})`));
+    const cards = el("div", "attention-cards");
+    for (const item of list.slice(0, 8)) cards.append(boardCard(item, kind));
+    if (list.length > 8) cards.append(el("div", "muted", `+${list.length - 8} more — see the lanes`));
+    wrap.append(cards);
+    strip.append(wrap);
+  };
+  group("Blocked", blocked, "blocked");
+  group("Stalled in progress", stalled, "stalled");
+  group("Verification queue", verification, "verification");
+}
+
+function renderBoard() {
+  const d = state.dashboard;
+  if (!d) return;
+  const counts = d.counts || {};
+  $("#board-summary").textContent =
+    `${counts.inProgress ?? 0} in progress · ${counts.queued ?? 0} queued · `
+    + `${counts.verificationQueue ?? 0} in verification · ${counts.recentlyFinished ?? 0} finished in ${d.windowDays} days · `
+    + `${counts.attention ?? 0} need attention`;
+  renderLane("cards-in-progress", "count-in-progress", d.inProgress, counts.inProgress, "progress",
+    "Nothing in progress.");
+  renderLane("cards-queued", "count-queued", d.queued, counts.queued, "queued",
+    "No ready work queued.");
+  renderLane("cards-verification", "count-verification", d.verificationQueue, counts.verificationQueue, "verification",
+    "Verification queue is empty.");
+  renderLane("cards-recently-finished", "count-recently-finished", d.recentlyFinished, counts.recentlyFinished, "finished",
+    `Nothing finished in the last ${d.windowDays} days.`);
+  renderAttention(d);
+  markSelected();
 }
 
 // ---------- sessions ----------
@@ -635,12 +878,25 @@ function applyEvent(evt, { silent = false } = {}) {
 
   const p = evt.payload || {};
   switch (evt.type) {
-    case "plan.created":
     case "plan.updated":
+      // Progress/version patch from the payload: a board card updates in place without a
+      // snapshot refetch (the event already carries the new step counts and version).
+      patchBoardProgress(p.planId, p.progress, p.version);
+      void refreshPlan(p.planId).then(() => {
+        renderTable();
+        if (state.selected === p.planId && !document.querySelector("#drawer").classList.contains("hidden")) {
+          void openPlan(p.planId, { keepTab: true, quiet: true });
+        }
+      });
+      break;
+    case "plan.created":
     case "plan.status_changed":
     case "plan.session_linked":
     case "plan.blocked":
     case "plan.unblocked":
+      // Structural moves: the board refetches the server snapshot — bucket membership and
+      // queue ranks are server rules and are never re-derived in the browser.
+      scheduleBoardRefresh();
       void refreshPlan(p.planId).then(() => {
         renderTable();
         if (state.selected === p.planId && !document.querySelector("#drawer").classList.contains("hidden")) {
@@ -650,6 +906,7 @@ function applyEvent(evt, { silent = false } = {}) {
       break;
     case "session.created":
     case "session.updated":
+      scheduleBoardRefresh();
       loadSessions();
       void backfillActivity();
       break;
@@ -697,8 +954,12 @@ function connectStream() {
   setConn("polling", "events: connecting…");
 
   source.onopen = () => {
+    const wasDown = state.conn === "offline" || state.conn === "polling";
     setConn("live", "events: live");
     clearInterval(state.pollTimer);
+    // A reconnect may have skipped or raced a structural event while the stream was down:
+    // refetch the whole board snapshot so the lanes agree with the server again.
+    if (wasDown) scheduleBoardRefresh();
   };
   // EventSource only surfaces named events, and the server names each event by its type, so
   // listen for both the known types and the default (unnamed) channel — the latter is how a
@@ -912,6 +1173,7 @@ async function run(fn) {
     toast("Done.", "ok");
     await refreshPlan(state.selected);
     renderTable();
+    scheduleBoardRefresh();
     await openPlan(state.selected, { keepTab: true, quiet: true });
     return result;
   } catch (e) {
@@ -1121,9 +1383,12 @@ $("#sessions").addEventListener("click", (e) => {
   if (plan) openPlan(plan.id);
 });
 
+$("#btn-view-table").addEventListener("click", () => setView("table"));
+$("#btn-view-board").addEventListener("click", () => setView("board"));
+
 $("#filters").addEventListener("click", async (e) => {
   const chip = e.target.closest(".chip");
-  if (!chip) return;
+  if (!chip || chip.dataset.view === undefined && !chip.dataset.filter) return;
   // Chips toggle: pressing the active one again returns to the unfiltered table.
   state.filter = chip.classList.contains("active") ? "all" : chip.dataset.filter;
   for (const c of document.querySelectorAll(".chip")) c.classList.toggle("active", c === chip);
@@ -1205,7 +1470,11 @@ document.addEventListener("pointerdown", (e) => {
   if (!isClosed($("#drawer"))) closeDrawer();
   else setActivity(false);
 }, true);
-setInterval(() => { renderTable(); renderSessions(); }, 30_000);
+setInterval(() => {
+  renderTable();
+  renderSessions();
+  if (state.view === "board") renderBoard();
+}, 30_000);
 
 // Panels start below the topbar; when the bar wraps (narrow screens) they follow its height.
 function syncTopbarHeight() {
