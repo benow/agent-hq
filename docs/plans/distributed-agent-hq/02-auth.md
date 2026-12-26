@@ -202,3 +202,41 @@ an explicit external access point at the existing edge.
   password in builds env files (and it crossed the LAN over plain HTTP once). The env
   bootstrap stays for headless/CI hosts only. Implementation belongs with part 8's
   onboarding work (wizard page + `POST /setup/complete` + one-time code generation).
+
+- 2026-12-13 — /plan:verify (fresh session `sess_f5bbe0fe…`, Linda driving). The row had
+  sat `implemented` since 2026-11-21 while auth was already live; this pass re-verifies
+  against the code, the suite and the deployed hub. Entry friction re-confirmed the
+  dead-letter finding (typed `/plan:verify` from the laptop reaches the agent, not the
+  hook feed); `implemented → verifying` is recorded through
+  `POST /hooks/zcode/prompts` on the local spoke.
+
+  | Criterion | Evidence | Verdict |
+  |---|---|---|
+  | 1 | Full suite via `scripts/test.sh` on the working tree: **272 passed / 0 failed / 4 live-skipped**; `E2eSimulationTests` and `WebUiContractTests` unchanged and green (loopback hook/UI/API need no credentials). | **PASS** |
+  | 2 | Live on `https://192.168.0.178:5317`: anonymous `/overview` → 401, `/plans` → 401, `/app.js` → 401; `GET /` with `Accept: text/html` → 302 `/login`; `POST /auth/login` (token grant) → bearer; `GET /overview` with the bearer → 200; cookie grant → `agent_hq_token; path=/; samesite=lax; httponly`; `/events?sinceSeq=0` and live `/events` authenticate with the cookie (`text/event-stream`, `retry: 5000`, event frames). | **PASS** |
+  | 3 | Tests green: wrong password 401 + audit, unknown identity 401, rate limit "kicks in and says so", revoked token 401 on next call, logout revokes. Live: wrong password → 401 and an `auth_audit` row `login_failed … bad credentials`; `POST /auth/logout` on both grants → 200, then 401 with `denied … unknown or revoked token` / `no valid token` rows alongside `token_revoked`. Rate-limit backoff itself was **not** driven live (5 failures/10 min is per-source on the shared hub); the named test pins it. | **PASS** |
+  | 4 | `AuthMcpTests` green, and the **deployed-hub** transcript the 2026-11-21 entry left outstanding is now captured: bearer → `initialize` 200 (`serverInfo agent-hq 1.0.0`), `tools/list` → 12 tools, `tools/call get_overview` → 200 with repositories/plans payload. | **PASS** |
+  | 5 | Hub side pinned by `AuthExternalTests` (in the 22-test run): edge header → `/auth/login` and `/mcp` only, every other path 404 even with credentials, wrong edge secret = ordinary LAN perimeter. The live-over-the-edge clause is **not claimable**: the V1 vhost is not stood up (gated on criterion 6 and Andy's approval). | **PASS (hub side) / PENDING (live edge)** |
+  | 6 | No probe recorded. Needs Linda (where V1 runs, transport, captured request/response). Raised to her this session; she is the actor who can answer it. | **PENDING-Linda** |
+
+  **Mutation check** (adversarial pass): forcing the loopback-trust branch
+  (`IPAddress.IsLoopback(remote)` → `true` in `AuthMiddleware`) turns **15/22** auth tests
+  red, including `AuthPgTests`; restore is byte-identical (`git status` clean for the file)
+  → 22/22 green. The perimeter tests bite.
+
+  Tree: HEAD `5834e86` + the pre-existing docs-only triage edits to four plan files (not
+  this plan's, not staged) + the untracked `actionlint` binary.
+
+  **Verdict: 4 PASS, 1 PASS-hub-side/PENDING-live-edge, 1 PENDING-Linda.** Nothing here is
+  implementation-fixable, so no `/plan fail`. The plan stays in `verifying`: `verified`
+  waits on the V1 probe (criterion 6) and the live edge clause (criterion 5), both
+  external. The 2026-11-22 setup-code wizard amendment remains part 8 work, not a gap
+  here.
+
+  **Premise check on the two pending items.** Criterion 6 and the live-edge clause of
+  criterion 5 both rest on "Linda V1 = Meta Muse on an external VM, MCP-only through the
+  edge". The 2026-12-12 correction records Linda as a **Chrome extension on the laptop**
+  (not Muse), reaching the dashboard directly and the spoke by commands. If that is still
+  the topology, there may be no external MCP principal to probe, and the edge stand-up
+  should be re-scoped before anyone builds it. Raised to Linda — a decision, not a gap in
+  the implementation.

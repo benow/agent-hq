@@ -213,3 +213,18 @@ The service this plan belongs to was renamed dev-bridge → Agent HQ (see create
 date). Only identifiers moved: `src/AgentHQ.Api/wwwroot/`, the page title and brand now read
 "Agent HQ", and the plan's own wording follows. The UI itself — table, filters, fly-out,
 activity slide-over — is unchanged.
+
+### 2026-12-13 — triage: delivered; no open work in this plan
+
+Historical-plan triage batch (Linda). All ten steps are checked and every deliverable is present
+in the tree: `wwwroot/` shell + `app.js` + `ui.css` (no build step, no external URLs), the table
+board with server-side filters and sortable headers, the fly-out with actions/history/
+dependencies, the live activity slide-over, submit-plan and register-repository dialogs, SSE
+reconnect with `sinceSeq` polling fallback, and `WebUiContractTests` pinning the asset and field
+contract. `scripts/test.sh` on 2026-12-13: **272 passed, 0 failed, 4 skipped** (contract tests
+included; two later full runs each showed one watcher-timing failure in `RegistrationGapTests`,
+which passes 8/8 in isolation — unrelated pre-existing contention). The two review rounds above and the later UI work (Sessions/Now, distributed) build on
+this plan without reopening any step.
+
+Verdict: complete. The hub row still reads `submitted` — stale; correcting it is a status
+decision for Linda, because the state machine has no `submitted → done` edge.
