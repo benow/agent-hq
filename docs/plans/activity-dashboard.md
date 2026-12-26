@@ -75,28 +75,28 @@ by `WithToolsFromAssembly`, a new migration pair, a new test file) and clean exi
 
 ## Steps
 
-- [ ] 1. **Core `PlanBoard`** (`src/AgentHQ.Core/Plans/PlanBoard.cs` + tests): bucket
+- [x] 1. **Core `PlanBoard`** (`src/AgentHQ.Core/Plans/PlanBoard.cs` + tests): bucket
       predicates — in-progress (`implementing`,`verifying`,`fixing`), queued (= ready: `in_review`,
       not blocked, dependencies verified/done; ordered `priority` desc then `created_at` asc),
       verification (`implemented`), recently finished (`verified`/`done` with `finishedAt` in
       window), attention (blocked; in-progress with no live linked session; verification queue
       flagged separately). Expose direct dependencies and unmet blockers on queued/blocked rows.
-- [ ] 2. **`finished_at`**: new migration in `Migrations/` and `Migrations.Pg/` adding
+- [x] 2. **`finished_at`**: new migration in `Migrations/` and `Migrations.Pg/` adding
       `finished_at` (unix ms) + backfill `updated_at` for `verified`/`done` rows; set on status
       transitions into `verified`/`done` and cleared when leaving (update `PlanStore` +
       `PlanStorePg` status update paths); `PlanRow.FinishedAt` (`RowModels.cs`); tests.
-- [ ] 3. **`GET /dashboard`**: fleet-wide snapshot `{ windowDays, counts, inProgress,
+- [x] 3. **`GET /dashboard`**: fleet-wide snapshot `{ windowDays, counts, inProgress,
       queued, verificationQueue, recentlyFinished, attention, activeSessions }`, camelCase
       wire JSON, bounded sizes, same auth as the rest of the API; mapped without editing
       `Program.cs`; tests for ordering, window, attention, spoke inclusion.
-- [ ] 4. **MCP `get_dashboard`**: new `[McpServerToolType]` class, same snapshot for
+- [x] 4. **MCP `get_dashboard`**: new `[McpServerToolType]` class, same snapshot for
       orchestrators; update docs; tests (client/contract).
-- [ ] 5. **Board view in the existing shell**: view toggle Table/Board; lanes In progress
+- [x] 5. **Board view in the existing shell**: view toggle Table/Board; lanes In progress
       (with session + last-seen + step progress), Queued (rank, priority, deps), Verification,
       Recently finished, Attention strip; clicking a card opens the existing fly-out; live
       updates from `/events` (patch progress on `plan.updated`, refetch on status/block/
       session events; refetch after reconnect gap); no external requests; contract tests.
-- [ ] 6. **Docs**: new `docs/features/activity-dashboard.md`; Board section in
+- [x] 6. **Docs**: new `docs/features/activity-dashboard.md`; Board section in
       `docs/features/web-ui.md`; plan Status Log entries.
 - [ ] 7. **Verify**: full `scripts/test.sh` green; local `AGENTS` instance on a scratch port
       serves the board and `/dashboard`, SSE change moves cards without refresh; deployed hub
@@ -143,3 +143,32 @@ by `WithToolsFromAssembly`, a new migration pair, a new test file) and clean exi
 - Plan drafted from the operator request: visibility of what is being implemented (in-flight,
   parallel, recently finished), a next-up queue orchestrators can read and re-order, attention
   surfacing. Scope guardrails: priority is the ordering lever; no new state; no graph yet.
+
+### 2026-12-26 — implemented + independently verified; landing prep
+
+- Implementation on `zcode/activity-dashboard` (base origin/main 40c97a5, rebased): 8fbedff
+  PlanBoard + finished_at (migrations 0012 SQLite / 0010 Pg) + GET /dashboard + MCP get_dashboard;
+  af805c8 Board view, SSE live updates, docs (+ README/web-ui conflict resolutions); fd3d148 test
+  fixtures quiet watchers; 497c24c test pins blocked-plan exclusion (V1); e6ecba3 docs ordering;
+  3f9b9e6 renumber migrations onto current main (SQLite 0012, Pg 0010), add get_dashboard to the
+  MCP tool table.
+- Independent verification (different session, `dashboard-verify`): PASS. V1 PlanBoardTests 6/6
+  with mutation checks (queued created_at, priority, dep verified/done, finishedAt boundary,
+  finished_at transitions, migration backfill all red under mutation); V2 SQLite 6/6 + Postgres
+  2/2 (Docker, 0 skipped); V3 scratch hub on fresh data — unauth 401 on /dashboard /health /mcp,
+  admin login returns camelCase windowDays=7 snapshot, counts/ranks/deps/attention/window;
+  V4 MCP tools/list includes get_dashboard (required windowDays), tools/call equals REST
+  keys/counts/lane ids/ranks/deps; V5 node --check + WebUiContractTests 11/11 + headless browser
+  (lanes, plan.updated 1/2 to 2/2 in place, status move queued to in-progress over SSE without
+  reload, fly-out, 0 console errors / non-2xx); V6 full scripts/test.sh 389 passed / 0 failed /
+  4 skipped (LiveSmokeTests only) / 393 total. Delta re-verification after rebase: PASS (fresh
+  scratch on origin/main base, Build panel + Board coexist, 389/4 again).
+- Landing prep: the shared checkout was 26 commits behind origin/main and dirty with the
+  uncommitted plan-ledger-reconcile WIP (27 files, 2026-12-17); that WIP was quarantined to a
+  labelled stash (backup at ~/.nastv/backups/agenthq-ledger-wip-20261217), main rebased onto
+  origin/main (plan commit f41aa7c), feature write-up + demo video published. The old
+  "Implementation constraint" section above described the pre-rebase shared checkout and is
+  superseded.
+- FEATURE_WRITEUP: published id=8c7f1a20-c115-41de-a563-a85fcc12e2fa link=https://192.168.0.178:5317/summary?from=2026-12-20&to=2026-12-26
+- FEATURE_WRITEUP: sent link=https://192.168.0.178:5317/summary?from=2026-12-20&to=2026-12-26
+- Deployed-hub proof (V6 second half) recorded after the merge push + CI deploy.
