@@ -1345,3 +1345,132 @@ pre-apply state:
   composition by `FleetReadTests.McpListPlansAcceptsBooleanAndStringFlagValues` and
   `McpClientTests.ListPlansBooleanFlagsBindThroughTheMcpClient`.
 
+### 2026-12-26 — re-anchor on main + read-only dry-run for review (no apply)
+
+Resumed implementation worker `ledger` after the WIP was quarantined on 2026-12-26. The plan file
+was restored to main at `c08d12b`; no status change and no live apply.
+
+- **Branch** `zcode/plan-ledger-reconcile` (worktree
+  `~/.zcode/worktrees/agent-hq/plan-ledger-reconcile`), based on shared main `c08d12b`:
+  `8460d91` (reconcile code, tests, docs and feature knowledge re-anchored on main) and `8a32281`
+  (2026-12-13 historical-plan triage notes, Linda). Local only — not pushed; `--apply` not run.
+- **WIP restore**: tracked.patch + the five untracked files from
+  `~/.nastv/backups/agenthq-ledger-wip-20261217/`; four conflicts resolved against main:
+  `docs/features/mcp.md` (main's required-argument error note + the boolean-flag exception),
+  `docs/features/plan-lifecycle.md` (main's close-archived/retire-duplicate rows + the reconcile
+  row; heading "Ways to move a plan"), `PlanService.cs` (kept `CloseArchivedAsync` /
+  `CloseArchivedBySlugAsync` / `RetireDuplicateHolderAsync` / `RetireDuplicateHolderBySlugAsync` /
+  `ResolveArchivedCopy` / `IsUnder`, added `ReconcileApplyAsync`), `McpClientTests.cs` (kept
+  main's `GetEvents*` tests + the boolean `list_plans` test). The 2026-12-13 triage notes are
+  their own commit. `actionlint` was restored untracked to the shared checkout, not committed.
+- **Tests** (`scripts/test.sh`, worktree, never piped): full suite **417 passed, 0 failed, 4
+  skipped** (two green runs; one run showed a pre-existing flake unrelated to this branch —
+  `SpokeForwarderTests.Fresh_registration_uses_the_worker_token_and_persists_the_pairing` failed
+  on `SpokeOptions.LoadState` reading an in-progress `File.WriteAllText` state file; 10/10 green
+  in isolation; `SpokeOptions`/`SpokeForwarderTests` are unchanged from main). Targeted
+  reconcile tests `OutstandingWorkParserTests` + `PlanReconcilePlannerTests` +
+  `PlanReconcileIntegrationTests`: **26 passed, 0 failed** (the brief's
+  `scripts/test.sh PlanReconcileTests` filter matches no class — those are the class names).
+- **Dry-run** (read-only; exit 0), from the worktree:
+
+  ```
+  AGENTHQ_DB=/home/andy/.local/share/agent-hq/agent-hq.sqlite \
+    dotnet run --project src/AgentHQ.Api --no-build -- reconcile-plans
+  ```
+
+  DB sha256 before == after (`4ed0a01f44f1…`); plans/history/events/repositories counts identical
+  (402/578/4687/18; max event seq 4748). No new `reconcile` history row; no `plan.reconciled` event. Repo headers:
+
+  repo -home-andy-projects-agent-hq origin/main=59c8e815c48fcdf902182b055062231c489a873f rows=22
+  repo -home-andy-projects-audio-ripper skipped: no origin/main rows=0
+  repo -home-andy-projects-conversation origin/main=a4d793d9d69ee48da15a80d6726346fbf549eaea rows=0
+  repo -home-andy-projects-dev-bridge skipped: git error: fatal: not a git repository (or any of the parent directories): .git rows=0
+  repo -home-andy-projects-minidsp-flex-8 origin/main=3d3b4a42fe016050fa3abd87efc21645d840c79a rows=0
+  repo -home-andy-projects-nastv origin/main=f3814f273ddf6306afc2e0f69ff5cf366b380077 rows=376
+  repo -home-andy-projects-nastv-dev-features origin/main=f3814f273ddf6306afc2e0f69ff5cf366b380077 rows=0
+  repo -home-andy-projects-nastv-docs-app-diagrams origin/main=f3814f273ddf6306afc2e0f69ff5cf366b380077 rows=0
+  repo -home-andy-projects-nastv-nastv-player origin/main=f3814f273ddf6306afc2e0f69ff5cf366b380077 rows=0
+  repo -home-andy-projects-nastv-src-nasttv-frontend-mockup origin/main=f3814f273ddf6306afc2e0f69ff5cf366b380077 rows=0
+  repo -home-andy-projects-nastv-src-nastv-android origin/main=f3814f273ddf6306afc2e0f69ff5cf366b380077 rows=0
+  repo -home-andy-projects-nastv-src-plugin-nastv-plugin-metadata-bin-release-net10.0 origin/main=f3814f273ddf6306afc2e0f69ff5cf366b380077 rows=0
+  repo -home-andy-projects-nastv-src-plugin-nastv.plugin.sdk origin/main=f3814f273ddf6306afc2e0f69ff5cf366b380077 rows=0
+  repo -home-andy-projects-occ-downloader skipped: git error: fatal: not a git repository (or any of the parent directories): .git rows=0
+  repo -home-andy-projects-pi-wifi-chooser skipped: no origin/main rows=0
+  repo -home-andy-projects-runpod-bridge skipped: no origin/main rows=0
+  repo -home-andy-projects-zcode origin/main=82a618d43999f50b22115cfba5d602ec2c6b9e8b rows=0
+  repo -home-andy-projects-zcode-custom skipped: no origin/main rows=4
+
+- **Summary**: `total=402 consistent=215 should-be-done=0 duplicate=9 stale-no-file=0
+  real-outstanding=171 needs-review=3 skipped=4 actions=11`.
+- Agent-hq repo rows (22):
+
+```
+-home-andy-projects-agent-hq | 04-spoke | done | consistent | none | docs/plans/done/04-spoke.md | 0 | file is at its finished path
+-home-andy-projects-agent-hq | 05-build-spoke | submitted | real-outstanding | none | docs/plans/distributed-agent-hq/05-build-spoke.md | 0 | plan file is live on origin/main
+-home-andy-projects-agent-hq | 06-harness-adapter | submitted | real-outstanding | none | docs/plans/distributed-agent-hq/06-harness-adapter.md | 0 | plan file is live on origin/main
+-home-andy-projects-agent-hq | 07-cutover | submitted | real-outstanding | none | docs/plans/distributed-agent-hq/07-cutover.md | 0 | plan file is live on origin/main
+-home-andy-projects-agent-hq | 08-install-onboarding | submitted | real-outstanding | none | docs/plans/distributed-agent-hq/08-install-onboarding.md | 0 | plan file is live on origin/main
+-home-andy-projects-agent-hq | 1--hub-runtime-container--postgresql-sidecar-on-builds | verified | real-outstanding | none | docs/plans/distributed-agent-hq/01-hub-runtime.md | 0 | plan file is live on origin/main
+-home-andy-projects-agent-hq | 2--auth-namepassword-identities-internal-and-external-access-points | verifying | real-outstanding | none | docs/plans/distributed-agent-hq/02-auth.md | 0 | plan file is live on origin/main
+-home-andy-projects-agent-hq | 3--the-wire-contract-and-agenthqclient-shared-nuget | done | consistent | none | docs/plans/done/03-contract.md | 0 | file is at its finished path
+-home-andy-projects-agent-hq | activity-dashboard | done | consistent | none | docs/plans/done/activity-dashboard.md | 0 | file is at its finished path
+-home-andy-projects-agent-hq | conversation-enhancements-etc | submitted | real-outstanding | none | docs/plans/conversation-enhancements-etc.md | 0 | plan file is live on origin/main
+-home-andy-projects-agent-hq | conversation-in-agent-hq-exchange-v2 | abandoned | consistent | none | — | 0 | already abandoned
+-home-andy-projects-agent-hq | conversation-in-agent-hq-exchange-v2-2 | abandoned | consistent | none | — | 0 | already abandoned
+-home-andy-projects-agent-hq | create | submitted | real-outstanding | none | docs/plans/create.md | 0 | plan file is live on origin/main
+-home-andy-projects-agent-hq | dashboard-reliability | implementing | needs-review | none | — | 0 | active row has no file on origin/main
+-home-andy-projects-agent-hq | distributed-agent-hq | refining | real-outstanding | none | docs/plans/distributed-agent-hq/00-OVERVIEW.md | 0 | plan file is live on origin/main
+-home-andy-projects-agent-hq | openclaw-zcode-web-control | abandoned | consistent | none | — | 0 | already abandoned
+-home-andy-projects-agent-hq | plan-ledger-reconcile | implemented | needs-review | none | — | 0 | active row has no file on origin/main
+-home-andy-projects-agent-hq | plan-workflow-support | submitted | real-outstanding | none | docs/plans/plan-workflow-support.md | 0 | plan file is live on origin/main
+-home-andy-projects-agent-hq | registration-gap-cluster | done | consistent | none | docs/plans/done/registration-gap-cluster.md | 0 | file is at its finished path
+-home-andy-projects-agent-hq | sessionsnow-truth-cluster | verifying | real-outstanding | none | docs/plans/sessionsnow-truth-cluster.md | 0 | plan file is live on origin/main
+-home-andy-projects-agent-hq | spoke-live-check | abandoned | consistent | none | — | 0 | already abandoned
+-home-andy-projects-agent-hq | web-ui | submitted | real-outstanding | none | docs/plans/web-ui.md | 0 | plan file is live on origin/main
+```
+
+- **NASTV (376 rows)**: 190 done at a finished path → consistent; 15 already abandoned →
+  consistent; **9 done duplicates → abandon**; **2 done rows → set-priority 200 → 0**
+  (`agent-hq-public-presentation`, `parallel-uat-stacks` — no open `docs/outstanding-work` item
+  matches their slug); 159 real-outstanding stay (141 submitted, 6 verified, 6 implementing, 5
+  in_review, 1 fixing); 1 needs-review (`frontend-xtream-spa-deep-links`, verified at a done
+  path). `should-be-done` and `stale-no-file` are 0 after the 2026-12-17 apply.
+- **All 11 planned actions (what `--apply` would do)**:
+
+```
+-home-andy-projects-nastv | agent-hq-public-presentation | done | consistent | set-priority | docs/plans/done/agent-hq-public-presentation.md | 0 | file is at its finished path; no open outstanding-work match
+-home-andy-projects-nastv | catchup-clock-fix-2 | done | duplicate | abandon | docs/plans/done/catchup-clock-fix.md | 0 | reconcile: duplicate of catchup-clock-fix
+-home-andy-projects-nastv | catchup-clock-fix-3 | done | duplicate | abandon | docs/plans/done/catchup-clock-fix.md | 0 | reconcile: duplicate of catchup-clock-fix
+-home-andy-projects-nastv | ci-build-player-feed-skip | done | duplicate | abandon | docs/plans/done/ci-build-player-feed-skip.md | 0 | reconcile: duplicate of ci-build-player-feed-skip-2
+-home-andy-projects-nastv | parallel-uat-stacks | done | consistent | set-priority | docs/plans/done/parallel-uat-stacks.md | 0 | file is at its finished path; no open outstanding-work match
+-home-andy-projects-nastv | playback-state-source-of-truth-2 | done | duplicate | abandon | docs/plans/done/playback-state-source-of-truth.md | 0 | reconcile: duplicate of playback-state-source-of-truth
+-home-andy-projects-nastv | playback-state-source-of-truth-3 | done | duplicate | abandon | docs/plans/done/playback-state-source-of-truth.md | 0 | reconcile: duplicate of playback-state-source-of-truth
+-home-andy-projects-nastv | player-black-feed-primary-guard-3 | done | duplicate | abandon | docs/plans/done/player-black-feed-primary-guard.md | 0 | reconcile: duplicate of player-black-feed-primary-guard
+-home-andy-projects-nastv | player-state-null-history-2 | done | duplicate | abandon | docs/plans/done/player-state-null-history.md | 0 | reconcile: duplicate of player-state-null-history
+-home-andy-projects-nastv | recovery-backoff-and-guards-2 | done | duplicate | abandon | docs/plans/done/recovery-backoff-and-guards.md | 0 | reconcile: duplicate of recovery-backoff-and-guards
+-home-andy-projects-nastv | vodproxy-discontinuity-instrument-2 | done | duplicate | abandon | docs/plans/done/vodproxy-discontinuity-instrument.md | 0 | reconcile: duplicate of vodproxy-discontinuity-instrument
+```
+
+  The 9 duplicate abandons go through `ApplyCommandAsync` (`actor_type=reconcile`,
+  `command="/plan abandon"`, note `reconcile: duplicate of <canonical>`, `plan.status_changed`);
+  the 2 priority changes go through `UpdateMetaAsync` + `plan.reconciled` (`previousPriority` 200
+  → 0). No mark-done, re-point, or stale-no-file abandon remains. **Not applied** — waiting for
+  the lead's review; the two 200 → 0 resets deserve a look because they came from outside
+  reconcile (no `plan.reconciled` event exists for them).
+- **Needs-review (no action)**:
+
+  -home-andy-projects-agent-hq | dashboard-reliability | implementing | needs-review | none | — | 0 | active row has no file on origin/main
+  -home-andy-projects-agent-hq | plan-ledger-reconcile | implemented | needs-review | none | — | 0 | active row has no file on origin/main
+  -home-andy-projects-nastv | frontend-xtream-spa-deep-links | verified | needs-review | none | docs/plans/done/frontend-xtream-spa-deep-links.md | 0 | active row resolves to a finished path
+
+- **Skipped (4 rows, untouched)**: zcode-custom (no `origin/main`); audio-ripper,
+  pi-wifi-chooser, runpod-bridge (no `origin/main`); dev-bridge and occ-downloader (not git
+  repositories). The demo repository is no longer registered.
+- **Remaining: the 20th step, F4.** After the lead's review and operator-authorized apply of the
+  11 actions (then a second dry-run showing zero actions): restart the spoke (snapshot-on-start
+  pushes the corrections), verify the builds-hub lens (`worker_plans` has no non-abandoned
+  same-path duplicate groups, status counts match the spoke, `epg-matcher-p3-p5` priority 200),
+  and run a live MCP `list_plans` with JSON boolean `ready: true` through the **deployed** builds
+  hub — which requires deploying this build (the hub currently runs f3becf5, predating the flag
+  fix). Confirm no repository working tree changed and the backup exists. F4 stays unticked; this
+  is not a `verified` claim.
