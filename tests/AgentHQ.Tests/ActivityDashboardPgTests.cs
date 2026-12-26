@@ -90,12 +90,16 @@ public class ActivityDashboardPgTests(PostgresFixture pg) : IClassFixture<Postgr
     public async Task FinishedAt_Transitions_And_Dashboard_Answer_On_Postgres()
     {
         var connStr = await pg.NewDatabaseAsync();
-        var app = new AgentHQApp { DbProvider = "postgres", PgConnStr = connStr };
+        // StartWatchers=false + store registration: the dashboard tests never depend on a
+        // file watcher, and keeping inotify instances low protects the parallel full suite.
+        var app = new AgentHQApp { DbProvider = "postgres", PgConnStr = connStr, StartWatchers = false };
         await app.InitializeAsync();
         try
         {
-            await app.RegisterRepositoryAsync();
-            var created = await app.SubmitPlanAsync("pg-dashboard", AgentHQApp.PlanMarkdown());
+            var repo = await app.Get<IRepositoryStore>().RegisterAsync(app.RepoRoot, "zcode", null);
+            var created = await (await app.Client.PostAsJsonAsync("/plans",
+                new { repo = repo.Id, name = "pg-dashboard", markdown = AgentHQApp.PlanMarkdown() }))
+                .Content.ReadFromJsonAsync<JsonElement>();
             var id = created.GetProperty("id").GetString()!;
 
             // Drive implementing -> implemented -> verifying -> verified through the real
@@ -122,7 +126,9 @@ public class ActivityDashboardPgTests(PostgresFixture pg) : IClassFixture<Postgr
             defer.EnsureSuccessStatusCode();
             Assert.Null((await store.GetAsync(id))!.FinishedAt);
 
-            var second = await app.SubmitPlanAsync("pg-dashboard-done", AgentHQApp.PlanMarkdown());
+            var second = await (await app.Client.PostAsJsonAsync("/plans",
+                new { repo = repo.Id, name = "pg-dashboard-done", markdown = AgentHQApp.PlanMarkdown() }))
+                .Content.ReadFromJsonAsync<JsonElement>();
             var secondId = second.GetProperty("id").GetString()!;
             foreach (var command in commands.Append("done"))
             {

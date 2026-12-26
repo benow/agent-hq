@@ -246,7 +246,15 @@ public class PlanBoardTests
     }
 }
 
-public class ActivityDashboardTests(AgentHQApp app) : IClassFixture<AgentHQApp>
+/// <summary>Quiet host for the dashboard tests: they never write plan files for a watcher to
+/// see, so the ZCode watcher is off and repositories are registered through the store (no
+/// per-repo inotify instances) — the same inotify-budget discipline as the auth fixtures.</summary>
+public sealed class DashboardApp : AgentHQApp
+{
+    public DashboardApp() { StartWatchers = false; }
+}
+
+public class ActivityDashboardTests(DashboardApp app) : IClassFixture<DashboardApp>
 {
     private const string PlanMd = """
         # Plan
@@ -260,6 +268,14 @@ public class ActivityDashboardTests(AgentHQApp app) : IClassFixture<AgentHQApp>
 
         ## Status Log
         """;
+
+    private async Task<string> NewQuietRepoAsync()
+    {
+        var root = Path.Combine(app.RootDir, "dash-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "docs", "plans"));
+        var row = await app.Get<IRepositoryStore>().RegisterAsync(root, "zcode", externalId: null);
+        return row.Id;
+    }
 
     private async Task<string> SubmitAsync(string repoRef, string name)
     {
@@ -296,7 +312,7 @@ public class ActivityDashboardTests(AgentHQApp app) : IClassFixture<AgentHQApp>
     [Fact]
     public async Task Dashboard_Endpoint_Returns_Fleet_Buckets_Ordering_Window_And_Attention()
     {
-        var (repoId, _) = await app.NewRepoAsync();
+        var repoId = await NewQuietRepoAsync();
 
         // A verified plan: recently finished, and a satisfied dependency for the queue.
         var verifiedId = await SubmitAsync(repoId, "dash verified");
@@ -490,7 +506,7 @@ public class ActivityDashboardTests(AgentHQApp app) : IClassFixture<AgentHQApp>
     [Fact]
     public async Task FinishedAt_Is_Set_On_Terminal_Transitions_And_Cleared_When_Leaving()
     {
-        var (repoId, _) = await app.NewRepoAsync();
+        var repoId = await NewQuietRepoAsync();
         var store = app.Get<IPlanStore>();
 
         // entering verified sets finished_at
@@ -607,7 +623,7 @@ public class ActivityDashboardTests(AgentHQApp app) : IClassFixture<AgentHQApp>
     [Fact]
     public async Task McpGetDashboard_Returns_The_Same_Snapshot_Shape_As_Rest()
     {
-        var (repoId, _) = await app.NewRepoAsync();
+        var repoId = await NewQuietRepoAsync();
         var id = await SubmitAsync(repoId, "dash mcp plan");
         await MoveAsync(id, "start", "review");
         // Link a session the registry does not know: the card carries the session state
