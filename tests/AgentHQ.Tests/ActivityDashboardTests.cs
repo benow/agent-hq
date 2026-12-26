@@ -165,6 +165,8 @@ public class PlanBoardTests
             Plan("done", "done"),
             Plan("checks", "in_review"),
             Plan("checks2", "in_review"),
+            // blocked with no dependencies: the blocked flag alone must keep it out of the queue
+            Plan("blockedReady", "in_review", priority: 99, blocked: true, reason: "held"),
         };
         var deps = new[]
         {
@@ -177,8 +179,10 @@ public class PlanBoardTests
 
         Assert.Equal(new[] { "checks", "checks2" }, snap.Queued.Select(i => i.Id));
         Assert.DoesNotContain(snap.Queued, i => i.Id == "candidate");
-        var candidate = snap.Attention.Blocked; // sanity: unmet deps do not put a plan in blocked
-        Assert.Empty(candidate);
+        Assert.DoesNotContain(snap.Queued, i => i.Id == "blockedReady");
+        // sanity: unmet deps do not put a plan in blocked — only the explicitly blocked plan is
+        var blocked = Assert.Single(snap.Attention.Blocked);
+        Assert.Equal("blockedReady", blocked.Id);
     }
 
     [Fact]
