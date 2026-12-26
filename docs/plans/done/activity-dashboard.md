@@ -98,7 +98,7 @@ by `WithToolsFromAssembly`, a new migration pair, a new test file) and clean exi
       session events; refetch after reconnect gap); no external requests; contract tests.
 - [x] 6. **Docs**: new `docs/features/activity-dashboard.md`; Board section in
       `docs/features/web-ui.md`; plan Status Log entries.
-- [ ] 7. **Verify**: full `scripts/test.sh` green; local `AGENTS` instance on a scratch port
+- [x] 7. **Verify**: full `scripts/test.sh` green; local `AGENTS` instance on a scratch port
       serves the board and `/dashboard`, SSE change moves cards without refresh; deployed hub
       health + MCP `get_dashboard` after CI deploy; verifier runs in a different session.
 
@@ -172,3 +172,25 @@ by `WithToolsFromAssembly`, a new migration pair, a new test file) and clean exi
 - FEATURE_WRITEUP: published id=8c7f1a20-c115-41de-a563-a85fcc12e2fa link=https://192.168.0.178:5317/summary?from=2026-12-20&to=2026-12-26
 - FEATURE_WRITEUP: sent link=https://192.168.0.178:5317/summary?from=2026-12-20&to=2026-12-26
 - Deployed-hub proof (V6 second half) recorded after the merge push + CI deploy.
+
+### 2026-12-26 — done (landed, deployed, closed)
+
+- Merge commit `fd6f8f9` pushed to origin/main; agent-hq CI run `52015862220`:
+  build-and-test success (373+ tests incl. dashboard suite, 4 LiveSmokeTests skipped), deploy
+  (container, builds) + verify success. Hub container now `agent-hq:fd6f8f9`, `/health` 200.
+- Postgres migrations applied (`plans.finished_at`, `worker_plans.finished_at` present in the
+  live DB). Laptop spoke upgraded from current main (`scripts/agent-hq-deploy.sh`, release
+  20261226T221345Z-fd6f8f9; its SQLite backfilled 211/211 terminal rows, migration 0012 applied).
+- Deployed proof: MCP `tools` includes `get_dashboard`; `tools/call get_dashboard
+  {windowDays:7}` returns the 8-key camelCase snapshot — counts {inProgress:16, queued:6,
+  verificationQueue:2, recentlyFinished:45, blocked:1, stalled:16, attention:19}, queued
+  ranked (3d-model-generation-vr #1 ...), recentlyFinished all spoke-projected with
+  finishedAt (activity-dashboard itself present at 22:08:15Z, worker legion), attention
+  {blocked:1, stalledInProgress:16, verificationQueue:2}. Hub row: status done, filePath
+  re-pointed to docs/plans/done/activity-dashboard.md by the spoke watcher.
+- Cleanup: worktree removed, branch merged; hub plan status done; write-up published and link
+  sent (tokens above).
+- Note: the shared checkout was 26 commits behind origin/main at landing time and its
+  uncommitted plan-ledger-reconcile WIP was quarantined to a labelled stash (backup dir
+  ~/.nastv/backups/agenthq-ledger-wip-20261217; outstanding item
+  agent-hq/plan-ledger-reconcile-unlanded filed in NASTV).
