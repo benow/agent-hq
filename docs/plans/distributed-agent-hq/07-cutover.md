@@ -84,3 +84,10 @@ pass, plus:
 - 2026-11-15 — drafted. The "shadow run" was reduced from live dual-running to a
   snapshot-and-diff against a copied database — dual live hubs on the laptop burn the
   inotify budget and buy nothing the diff doesn't (lesson from the scratch-hub incident).
+- 2026-12-26 — triage (lead, from the 2026-12-26 board triage): status stays `submitted`;
+  the checkboxes still read 0/10, but the cutover is largely live in fact — hub container +
+  Postgres on builds (01 verified; CI deploy run 43797543767), laptop cut over to
+  `agent-hq-spoke.service`, paired as `legion`, and the live round trip proven end to end
+  (04-spoke Status Log, 2026-12-12). Remaining: 05 build spoke, shadow run, Linda V2/V1,
+  records, observation window, rollback drill. Owner to re-baseline the checkboxes against
+  this evidence before this plan can verify; do not mark done wholesale.

@@ -276,3 +276,8 @@ their plan's Status Log when part 5 is approved.
   https://github.com/benow/agent-hq/actions/runs/43797543767 (closes part 1 criterion 2's CI
   clause; evidence also in 01's Status Log). Part 1 now verified in a different session per
   the gate rule; parts 2–7 unblock in dependency order.
+- 2026-12-26 — triage (lead, from the 2026-12-26 board triage): program parked → hub row
+  `deferred`. Parts: 01 verified (archive/close pending), 02 verifying (external Muse probe
+  pending), 03 and 04 done, 05/06/08 submitted and not started, 07 re-baselined (the cutover
+  is largely live in fact — see its Status Log). Children carry the remaining work;
+  reactivate (`/plan reactivate`) if 05-build-spoke is funded.
