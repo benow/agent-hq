@@ -31,21 +31,21 @@ h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: v
 /* Scrollbars are always visible where content scrolls: the default overlay bars hide
    themselves, which reads as "there is no way to scroll". */
 .table-wrap, .panel-scroll, .markdown, .history, .drawer-side, dialog,
-.board-view, .lane-cards {
+.board-view, .lane-cards, main {
   scrollbar-width: thin;
   scrollbar-color: var(--scrollthumb) transparent;
 }
 .table-wrap::-webkit-scrollbar, .panel-scroll::-webkit-scrollbar, .markdown::-webkit-scrollbar,
 .history::-webkit-scrollbar, .drawer-side::-webkit-scrollbar, .board-view::-webkit-scrollbar,
-.lane-cards::-webkit-scrollbar { width: 10px; height: 10px; }
+.lane-cards::-webkit-scrollbar, main::-webkit-scrollbar { width: 10px; height: 10px; }
 .table-wrap::-webkit-scrollbar-thumb, .panel-scroll::-webkit-scrollbar-thumb, .markdown::-webkit-scrollbar-thumb,
 .history::-webkit-scrollbar-thumb, .drawer-side::-webkit-scrollbar-thumb, .board-view::-webkit-scrollbar-thumb,
-.lane-cards::-webkit-scrollbar-thumb {
+.lane-cards::-webkit-scrollbar-thumb, main::-webkit-scrollbar-thumb {
   background: var(--scrollthumb); border-radius: 5px; border: 2px solid var(--bg);
 }
 .table-wrap::-webkit-scrollbar-track, .panel-scroll::-webkit-scrollbar-track, .markdown::-webkit-scrollbar-track,
 .history::-webkit-scrollbar-track, .drawer-side::-webkit-scrollbar-track, .board-view::-webkit-scrollbar-track,
-.lane-cards::-webkit-scrollbar-track { background: transparent; }
+.lane-cards::-webkit-scrollbar-track, main::-webkit-scrollbar-track { background: transparent; }
 
 #topbar {
   display: flex; align-items: center; gap: 14px; padding: 0 16px; min-width: 0;
@@ -83,9 +83,12 @@ h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: v
 .btn[aria-expanded="true"] { border-color: var(--accent); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 
-/* The table is the page; panels overlay it rather than sharing width with it. */
-main { display: block; position: relative; min-height: 0; overflow: hidden; }
-#board { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+/* The table is the page; panels overlay it rather than sharing width with it. main is the
+   page's vertical scroll container: #board fills the viewport (its own table/board area
+   scrolls inside), and the collapsed Build summary below it is reached by scrolling main —
+   overflow:hidden here once put the Build panel below the fold with no way to reach it. */
+main { display: block; position: relative; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+#board { display: flex; flex-direction: column; height: 100%; min-height: 0; flex: none; }
 .filters {
   display: flex; align-items: center; gap: 8px; padding: 10px 16px; flex-wrap: wrap;
   border-bottom: 1px solid var(--line); flex: none;

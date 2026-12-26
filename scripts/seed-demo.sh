@@ -24,10 +24,15 @@ for arg in "$@"; do
   esac
 done
 
-# Parse the target host (http://host:port[/path]).
-API_HOST="$(printf '%s' "$API" | sed -E 's#^[a-zA-Z]+://([^/:]+).*#\1#; s#^\[([^]]+)\].*#\1#')"
+# Parse the target host (http://host:port[/path], http://[v6]:port[/path]).
+# Strip the scheme, then take the bracketed IPv6 literal whole, else the host before : or /.
+API_HOST="$(printf '%s' "$API" | sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://##')"
 case "$API_HOST" in
-  127.*|localhost|::1|"[::1]") ;;
+  \[*) API_HOST="${API_HOST#[}"; API_HOST="${API_HOST%%]*}" ;;
+  *) API_HOST="${API_HOST%%/*}"; API_HOST="${API_HOST%%:*}" ;;
+esac
+case "$API_HOST" in
+  127.*|localhost|::1) ;;
   *)
     if [ "$ALLOW_REMOTE" -ne 1 ]; then
       echo "[seed] REFUSED: target host '$API_HOST' is not loopback ($API)." >&2
