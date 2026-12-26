@@ -81,7 +81,7 @@ bearer or cookie elsewhere; worker tokens are refused like `/plans`).
 |---|---|---|
 | **inProgress** | Status `implementing`, `verifying` or `fixing` | priority desc, then `updatedAt` desc |
 | **queued** | **Ready**: `in_review`, not blocked, and **every** direct dependency `verified` or `done` (a missing dependency is unmet) | priority desc, then `createdAt` asc; rank 1 = next up |
-| **verificationQueue** | Status `implemented` (the verification queue) | priority desc, then `updatedAt` asc (oldest claim first) |
+| **verificationQueue** | Status `implemented` (the verification queue) | priority desc, then `updatedAt` desc (most recently touched first) |
 | **recentlyFinished** | `verified` or `done` with `finishedAt` inside the window (inclusive boundary) | `finishedAt` desc |
 | **attention.blocked** | The blocked flag set, on any status | priority desc, then `updatedAt` desc |
 | **attention.stalledInProgress** | In-progress plans whose linked session is absent or not live | same as `inProgress` |
