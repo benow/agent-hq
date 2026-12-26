@@ -15,14 +15,14 @@ public sealed class PlanStore : IPlanStore
         await using var conn = _db.Open();
         await conn.ExecuteAsync(
             @"INSERT INTO plans (id, slug, name, repository_id, file_path, status, priority, is_blocked,
-                  content_hash, checked, total, version, created_at, updated_at)
+                  content_hash, checked, total, version, created_at, updated_at, finished_at)
               VALUES (@Id, @Slug, @Name, @RepositoryId, @FilePath, @Status, @Priority, @IsBlocked,
-                  @ContentHash, @Checked, @Total, @Version, @CreatedAt, @UpdatedAt)",
+                  @ContentHash, @Checked, @Total, @Version, @CreatedAt, @UpdatedAt, @FinishedAt)",
             new
             {
                 plan.Id, plan.Slug, plan.Name, plan.RepositoryId, plan.FilePath, plan.Status,
                 plan.Priority, plan.IsBlocked, plan.ContentHash, plan.Checked, plan.Total,
-                plan.Version, plan.CreatedAt, plan.UpdatedAt
+                plan.Version, plan.CreatedAt, plan.UpdatedAt, plan.FinishedAt
             });
         return plan;
     }
@@ -228,8 +228,13 @@ public sealed class PlanStore : IPlanStore
     public async Task SetStatusAsync(string id, string status)
     {
         await using var conn = _db.Open();
+        // finished_at is the activity dashboard's recently-finished clock: entering verified
+        // or done records now; leaving either status clears it. One SQL shape, every caller.
         await conn.ExecuteAsync(
-            "UPDATE plans SET status = @status, updated_at = @now WHERE id = @id",
+            @"UPDATE plans SET status = @status,
+                  finished_at = CASE WHEN @status IN ('verified', 'done') THEN @now ELSE NULL END,
+                  updated_at = @now
+              WHERE id = @id",
             new { id, status, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
     }
 

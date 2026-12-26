@@ -24,7 +24,7 @@ internal static class Columns
         status AS Status, priority AS Priority, is_blocked AS IsBlocked, blocked_reason AS BlockedReason,
         session_external_id AS SessionExternalId, implemented_by_session_id AS ImplementedBySessionId,
         content_hash AS ContentHash, checked AS Checked, total AS Total, version AS Version,
-        created_at AS CreatedAt, updated_at AS UpdatedAt
+        created_at AS CreatedAt, updated_at AS UpdatedAt, finished_at AS FinishedAt
         """;
 
     public const string History = """
@@ -94,7 +94,7 @@ internal static class Columns
         blocked_reason AS BlockedReason, session_external_id AS SessionExternalId,
         implemented_by_session_id AS ImplementedBySessionId, content_hash AS ContentHash,
         checked AS Checked, total AS Total, version AS Version, created_at AS CreatedAt,
-        updated_at AS UpdatedAt, markdown AS Markdown
+        updated_at AS UpdatedAt, finished_at AS FinishedAt, markdown AS Markdown
         """;
 
     public const string WorkerHistory = """

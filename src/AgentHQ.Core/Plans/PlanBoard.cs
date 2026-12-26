@@ -1,0 +1,298 @@
+namespace AgentHQ.Core.Plans;
+
+/// <summary>
+/// One plan as the activity board's Core sees it. A projection of hub rows and spoke
+/// projections (FleetService's lens), carrying only what the buckets need: lifecycle status,
+/// queue priority, creation/finish times, the linked session, step progress and the spoke
+/// marker. FinishedAt is null for plans that never entered verified/done and for spoke rows
+/// projected before the finished_at column existed.
+/// </summary>
+public sealed record BoardPlan(
+    string Id, string Slug, string Name, string RepositoryId, string Status, long Priority,
+    bool IsBlocked, string? BlockedReason, string? SessionExternalId, string? ImplementedBySessionId,
+    long Checked, long Total, long Version,
+    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, DateTimeOffset? FinishedAt, string? Worker);
+
+/// <summary>A direct dependency edge: <see cref="PlanId"/> requires <see cref="RequiresPlanId"/>.</summary>
+public sealed record BoardDependency(string PlanId, string RequiresPlanId);
+
+/// <summary>One session from the fleet registry (hub mirror or an online spoke's projection).</summary>
+public sealed record BoardSession(string ExternalId, string Title, DateTimeOffset Updated, string? Worker);
+
+public sealed record BoardProgress(int CheckedCount, int Total);
+
+/// <summary>The linked session's state as shown on a card. Live is true when the session was
+/// touched within <see cref="PlanBoard.SessionLiveWindow"/>; Status is active, idle or missing
+/// (missing = the plan names a session the registry does not know, so it cannot be live).</summary>
+public sealed record BoardSessionState(
+    string Id, bool Live, string Status, string? Title, string? Worker, DateTimeOffset? Updated);
+
+/// <summary>A direct dependency with the status it currently has. Met means the requirement is
+/// satisfied for readiness: verified or done.</summary>
+public sealed record BoardDependencyState(string Id, string Slug, string Status, bool Met);
+
+/// <summary>One card in a dashboard bucket. Rank is set for queued rows (1 = next up) and
+/// null elsewhere. Dependencies/UnmetDependencies are populated on queued and blocked rows
+/// (the plan says those are the rows that expose them); other rows carry empty lists.
+/// Stalled is true only on in-progress rows with no live linked session.</summary>
+public sealed record BoardItem(
+    string Id, string Slug, string Name, string RepositoryId, string Status, long Priority,
+    bool Blocked, string? BlockedReason,
+    BoardSessionState? Session, bool SessionLive, bool Stalled,
+    string? ImplementedBy, BoardProgress Progress, long Version,
+    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, DateTimeOffset? FinishedAt, string? Worker,
+    int? Rank, IReadOnlyList<BoardDependencyState> Dependencies,
+    IReadOnlyList<BoardDependencyState> UnmetDependencies);
+
+/// <summary>The attention strip: blocked plans, in-progress plans with no live session, and
+/// the verification queue repeated here so it is flagged separately from the lane.</summary>
+public sealed record BoardAttention(
+    IReadOnlyList<BoardItem> Blocked,
+    IReadOnlyList<BoardItem> StalledInProgress,
+    IReadOnlyList<BoardItem> VerificationQueue);
+
+/// <summary>Bucket totals before list bounds are applied, plus the distinct attention count
+/// (a plan that is both blocked and in the verification queue counts once).</summary>
+public sealed record BoardCounts(
+    int InProgress, int Queued, int VerificationQueue, int RecentlyFinished,
+    int Blocked, int Stalled, int Attention);
+
+/// <summary>A live session in the fleet registry, with the plan it is working when its id is
+/// a plan's session of record.</summary>
+public sealed record BoardActiveSession(
+    string Id, string Title, string? Worker, DateTimeOffset Updated, string Status,
+    string? PlanId, string? PlanSlug);
+
+/// <summary>The wire snapshot shared by GET /dashboard and the MCP get_dashboard tool.</summary>
+public sealed record DashboardSnapshot(
+    int WindowDays,
+    BoardCounts Counts,
+    IReadOnlyList<BoardItem> InProgress,
+    IReadOnlyList<BoardItem> Queued,
+    IReadOnlyList<BoardItem> VerificationQueue,
+    IReadOnlyList<BoardItem> RecentlyFinished,
+    BoardAttention Attention,
+    IReadOnlyList<BoardActiveSession> ActiveSessions);
+
+/// <summary>
+/// The activity dashboard's pure rules (activity-dashboard plan, V1). Bucket predicates,
+/// queue ordering and attention membership live here — one definition for the REST endpoint,
+/// the MCP tool and the web UI — with no I/O. The page assembles fleet rows and reads the
+/// result; the web UI renders it and never re-derives a bucket.
+///
+/// Buckets:
+///   inProgress        implementing, verifying, fixing
+///   queued            ready: in_review, not blocked, every dependency verified/done
+///                     (ordered priority DESC, then created_at ASC; rank 1 = next up)
+///   verificationQueue implemented
+///   recentlyFinished  verified/done with finishedAt inside the window
+///   attention         blocked (a flag, any status); stalled in-progress (no live session);
+///                     the verification queue repeated
+/// A plan may appear in more than one bucket (e.g. an implemented plan is in the verification
+/// queue and in attention.verificationQueue; a blocked in_review plan is in attention.blocked
+/// and — because it is blocked — not in queued).
+/// </summary>
+public static class PlanBoard
+{
+    public const int DefaultWindowDays = 7;
+    public const int MinWindowDays = 1;
+    public const int MaxWindowDays = 365;
+
+    /// <summary>Same liveness rule as the sessions registry (SessionStore.DeriveStatus and
+    /// /overview's session pulse): touched within the last 30 minutes.</summary>
+    public static readonly TimeSpan SessionLiveWindow = TimeSpan.FromMinutes(30);
+
+    // Bounded list sizes: the snapshot stays small enough for an MCP context and a browser
+    // render while the counts keep the true totals. Cards are ordered before the cap, so the
+    // cap only ever trims the tail of the priority order.
+    public const int MaxInProgress = 60;
+    public const int MaxQueued = 100;
+    public const int MaxVerificationQueue = 60;
+    public const int MaxRecentlyFinished = 60;
+    public const int MaxAttentionBlocked = 100;
+    public const int MaxAttentionStalled = 60;
+    public const int MaxActiveSessions = 15;
+
+    public static readonly IReadOnlySet<string> InProgressStatuses =
+        new HashSet<string>(StringComparer.Ordinal) { "implementing", "verifying", "fixing" };
+
+    public static readonly IReadOnlySet<string> TerminalStatuses =
+        new HashSet<string>(StringComparer.Ordinal) { "verified", "done" };
+
+    public static bool IsInProgress(string status) => InProgressStatuses.Contains(status);
+
+    public static bool IsVerificationQueue(string status) => status == "implemented";
+
+    public static bool IsTerminal(string status) => TerminalStatuses.Contains(status);
+
+    /// <summary>The dependency rule the ready queue shares with GET /plans?ready=true.</summary>
+    public static bool IsSatisfiedDependency(string status) => status is "verified" or "done";
+
+    /// <summary>Ready = in_review, not blocked, and every direct dependency currently
+    /// verified/done. A dependency that is missing from the plan set is unmet.</summary>
+    public static bool IsQueued(BoardPlan plan,
+        IReadOnlyDictionary<string, BoardPlan> byId,
+        ILookup<string, string> dependencyIds)
+    {
+        if (plan.Status != "in_review" || plan.IsBlocked) return false;
+        foreach (var requires in dependencyIds[plan.Id])
+        {
+            if (!byId.TryGetValue(requires, out var dependency)) return false;
+            if (!IsSatisfiedDependency(dependency.Status)) return false;
+        }
+        return true;
+    }
+
+    public static bool IsSessionLive(BoardSession? session, DateTimeOffset now) =>
+        session is not null && now - session.Updated <= SessionLiveWindow;
+
+    /// <summary>The windowDays contract shared by REST and MCP: null means the default 7;
+    /// anything outside 1..365 is invalid and reported by the caller, never silently clamped.</summary>
+    public static bool IsValidWindowDays(int windowDays) =>
+        windowDays >= MinWindowDays && windowDays <= MaxWindowDays;
+
+    public static DashboardSnapshot Build(
+        IReadOnlyList<BoardPlan> plans,
+        IReadOnlyList<BoardDependency> dependencies,
+        IReadOnlyList<BoardSession> sessions,
+        int windowDays,
+        DateTimeOffset now)
+    {
+        if (!IsValidWindowDays(windowDays))
+            throw new ArgumentOutOfRangeException(nameof(windowDays), windowDays,
+                $"windowDays must be between {MinWindowDays} and {MaxWindowDays}.");
+
+        var byId = new Dictionary<string, BoardPlan>(StringComparer.Ordinal);
+        foreach (var p in plans) byId.TryAdd(p.Id, p);
+
+        var dependencyLookup = dependencies.ToLookup(d => d.PlanId, d => d.RequiresPlanId, StringComparer.Ordinal);
+        // Sessions: one row per id; the newest update wins if both a hub mirror and a spoke
+        // projection name the same external id.
+        var sessionById = sessions
+            .GroupBy(s => s.ExternalId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(s => s.Updated).First(), StringComparer.Ordinal);
+
+        BoardItem Item(BoardPlan p, bool withDependencies, int? rank = null)
+        {
+            BoardSessionState? sessionState = null;
+            if (!string.IsNullOrWhiteSpace(p.SessionExternalId))
+            {
+                if (sessionById.TryGetValue(p.SessionExternalId, out var s))
+                {
+                    var live = IsSessionLive(s, now);
+                    sessionState = new BoardSessionState(s.ExternalId, live, live ? "active" : "idle",
+                        s.Title, s.Worker, s.Updated);
+                }
+                else
+                {
+                    // The plan names a session the registry cannot see (never mirrored, or
+                    // aged out): it cannot be live, and the card says so instead of guessing.
+                    sessionState = new BoardSessionState(p.SessionExternalId, false, "missing",
+                        null, null, null);
+                }
+            }
+
+            var sessionLive = sessionState?.Live ?? false;
+            var inProgress = IsInProgress(p.Status);
+            var deps = withDependencies
+                ? dependencyLookup[p.Id].Select(requires =>
+                {
+                    if (byId.TryGetValue(requires, out var dep))
+                        return new BoardDependencyState(dep.Id, dep.Slug, dep.Status,
+                            IsSatisfiedDependency(dep.Status));
+                    return new BoardDependencyState(requires, requires, "unknown", false);
+                }).ToList()
+                : new List<BoardDependencyState>();
+            var unmet = deps.Where(d => !d.Met).ToList();
+
+            return new BoardItem(
+                p.Id, p.Slug, p.Name, p.RepositoryId, p.Status, p.Priority,
+                p.IsBlocked, p.BlockedReason,
+                sessionState, sessionLive, inProgress && !sessionLive,
+                p.ImplementedBySessionId, new BoardProgress((int)p.Checked, (int)p.Total), p.Version,
+                p.CreatedAt, p.UpdatedAt, p.FinishedAt, p.Worker,
+                rank, deps, unmet);
+        }
+
+        var inProgressPlans = plans.Where(p => IsInProgress(p.Status))
+            .OrderByDescending(p => p.Priority).ThenByDescending(p => p.UpdatedAt)
+            .ThenBy(p => p.Id, StringComparer.Ordinal).ToList();
+        var verificationPlans = plans.Where(p => IsVerificationQueue(p.Status))
+            .OrderByDescending(p => p.Priority).ThenBy(p => p.UpdatedAt)
+            .ThenBy(p => p.Id, StringComparer.Ordinal).ToList();
+        var queuedPlans = plans.Where(p => IsQueued(p, byId, dependencyLookup))
+            .OrderByDescending(p => p.Priority).ThenBy(p => p.CreatedAt)
+            .ThenBy(p => p.Id, StringComparer.Ordinal).ToList();
+        var finishedCutoff = now.AddDays(-windowDays);
+        var finishedPlans = plans
+            .Where(p => IsTerminal(p.Status) && p.FinishedAt is { } at && at >= finishedCutoff)
+            .OrderByDescending(p => p.FinishedAt).ThenBy(p => p.Id, StringComparer.Ordinal).ToList();
+        var blockedPlans = plans.Where(p => p.IsBlocked)
+            .OrderByDescending(p => p.Priority).ThenByDescending(p => p.UpdatedAt)
+            .ThenBy(p => p.Id, StringComparer.Ordinal).ToList();
+        // A stalled in-progress plan is one whose linked session is absent or not live: the
+        // exact complement of the card's SessionLive within the in-progress bucket.
+        var stalledPlans = inProgressPlans.Where(p =>
+            p.SessionExternalId is null
+            || !sessionById.TryGetValue(p.SessionExternalId, out var s)
+            || !IsSessionLive(s, now)).ToList();
+
+        var inProgress = inProgressPlans.Take(MaxInProgress).Select(p => Item(p, false)).ToList();
+        var queued = queuedPlans.Take(MaxQueued)
+            .Select((p, i) => Item(p, true, rank: i + 1)).ToList();
+        var verificationQueue = verificationPlans.Take(MaxVerificationQueue)
+            .Select(p => Item(p, false)).ToList();
+        var recentlyFinished = finishedPlans.Take(MaxRecentlyFinished)
+            .Select(p => Item(p, false)).ToList();
+        // Attention rows carry dependencies where the plan says queued/blocked rows expose
+        // them: blocked rows do; stalled and verification rows do not.
+        var attentionBlocked = blockedPlans.Take(MaxAttentionBlocked)
+            .Select(p => Item(p, true)).ToList();
+        var attentionStalled = stalledPlans.Take(MaxAttentionStalled)
+            .Select(p => Item(p, false)).ToList();
+        var attentionVerification = verificationPlans.Take(MaxVerificationQueue)
+            .Select(p => Item(p, false)).ToList();
+        var attentionIds = blockedPlans.Select(p => p.Id)
+            .Concat(stalledPlans.Select(p => p.Id))
+            .Concat(verificationPlans.Select(p => p.Id))
+            .ToHashSet(StringComparer.Ordinal);
+
+        // Active sessions: live only, recency-ordered, joined to the plan whose session of
+        // record they are (prefer an in-progress plan, then the most recently updated plan).
+        var planBySession = new Dictionary<string, BoardPlan>(StringComparer.Ordinal);
+        foreach (var group in plans.Where(p => !string.IsNullOrWhiteSpace(p.SessionExternalId))
+                     .GroupBy(p => p.SessionExternalId!, StringComparer.Ordinal))
+        {
+            planBySession[group.Key] = group
+                .OrderByDescending(p => IsInProgress(p.Status))
+                .ThenByDescending(p => p.UpdatedAt)
+                .ThenBy(p => p.Id, StringComparer.Ordinal)
+                .First();
+        }
+        var activeSessions = sessions
+            .Where(s => IsSessionLive(s, now))
+            .GroupBy(s => s.ExternalId, StringComparer.Ordinal)
+            .Select(g => g.OrderByDescending(s => s.Updated).First())
+            .OrderByDescending(s => s.Updated).ThenBy(s => s.ExternalId, StringComparer.Ordinal)
+            .Take(MaxActiveSessions)
+            .Select(s =>
+            {
+                planBySession.TryGetValue(s.ExternalId, out var plan);
+                return new BoardActiveSession(s.ExternalId, s.Title, s.Worker, s.Updated, "active",
+                    plan?.Id, plan?.Slug);
+            })
+            .ToList();
+
+        return new DashboardSnapshot(
+            windowDays,
+            new BoardCounts(
+                inProgressPlans.Count, queuedPlans.Count, verificationPlans.Count,
+                finishedPlans.Count, blockedPlans.Count, stalledPlans.Count, attentionIds.Count),
+            inProgress,
+            queued,
+            verificationQueue,
+            recentlyFinished,
+            new BoardAttention(attentionBlocked, attentionStalled, attentionVerification),
+            activeSessions);
+    }
+}

@@ -128,6 +128,43 @@ Slow-step rule: median of the last 8 successful durations of that step id; skipp
 
 Open starts with an `operationId` pair on that id. A terminal close keeps the attempt closed even when an older start is ingested later. Legacy starts without an operation id still pair FIFO on **step + session + resource** (empty resource pairs with empty). One later `end`/`fail` retires the oldest unmatched start of that key; a later end on resource B does not close a start on resource A. A `lease-wait` younger than 5400 s stays a waiter even when the latest snapshot shows that session does not hold the resource. An unmatched start of any step older than 5400 s is not a waiter, not `currentStep`, and not an in-progress slow sample. A snapshot holder with the same session and resource closes a leftover `lease-acquire` even when `pidAlive` is false. Holder-close does not apply to `lease-refresh` or `lease-release`. `currentStep` remains the newest live open start. `recentSteps` rows include `resource` (empty string when the event has none), `startedAt`/`endedAt` when known, and `incomplete` for legacy rows. `get_events` `build.step` is appended for start, end and fail. Two or more open starts of the same step past the slow rule open `build/{step}/repeated-stall`. `lease-refresh` and `lease-release` are ordinary step ids. An in-progress `build/{step}/slow` row resolves when no remaining open start of that step is past the slow rule; a finished slow end stays until triage.
 
+## Activity dashboard
+
+### `GET /dashboard`
+
+The fleet-wide activity snapshot (hub rows + spoke projections), camelCase JSON, same auth as
+every other read route.
+
+| Parameter | Effect |
+|---|---|
+| `windowDays` | Recently-finished window in days. Default `7`; valid `1..365`. Out of range is `400 {"ok":false,"error":"…"}` |
+
+Response: `{ windowDays, counts, inProgress, queued, verificationQueue, recentlyFinished,
+attention, activeSessions }`.
+
+- `counts`: `{ inProgress, queued, verificationQueue, recentlyFinished, blocked, stalled,
+  attention }` — true bucket totals before list bounds; `attention` is the distinct plan count
+  across the three attention lists.
+- `inProgress`: `implementing`/`verifying`/`fixing`, with linked `session` state
+  (`{id, live, status, title?, worker?, updated?}`; `status` is `active`, `idle` or `missing`),
+  `sessionLive` and `stalled`.
+- `queued`: ready (`in_review`, not blocked, every dependency `verified`/`done`), ordered
+  `priority` desc then `createdAt` asc; each card carries `rank` (1 = next up),
+  `dependencies` and `unmetDependencies` as `{id, slug, status, met}`.
+- `verificationQueue`: `implemented`.
+- `recentlyFinished`: `verified`/`done` with `finishedAt` inside the window, newest first.
+- `attention`: `{ blocked, stalledInProgress, verificationQueue }` — blocked plans (with
+  `blockedReason` and blockers), in-progress plans with no live session, and the verification
+  queue repeated.
+- `activeSessions`: live sessions (`updated` within 30 minutes), newest first, each with
+  `id`, `title`, `worker`, `updated`, `status`, and `planId`/`planSlug` when the session is a
+  plan's session of record.
+
+Card fields and bucket definitions are documented in
+[Activity dashboard](activity-dashboard.md#card-shape). Lists are bounded (60 in-progress, 100
+queued, 60 verification, 60 finished, 100/60 attention, 15 active sessions) while `counts`
+keeps the totals. The MCP tool `get_dashboard` returns the same snapshot shape.
+
 ## Repositories
 
 ### `GET /repositories`

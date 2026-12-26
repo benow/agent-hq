@@ -198,4 +198,95 @@ public class WebUiContractTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         Assert.Contains("renderMessages", js);
         Assert.Contains("d-messages", js);
     }
+
+    /// <summary>Activity-dashboard V5: the Board view's toggle, lanes, attention strip and
+    /// live-update wiring are present in the no-build shell. The SSE behaviour is pinned by
+    /// the app.js wiring strings below (patch progress on plan.updated, refetch on structural
+    /// events and after a reconnect gap, cards opening the existing fly-out).</summary>
+    [Fact]
+    public async Task BoardViewHasToggleLanesAndLiveUpdateWiring()
+    {
+        var html = await app.Client.GetStringAsync("/index.html");
+        var js = await app.Client.GetStringAsync("/app.js");
+        foreach (var id in new[]
+                 {
+                     "btn-view-table", "btn-view-board", "board-view", "board-summary", "attention-strip",
+                     "lane-in-progress", "lane-queued", "lane-verification", "lane-recently-finished",
+                     "cards-in-progress", "cards-queued", "cards-verification", "cards-recently-finished",
+                     "count-in-progress", "count-queued", "count-verification", "count-recently-finished"
+                 })
+            Assert.Contains($"id=\"{id}\"", html);
+
+        // Toggle wiring and the one snapshot call (no hand-derived buckets or external URLs).
+        Assert.Contains("$(\"#btn-view-table\").addEventListener(\"click\", () => setView(\"table\"))", js);
+        Assert.Contains("$(\"#btn-view-board\").addEventListener(\"click\", () => setView(\"board\"))", js);
+        Assert.Contains("api(\"/dashboard\")", js);
+        Assert.Contains("function renderBoard", js);
+        Assert.Contains("function scheduleBoardRefresh", js);
+        Assert.Contains("function patchBoardProgress", js);
+        // plan.updated patches progress in place; structural events refetch the snapshot.
+        Assert.Contains("patchBoardProgress(p.planId, p.progress, p.version)", js);
+        Assert.Contains("scheduleBoardRefresh();", js);
+        // A reconnect gap refetches rather than leaving stale lanes.
+        Assert.Contains("if (wasDown) scheduleBoardRefresh();", js);
+        // Cards open the existing fly-out.
+        Assert.Contains("openPlan(item.id)", js);
+    }
+
+    /// <summary>Activity-dashboard V5: every field the board renderer reads is present in
+    /// the GET /dashboard response (camelCase), served by the real host.</summary>
+    [Fact]
+    public async Task DashboardFieldsTheBoardReadsAreServed()
+    {
+        await app.RegisterRepositoryAsync();
+        var created = await app.SubmitPlanAsync("Ui board plan", AgentHQApp.PlanMarkdown());
+        var id = created.GetProperty("id").GetString()!;
+        foreach (var command in new[] { "start", "review", "implement" })
+        {
+            var resp = await app.Client.PostAsJsonAsync($"/plans/{id}/commands",
+                new { command, note = "", by = "andy" });
+            resp.EnsureSuccessStatusCode();
+        }
+
+        var dash = await app.Client.GetFromJsonAsync<JsonElement>("/dashboard");
+        foreach (var field in new[]
+                 {
+                     "windowDays", "counts", "inProgress", "queued", "verificationQueue",
+                     "recentlyFinished", "attention", "activeSessions"
+                 })
+            Assert.True(dash.TryGetProperty(field, out _), $"dashboard.{field}");
+        Assert.Equal(7, dash.GetProperty("windowDays").GetInt32());
+        foreach (var field in new[]
+                 {
+                     "inProgress", "queued", "verificationQueue", "recentlyFinished",
+                     "blocked", "stalled", "attention"
+                 })
+            Assert.True(dash.GetProperty("counts").TryGetProperty(field, out _), $"dashboard.counts.{field}");
+        foreach (var field in new[] { "blocked", "stalledInProgress", "verificationQueue" })
+            Assert.True(dash.GetProperty("attention").TryGetProperty(field, out _), $"dashboard.attention.{field}");
+
+        var card = dash.GetProperty("inProgress").EnumerateArray()
+            .Single(i => i.GetProperty("id").GetString() == id);
+        foreach (var field in new[]
+                 {
+                     "id", "slug", "name", "status", "priority", "blocked", "progress",
+                     "sessionLive", "stalled", "version", "createdAt", "updatedAt",
+                     "dependencies", "unmetDependencies"
+                 })
+            Assert.True(card.TryGetProperty(field, out _), $"dashboard.inProgress[].{field}");
+        Assert.True(card.GetProperty("progress").TryGetProperty("checkedCount", out _));
+        Assert.True(card.GetProperty("progress").TryGetProperty("total", out _));
+        Assert.Equal("implementing", card.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Array, card.GetProperty("dependencies").ValueKind);
+        Assert.Equal(JsonValueKind.Array, card.GetProperty("unmetDependencies").ValueKind);
+        // The UI command path links the actor session ("ui"): the board card reads its state.
+        var session = card.GetProperty("session");
+        foreach (var field in new[] { "id", "live", "status" })
+            Assert.True(session.TryGetProperty(field, out _), $"dashboard.inProgress[].session.{field}");
+
+        // windowDays is honoured and invalid values are refused.
+        var three = await app.Client.GetFromJsonAsync<JsonElement>("/dashboard?windowDays=3");
+        Assert.Equal(3, three.GetProperty("windowDays").GetInt32());
+        Assert.Equal(HttpStatusCode.BadRequest, (await app.Client.GetAsync("/dashboard?windowDays=0")).StatusCode);
+    }
 }

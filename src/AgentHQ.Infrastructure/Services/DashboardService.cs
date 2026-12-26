@@ -1,0 +1,72 @@
+using AgentHQ.Core.Plans;
+using AgentHQ.Infrastructure.Stores;
+
+namespace AgentHQ.Infrastructure.Services;
+
+/// <summary>
+/// Builds the activity-dashboard snapshot from the fleet's real read paths: FleetService's lens
+/// for plans (hub rows + spoke projections), hub dependencies, and the sessions registry
+/// (hub mirror + online spokes' session projections). Both GET /dashboard and the MCP
+/// get_dashboard tool call this one assembler, so they cannot disagree; the bucketing itself
+/// is pure and lives in <see cref="PlanBoard"/> (Core). Not registered in DI — it is a static
+/// function over already-registered services, which keeps the composition root untouched.
+/// </summary>
+public static class DashboardService
+{
+    public static async Task<DashboardSnapshot> BuildAsync(
+        FleetService fleet, IPlanStore plans, ISessionStore sessions, IWorkerStore workers,
+        int windowDays, DateTimeOffset now, Serilog.ILogger? logger = null)
+    {
+        var log = logger ?? Serilog.Log.ForContext("Subsystem", "dashboard");
+
+        // Plans through the lens — never hub tables only (lesson 2026-12-17).
+        var views = await fleet.ListPlansAsync();
+        var boardPlans = views.Select(ToBoardPlan).ToList();
+
+        // Dependencies are hub-local only: spoke projections do not replicate edges (documented
+        // in FleetService). Read them per hub plan; the plan set is small and the reads are
+        // sequential on the store's connection (Npgsql rejects parallel work on one connection).
+        var edges = new List<BoardDependency>();
+        foreach (var view in views.Where(v => v.Worker is null))
+        {
+            foreach (var dependency in await plans.DependenciesAsync(view.Id))
+                edges.Add(new BoardDependency(view.Id, dependency.Id));
+        }
+
+        // Sessions: the hub mirror (excluding archive/deleted), plus the session projections
+        // of online spokes — the same rule /overview's recentSessions pulse uses. An offline
+        // spoke's sessions are stale by definition and cannot make a plan "live".
+        var boardSessions = new List<BoardSession>();
+        foreach (var row in await sessions.ListAsync())
+        {
+            if (row.DeletedBool || row.ArchivedBool) continue;
+            boardSessions.Add(new BoardSession(row.ExternalId, row.Title, row.Updated, Worker: null));
+        }
+        var workerRows = await workers.ListAsync();
+        var workerNames = workerRows.ToDictionary(w => w.Id, w => w.Name, StringComparer.Ordinal);
+        foreach (var worker in workerRows)
+        {
+            if (!WorkerService.IsOnline(worker)) continue;
+            foreach (var row in await workers.ListSessionsAsync(worker.Id))
+            {
+                if (row.Deleted != 0 || row.Archived != 0) continue;
+                boardSessions.Add(new BoardSession(row.ExternalId, row.Title,
+                    DateTimeOffset.FromUnixTimeMilliseconds(row.ExternalTimeUpdated),
+                    workerNames.GetValueOrDefault(worker.Id, "")));
+            }
+        }
+
+        var snapshot = PlanBoard.Build(boardPlans, edges, boardSessions, windowDays, now);
+        log.Debug(
+            "dashboard: snapshot windowDays={WindowDays} plans={Plans} inProgress={InProgress} queued={Queued} verification={Verification} finished={Finished} blocked={Blocked} stalled={Stalled}",
+            snapshot.WindowDays, boardPlans.Count, snapshot.Counts.InProgress, snapshot.Counts.Queued,
+            snapshot.Counts.VerificationQueue, snapshot.Counts.RecentlyFinished,
+            snapshot.Counts.Blocked, snapshot.Counts.Stalled);
+        return snapshot;
+    }
+
+    private static BoardPlan ToBoardPlan(PlanView p) => new(
+        p.Id, p.Slug, p.Name, p.RepositoryId, p.Status, p.Priority,
+        p.IsBlocked, p.BlockedReason, p.SessionExternalId, p.ImplementedBySessionId,
+        p.Checked, p.Total, p.Version, p.CreatedAt, p.Updated, p.FinishedAt, p.Worker);
+}

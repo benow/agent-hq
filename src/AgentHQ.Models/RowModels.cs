@@ -60,10 +60,15 @@ public sealed class PlanRow
     public long Version { get; set; } = 1;
     public long CreatedAt { get; set; }
     public long UpdatedAt { get; set; }
+    /// <summary>When the plan entered verified or done (unix ms); null while it has not.
+    /// Set by SetStatusAsync on a transition into a terminal status and cleared when leaving.</summary>
+    public long? FinishedAt { get; set; }
 
     public bool IsBlockedBool => IsBlocked != 0;
     public DateTimeOffset Created => DateTimeOffset.FromUnixTimeMilliseconds(CreatedAt);
     public DateTimeOffset Updated => DateTimeOffset.FromUnixTimeMilliseconds(UpdatedAt);
+    public DateTimeOffset? Finished => FinishedAt is { } v
+        ? DateTimeOffset.FromUnixTimeMilliseconds(v) : null;
 }
 
 public sealed class HistoryRow
@@ -247,6 +252,9 @@ public sealed class WorkerPlanRow
     public long Version { get; set; } = 1;
     public long CreatedAt { get; set; }
     public long UpdatedAt { get; set; }
+    /// <summary>Mirror of plans.finished_at for spoke projections (null on spokes that
+    /// predate the column, and for plans that never entered verified/done).</summary>
+    public long? FinishedAt { get; set; }
     public string Markdown { get; set; } = "";
 }
 
