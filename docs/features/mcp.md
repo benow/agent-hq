@@ -73,7 +73,7 @@ Obtain `<token>` from `POST /auth/login`. Anonymous MCP off loopback is `401`. S
 | `get_dashboard` | Activity dashboard snapshot — the same one `GET /dashboard` serves: `inProgress`, `queued` (ranked ready queue, priority desc then created_at asc, with direct dependencies/unmet), `verificationQueue`, `recentlyFinished` (finishedAt inside `windowDays`, default 7; pass `-9223372036854775808` for the default), `attention` (blocked, stalled in-progress, verification queue), `counts` and `activeSessions`. Read this to see what is in flight, what is next, and what needs attention in one call |
 | `get_events` | Catch-up poll: events after a sequence number. Required `sinceSeq` and `types`; `types=""` means every type. Returns `lastSeq` for the next call |
 | `submit_plan` | Submit a plan (repository, name, markdown). Hub-local writes the file; a spoke-owned repository is queued to its spoke (`routed=true`, `workerId`, `commandId`). Returns the slug, status and soft-validation warnings |
-| `list_plans` | Plans from the hub and spokes, filtered by repository (id, root path, or spoke repo name), status, `ready`, `blocked` |
+| `list_plans` | Plans from the hub and spokes, filtered by repository (id, root path, or spoke repo name), status, `ready`, `blocked`. Both flag filters accept JSON booleans (`true`/`false`) or the strings `"true"`/`"false"`/`""`; omitted/`null` means off; invalid values return an error object |
 | `read_plan` | One plan (hub-local or spoke-projected): metadata, progress, content, transition history, dependencies |
 | `update_plan_status` | Manual/fallback transition (the same lifecycle rules as `/plan` commands); spoke-projected plans route the equivalent `/plan` command to the owning spoke |
 | `close_archived_plan` | Close a plan whose file is already in `docs/plans/done/` or `docs/plans/archive/`: re-point the registration and mark `done`. Refuses a live file, active work, and abandoned rows. `update_plan_status` cannot jump `submitted → done`. Spoke-projected plans route to the owning spoke |
@@ -136,6 +136,14 @@ or `""`. The C# MCP SDK's argument binding fails on missing optional arguments, 
 deliberate constraint of the implementation, not an API preference. It is documented in each
 tool's description. A missing required caller key returns the tool result text
 `missing required argument '<name>'` with `IsError` true, not the generic invoke-error.
+
+**Boolean filters are the exception.** `list_plans` declares `ready` and `blocked` as optional
+`JsonElement?` (default `null`) and parses them in the tool body: JSON `true`/`false`, the
+strings `"true"`/`"false"`/`""` (`""` is the sentinel for off), and an omitted key or JSON
+`null` all mean off; anything else returns an error object (`ready must be a boolean, 'true',
+'false', or ""`) without throwing. This exists because MCP clients naturally send JSON booleans
+for flag arguments, and a string-typed parameter fails inside the SDK marshaller before the
+tool handler runs. REST `GET /plans?ready=true` keeps its `bool?` binding unchanged.
 
 ## The orientation rhythm
 

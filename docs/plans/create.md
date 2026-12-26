@@ -769,3 +769,15 @@ history, the database, or the unit's environment. Decisions:
    old `~/.zcode` install is retired as part of the cutover.
 5. **History.** `create.md` keeps its original text where it describes decisions as made;
    the title and this entry record the rename. Plans are history, not configuration.
+
+### 2026-12-13 — triage: v1 delivered; this plan is the architecture record
+
+Historical-plan triage batch (Linda). The build order (phases 1–9) is delivered as recorded in the
+2026-10-24 entry, the service is deployed, and the gate is green: `scripts/test.sh` on 2026-12-13
+→ **272 passed, 0 failed, 4 skipped**, with the E2E simulation in it. This plan was written as a
+specification, not as a checkbox plan (0 steps), and it has no remaining work of its own — the
+work that continues (distributed hub, Exchange, harness) lives in its own plans.
+
+Verdict: complete as a plan; it is the historical architecture record. The hub row still reads
+`submitted` (stale); the state machine has no `submitted → done` edge, so the correction belongs
+to Linda.

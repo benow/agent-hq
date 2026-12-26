@@ -65,6 +65,7 @@ xUnit, one assembly. `dotnet test` is the gate for every change.
 | `WebUiContractTests.cs` | UI assets, no external requests, fields the UI reads, the command route |
 | `InstallerTests.cs` | Idempotent install into a fake HOME |
 | `LiveSmokeTests.cs` | Read-only checks against the real ZCode db, `AGENTHQ_LIVE=1` only |
+| `PlanReconcileTests.cs` | Ledger reconciliation: strict outstanding-work parser, pure planner classification/canonical/priority table, temp-git `origin/main` boundary (no host), SQLite apply/history/event assertions, CLI dry-run/apply/error paths, mutation-checked rules |
 
 
 ## Adding to the E2E simulation
@@ -80,6 +81,21 @@ manager. When you add cross-actor behaviour, extend it rather than writing a new
 Both verification outcomes are covered (`FullLoopPassPath`, `FailPathReworkLoop`) and the herding
 queues are asserted (`OverviewShowsHerdingQueues`). A new command or a new event type belongs in
 one of those flows.
+
+### Ledger reconcile tests — no host required
+
+`PlanReconcileTests.cs` follows the `AdoptPlans` pattern instead of `AgentHQApp`: pure planner
+and parser tests need neither git nor SQLite; integration tests build a temp git repo
+(`ReconcileGitRepo`: `git init`, commit with local user config, `git update-ref
+refs/remotes/origin/main HEAD`, bounded subprocess helper) and a temp SQLite (`ReconcileTempStore`:
+`AgentHqDb` + `Migrate()` + `EventStore`/`RepositoryStore`/`PlanStore`/`PlanService`/
+`PlanReconcileService`) directly — no host, no watchers/inotify. The `origin/main` vs working
+tree boundary is tested by deleting a working file after `SetOriginMain()` and committing a
+HEAD-only file; an unreadable `docs/outstanding-work` is simulated by deleting the blob object
+that `git show` needs. CLI tests pass a `StringWriter`, an explicit `dbPath` and an `environment`
+delegate (never `Environment.SetEnvironmentVariable` — parallel classes would race). The
+`reconcile-plans` unit tests mutation-check every load-bearing predicate; restore files
+byte-identically (`sha256sum`) after each mutation.
 
 ## Fixtures and the live gate
 

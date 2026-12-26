@@ -87,3 +87,18 @@ None — no other open plan touches the parser, the hook path or the command pac
   `docs/README.md`, `docs/features/plan-lifecycle.md`, `docs/features/zcode-integration.md`,
   `src/AgentHQ.Commands.ZCode/AGENTS.md` — commit order with the main-checkout work needs a
   human decision, so nothing was committed.
+- 2026-12-13 — triage verification (fresh session, not the implementer). Each criterion checked
+  against the tree rather than the 2026-10-31 claims:
+  - `docs/features/plan-workflow.md` exists with the command mapping; `docs/README.md` links it.
+  - Six templates in `.zcode/commands/plan/` here and in `~/Projects/nastv/.zcode/commands/plan/`;
+    no `abort.md` in either checkout; every template ends with the hub state command and none
+    instructs writing a `Status:` line.
+  - `.zcode/worktree.json` is `{"autoSession": false}`.
+  - `scripts/test.sh`: **272 passed, 0 failed, 4 skipped** — includes `PlanCommandTests`,
+    `WorkflowSyncTests`, `PlanWorkflowTests` (identical transitions per spelling, worktree-cwd
+    resolution, archive re-point) and the installer idempotency tests. (Two later full runs each
+    showed one watcher-timing failure in `RegistrationGapTests`, green 8/8 in isolation —
+    pre-existing suite contention.)
+  Verdict: every criterion passes on evidence. The hub row still reads `submitted` (stale); the
+  correct move (`implemented → verifying → verified → done`) is blocked by that stale state, so
+  the row needs a Linda status correction rather than a self-issued transition.

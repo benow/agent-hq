@@ -83,6 +83,29 @@ documented in [docs/features/sessions.md](../../docs/features/sessions.md#digest
 Keep the elision markers accurate. A silent drop is the one failure mode this design exists to
 avoid.
 
+## Ledger reconciliation (PlanReconcile)
+
+`PlanReconcile.cs` is pure: `OutstandingWorkParser` parses strict `docs/outstanding-work` front
+matter, `ReconcilePaths` holds the path helpers, and `PlanReconcilePlanner.Plan` implements the
+classification/canonical/priority rules and the deterministic table renderer. Rules that must
+hold (documented in [docs/features/plan-lifecycle.md](../../docs/features/plan-lifecycle.md#ledger-reconciliation)):
+
+- **`finished` is `done` or `archive` directly below `PlansDir`** (not the filename, not deeper
+  directories like `todo/`); case-insensitive. Both sides are tested and mutation-checked.
+- **Canonical ranking order**: resolution kind (`exact` > `moved` > `ambiguous` > `missing`),
+  base slug (a slug that is not another member's `-<digits>` suffix), progress rank, earliest
+  `created_at`, then slug/id. Abandoned rows are excluded from clustering and destination
+  selection; rows outside `PlansDir` are never clustered (needs-review, untouched).
+- **Active statuses** (`implementing`, `implemented`, `verifying`, `fixing`, `verified`) are
+  never auto-closed: a row at a finished path is needs-review, and any multi-member cluster with
+  an active member is wholly needs-review with no action.
+- **Priorities** map `P0`=300, `P1`=200, `P2`=100, unmatched 0; a `set-priority` action is only
+  emitted when the computed value differs from the row's current priority. Priority applies to
+  every canonical non-abandoned row (including `done` and needs-review rows).
+- Front matter is strict: BOM ok, first trimmed line must be `---`, first key wins, inline `#`
+  only after whitespace, one quote pair stripped, `closed` skipped, invalid status/priority
+  warned and skipped. `slug` replaces `/` with `-` — do **not** use `PlanSlug.Normalize` there.
+
 ## Models
 
 `SessionInfo.Status(now)` derives `deleted`/`archived`/`active`/`idle` (30-minute window) and is

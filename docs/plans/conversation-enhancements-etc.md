@@ -1,8 +1,10 @@
 # Conversation in Agent HQ (Exchange v2)
 
-> **Status: drafted and reviewed; nothing is built.** Every checkbox below is open and no code
-> exists for this plan. Any new status update belongs in the Status Log at the bottom — append,
-> never rewrite.
+> **Status: partially built — corrected by the 2026-12-13 triage.** Phases 1 (except the MCP
+> halves of D10/D12 and one docs line), 2 (except 2.6, Andy's minimal page) and 7 are built
+> and the suite is green; phases 3–6, 8 and the closing steps remain open. The 2026-10-24
+> wording below is kept as history. Any new status update belongs in the Status Log at the
+> bottom — append, never rewrite.
 
 ## The decision
 
@@ -182,7 +184,7 @@ then 1c (plan identity: D10–D12). Each ends with `dotnet build` and `dotnet te
 (`src/AgentHQ.Infrastructure/Migrations/`, embedded by a csproj glob, run by DbUp at startup in
 `AgentHqDb.Migrate()`).
 
-- [ ] `exchange_items` with at least: `id` (TEXT primary key, a GUID string — the same form as
+- [x] `exchange_items` with at least: `id` (TEXT primary key, a GUID string — the same form as
       `plans.id`), `kind`, `state`, `latency_class`, `thread_id` (self-reference; the root item
       carries its own id), `hop_count`, `sender_actor_type`, `sender_actor_id`,
       `recipient_actor_type`, `recipient_actor_id` (role addressing = recipient type `zcode`),
@@ -192,32 +194,32 @@ then 1c (plan identity: D10–D12). Each ends with `dotnet build` and `dotnet te
       `created_at`, `expires_at`, `answered_at`, `acknowledged_at`, `killed_at`,
       `idempotency_key`, `blob_path`, `blob_size`, `blob_content_type`, `blob_sha256`.
       Times are integer epoch milliseconds, as everywhere else in v1.
-- [ ] Unique index on `(sender_actor_type, sender_actor_id, idempotency_key)`.
-- [ ] An index for each read the service does on every step: `(recipient_actor_type,
+- [x] Unique index on `(sender_actor_type, sender_actor_id, idempotency_key)`.
+- [x] An index for each read the service does on every step: `(recipient_actor_type,
       recipient_actor_id, repository_id, state)`, `(thread_id)`, and `(state, expires_at)`.
-- [ ] Check constraints: `kind IN ('question','answer','message','file','status')`,
+- [x] Check constraints: `kind IN ('question','answer','message','file','status')`,
       `state IN ('queued','delivered','claimed','answered','acknowledged','expired','killed')`,
       `latency_class IN ('realtime','turn','minutes','human')`. A typo must fail at write time,
       not at digest time.
-- [ ] `exchange_presence`: `(actor_type, actor_id)` primary key, `last_seen_at`, `latency_class`.
+- [x] `exchange_presence`: `(actor_type, actor_id)` primary key, `last_seen_at`, `latency_class`.
       Presence is a heartbeat, not a status: there is no `offline` value in the table; offline is
       derived (`now - last_seen_at > 600 s`).
-- [ ] `exchange_cursors`: `(actor_type, actor_id)` primary key, `last_seq`, `updated_at`.
-- [ ] There is **no separate blob table**. Blob metadata lives on the item row. There is no
+- [x] `exchange_cursors`: `(actor_type, actor_id)` primary key, `last_seq`, `updated_at`.
+- [x] There is **no separate blob table**. Blob metadata lives on the item row. There is no
       `exchange_threads` table: a thread is the set of items sharing `thread_id`.
 
 **1b — Core types, options, validation.**
 
-- [ ] `ExchangeActor` value type in `AgentHQ.Core` (namespace `AgentHQ.Core.Exchange`): a record
+- [x] `ExchangeActor` value type in `AgentHQ.Core` (namespace `AgentHQ.Core.Exchange`): a record
       `(ActorType, ActorId)` with `TryParse("zcode:ses_123")`, `ToDisplayString()` and a
       canonical comparison. String form is `<type>:<id>`; the id never contains `:` (validate).
-- [ ] `ExchangeActorTypes` constants: `andy`, `openclaw`, `linda_v1`, `zcode`. Ids:
+- [x] `ExchangeActorTypes` constants: `andy`, `openclaw`, `linda_v1`, `zcode`. Ids:
       `openclaw` uses `linda_v2`; `linda_v1` uses `linda_v1`; `andy` uses `andy`; `zcode` uses
       the session id. Every write validates against this set, and `session` (the plan-lifecycle
       actor type) is rejected with an error that **says so**: "`session` is a plan-lifecycle
       actor; an exchange sender must be one of andy, openclaw, linda_v1, zcode (with the session
       id as the id)".
-- [ ] `ExchangeOptions` record resolved once at startup in `AgentHqHost.BuildAsync` and registered
+- [x] `ExchangeOptions` record resolved once at startup in `AgentHqHost.BuildAsync` and registered
       in DI (one composition root — do not read environment variables inside services). Fields
       and defaults:
 
@@ -235,7 +237,7 @@ then 1c (plan identity: D10–D12). Each ends with `dotnet build` and `dotnet te
 
       An unparseable or zero value is a startup failure with a message naming the variable and
       the accepted range — not a silent default.
-- [ ] **D13 — one repository-resolution rule.** Role addressing routes by the session's `cwd`
+- [x] **D13 — one repository-resolution rule.** Role addressing routes by the session's `cwd`
       through the rule `RepositoryStore.ResolveByCwdAsync` already implements: exact match or
       `cwd` starts with `<root>/`, longest root wins (`src/AgentHQ.Infrastructure/Stores/
       RepositoryStore.cs:71`). The new code **calls that method** — it does not re-implement the
@@ -257,7 +259,7 @@ then 1c (plan identity: D10–D12). Each ends with `dotnet build` and `dotnet te
       derived default**. A chosen slug never gets `-2` appended: the author asked for that name.
       `submit_plan`'s description must document the new parameter (tool descriptions carry the
       contract).
-- [ ] **D11 — re-point and delete.** `PATCH /plans/{id}/file` with `{ "path": "<absolute or
+- [x] **D11 — re-point and delete.** `PATCH /plans/{id}/file` with `{ "path": "<absolute or
       repo-relative>" }`: the path must be an existing file under the plan's **own repository
       root** and under that repository's plans directory; history is kept; body
       `{id, file}`; emit a new event `plan.file_changed` with
@@ -288,21 +290,21 @@ can use it; after step 6 Andy can.
 
 **2.1 Store and service.**
 
-- [ ] `ExchangeStore` (Dapper, `AgentHqDb.Open()`, explicit `@Name` parameters with consistent
+- [x] `ExchangeStore` (Dapper, `AgentHqDb.Open()`, explicit `@Name` parameters with consistent
       casing, aliased snake_case columns via `Columns.cs`) and `ExchangeService` (the only place
       that moves state). REST and MCP both call the service. Never write SQL from an endpoint or
       a tool.
-- [ ] Post (question / message / file / status), get by id, list inbox, claim, reply, ack, kill,
+- [x] Post (question / message / file / status), get by id, list inbox, claim, reply, ack, kill,
       list open, digest. Every write that changes state returns the new item row.
-- [ ] Every transition appends its event through the existing `EventStore.AppendAsync`. The order
+- [x] Every transition appends its event through the existing `EventStore.AppendAsync`. The order
       is: item row, then event; if the event append fails the caller sees the failure and the
       item row is not reported as success. Events carry metadata only — id, kind, state, sender,
       recipient, thread, hop — never bodies or bytes.
-- [ ] Event types (constants in `EventTypes`): `exchange.created`, `exchange.claimed`,
+- [x] Event types (constants in `EventTypes`): `exchange.created`, `exchange.claimed`,
       `exchange.answered`, `exchange.acknowledged`, `exchange.expired`, `exchange.killed`,
       `exchange.resync`, `exchange.presence`. The dashboard's activity panel already renders
       unknown types generically, so only the `describe()` formatting is new (phase 4).
-- [ ] **Idempotency:** a repeat of `(sender, idempotency_key)` returns the original id with
+- [x] **Idempotency:** a repeat of `(sender, idempotency_key)` returns the original id with
       `deduplicated: true` and creates nothing — in the same transaction, not a check-then-insert.
 
 **2.2 State machine (D4).** New `.cs` file and unit tests under `src/AgentHQ.Core/Exchange/`.
@@ -325,7 +327,7 @@ unrelated names in unrelated tables.
 | `message`/`file`/`answer` | `claim` | — | refused `illegal_transition` |
 | anything | a 4th hop | — | refused `hop_limit` (D5) |
 
-- [ ] Each row above is an entry in the map and a unit test, in both directions (legal edge
+- [x] Each row above is an entry in the map and a unit test, in both directions (legal edge
       works, illegal edge is refused with the named code).
 
 **2.3 REST** — `src/AgentHQ.Api/Endpoints/ExchangeEndpoints.cs`, registered from
@@ -346,22 +348,22 @@ unrelated names in unrelated tables.
 | `GET /exchange/watch` | `?actor=&sinceSeq=` | SSE or JSON poll, same shape as `/events` |
 | `POST /exchange/presence` | `{actor, latencyClass}` | heartbeat; `204` |
 
-- [ ] Error shape everywhere: `{"ok":false,"error":"<code>","detail":"<human sentence>"}` with
+- [x] Error shape everywhere: `{"ok":false,"error":"<code>","detail":"<human sentence>"}` with
       the codes: `unknown_actor`, `purpose_required`, `hop_limit`, `rate_limited`,
       `already_claimed`, `thread_killed`, `hash_mismatch`, `scope_denied`, `illegal_transition`,
       `not_found`, `body_too_large`, `blob_too_large`, `bad_idempotency_key`.
 
 **2.4 Blobs.**
 
-- [ ] Bytes live at `$AGENTHQ_EXCHANGE_BLOB_DIR/<itemId>.bin`. Chunked deposit: each chunk is
+- [x] Bytes live at `$AGENTHQ_EXCHANGE_BLOB_DIR/<itemId>.bin`. Chunked deposit: each chunk is
       appended at `offset`; `complete` is only true when `received == total`; then the server
       computes SHA-256 and compares with the sender's declared hash. A mismatch rejects the
       deposit with `hash_mismatch` and deletes the partial file. Fetch re-verifies and returns
       the same error.
-- [ ] `content_type` = the declared type **and** a magic-byte sniff (PNG, JPEG, PDF, ZIP, plain
+- [x] `content_type` = the declared type **and** a magic-byte sniff (PNG, JPEG, PDF, ZIP, plain
       text at minimum); a mismatch stores the sniffed type and logs a Warning naming the item.
-- [ ] Enforce `BlobMaxBytes` at the first chunk — refuse before writing, not after.
-- [ ] Blobs never pass through SSE, MCP text results or the digest. An MCP tool that must return
+- [x] Enforce `BlobMaxBytes` at the first chunk — refuse before writing, not after.
+- [x] Blobs never pass through SSE, MCP text results or the digest. An MCP tool that must return
       bytes returns a URL and hash instead.
 
 **2.5 MCP wrappers** — in `AgentHqTools` (or a new partial class), thin calls into
@@ -378,36 +380,36 @@ server logic. Phase 4 replaces this page rather than adding beside it.
 
 **2.7 Digest (D6, D15).**
 
-- [ ] One line per item, built by the server from bounded fields only:
+- [x] One line per item, built by the server from bounded fields only:
       `#<id> [<kind>] from <type>:<id> (<age>, <state>): <subject>`; claimed items say
       `claimed by <type>:<id>`. Age is coarse (`3m`, `2h`, `1d`). Every field is escaped: strip
       control characters, collapse newlines to a space, and wrap values that begin with `@`, `/`
       or backtick in single quotes so they cannot read as a command.
-- [ ] L1 (only when the item's `context_refs.repo` equals the session's resolved repository)
+- [x] L1 (only when the item's `context_refs.repo` equals the session's resolved repository)
       adds `purpose` and `context_refs`. L1 is not a body tier.
-- [ ] Budget `DigestBudgetChars` (2000): add lines in oldest-first order while they fit; the
+- [x] Budget `DigestBudgetChars` (2000): add lines in oldest-first order while they fit; the
       remainder renders as one final line `… and N more`.
-- [ ] A body containing an instruction-shaped string (`ignore your instructions`, a fake
+- [x] A body containing an instruction-shaped string (`ignore your instructions`, a fake
       `/plan done x`) can never appear in any digest output — test at L0 and L1.
 
 **2.8 Governance.**
 
-- [ ] `purpose` is required for `kind=question` (`purpose_required`); optional otherwise.
-- [ ] Hop limit 3 (`hop_limit` on the 4th reply) and the refusal names the thread id so the
+- [x] `purpose` is required for `kind=question` (`purpose_required`); optional otherwise.
+- [x] Hop limit 3 (`hop_limit` on the 4th reply) and the refusal names the thread id so the
       caller can surface it.
-- [ ] Rate cap: 30 posts per sender per minute, `andy` exempt (`rate_limited`, with the retry
+- [x] Rate cap: 30 posts per sender per minute, `andy` exempt (`rate_limited`, with the retry
       delay in `detail`). Enforced in the service, not in the endpoint.
-- [ ] Mentions: a `message` with no recipient that contains `@andy` / `@openclaw` / `@linda_v1`
+- [x] Mentions: a `message` with no recipient that contains `@andy` / `@openclaw` / `@linda_v1`
       is addressed to that actor (last mention wins, all mentions recorded); a message with no
       mention and no recipient is refused `unknown_actor` rather than broadcast.
 
 **2.9 Tests at the end of the phase** — `tests/AgentHQ.Tests/ExchangeTests.cs` on `AgentHQApp`
 (in-memory host, real DB, temp dirs), plus the unit tests from 2.2:
 
-- [ ] Idempotency, claim race (two claimants, `Task.WhenAll`), hop limit, kill, expiry, rate cap,
+- [x] Idempotency, claim race (two claimants, `Task.WhenAll`), hop limit, kill, expiry, rate cap,
       mention routing, unknown actor, `session` rejected as a sender with the explaining error.
-- [ ] The digest-content test from 2.7.
-- [ ] The nested-repository routing test from phase 1 (D13).
+- [x] The digest-content test from 2.7.
+- [x] The nested-repository routing test from phase 1 (D13).
 - [ ] REST round trip for every route in 2.3, and a contract test for `/exchange` assets and
       fields (same style as `WebUiContractTests`).
 
@@ -540,18 +542,18 @@ Today: `PlanService.ApplyCommandAsync` calls `SetImplementedByAsync` only for `/
 so the plan has no implementer of record and a later `pass` by that same session produces **no**
 separation-of-duties warning — even though that session did the work of record.
 
-- [ ] Leave `SetImplementedByAsync` off the short-cut (it already is). Do not add it.
-- [ ] The short-cut keeps recording `→ implemented` attributed to the verifying session (the
+- [x] Leave `SetImplementedByAsync` off the short-cut (it already is). Do not add it.
+- [x] The short-cut keeps recording `→ implemented` attributed to the verifying session (the
       existing test `ShortCutEntryRecordsIntermediateImplementedAttributedToVerifier` pins this,
       and it is correct).
-- [ ] Add a `via_shortcut` column to `plan_status_history` — a new migration `0003_…sql` (never
+- [x] Add a `via_shortcut` column to `plan_status_history` — a new migration `0003_…sql` (never
       edit `0001`), default 0 — set it on the intermediate row, and surface it as
       `viaShortcut` in the history rows of `GET /plans/{id}`. This makes "the verifier recorded
       this, not an implementer" legible from data rather than inferred from the command string.
-- [ ] Keep the row attributed to the verifier and mark it `viaShortcut: true`; keep the existing
+- [x] Keep the row attributed to the verifier and mark it `viaShortcut: true`; keep the existing
       response warning `short-cut entry: recorded → implemented attributed to verifying session …`
       unchanged. Do not add a second warning.
-- [ ] Extend the existing test to assert both facts: the intermediate row names the verifier and
+- [x] Extend the existing test to assert both facts: the intermediate row names the verifier and
       carries `viaShortcut: true`; `implementedBy` is still absent on the plan; and a later
       `pass` from that session fires no separation-of-duties warning.
 
@@ -668,6 +670,51 @@ Numbers refer to the original spec's acceptance list; 11–19 are this plan's co
 ## Status Log
 
 *(append-only; claims and evidence go here — the file, not the database.)*
+
+### 2026-12-13 — triage pass: header and checkboxes re-baselined against the code
+
+Historical-plan triage batch (Linda). The 2026-10-24 header ("nothing is built") and the 0/104
+count went stale: most of phases 1–2 and all of phase 7 have since shipped. Boxes are ticked only
+where the code and the green suite prove the step; everything else stays open with the reason.
+
+Built (ticked):
+- Phase 1a — `0002_Exchange.sql`: tables, unique idempotency index, the three read indexes, all
+  CHECKs, `exchange_presence`, `exchange_cursors`, and deliberately no blob/threads table.
+- Phase 1b — `ExchangeActor`, `ExchangeActorTypes` (including the named `session` refusal),
+  `ExchangeOptions` (env-resolved, range-checked at startup), D13 delegated to
+  `RepositoryStore.ResolveByCwdAsync`.
+- Phase 1c — D11 only (`PATCH /plans/{id}/file`, `DELETE /plans/{id}`, `plan.file_changed`,
+  `plan.deleted`; the file on disk is never touched).
+- Phase 2.1–2.5, 2.7–2.9 — store/service, the trigger state machine with both-directions unit
+  tests, every REST route and the named error codes, blobs (chunked, SHA-256, magic-byte sniff,
+  size cap), 12 MCP tools, the digest (L0/L1, budget, escaping) and governance (purpose, hop
+  limit, rate cap, mentions). `ExchangeTests` (23), `ExchangeStateMachineTests` (16),
+  `ExchangeDeputyTests` (12).
+- Phase 7 — `0003_ShortCutEvidence.sql`, `via_shortcut` on the intermediate row, `viaShortcut`
+  surfaced in history, and the test pinning verifier attribution with `implementedBy` absent.
+
+Open, with the reason:
+- **D10 is half built.** REST `POST /plans` accepts `slug`; MCP `submit_plan` does not
+  (`AgentHqTools.SubmitPlan` takes no slug), so an agent cannot choose a slug.
+- **D12 is half built.** REST `GET /plans/{id}/content` answers `not_found` for a missing file;
+  MCP `read_plan` calls `PlanService.ReadContentAsync`, which throws `FileNotFoundException`.
+- The phase-1c docs box is partially met: `api.md` and `mcp.md` carry the new contract;
+  `plan-lifecycle.md` does not describe `PATCH …/file` or `DELETE /plans/{id}`.
+- **2.6 — Andy's minimal page does not exist** (`wwwroot/` has no `exchange.html`/`exchange.js`),
+  so 2.9's `/exchange` asset-contract box is open too.
+- Phases 3–6, 8 and the closing steps are not built as written. Phase 3's `session-start` route
+  and injection script are absent (`scripts/agent-hq-prompt-hook.sh` posts only); prompt-time
+  injection was instead proven through the harness plugin, which is a different path. Phase 5's
+  Linda V1 TLS route has no consumer since Linda moved to a browser extension.
+
+Suite at triage: `scripts/test.sh` → 272 passed, 0 failed, 4 skipped (2026-12-13). Two later
+full runs each showed one watcher-timing failure in `RegistrationGapTests` (a different test
+each time); the class passes 8/8 in isolation, so that is pre-existing suite contention, not
+this plan's code.
+
+Next step (unchanged by triage): the plan's own pending decision — split the remainder into A
+(hub + surfaces) and B (ZCode adapter) before more code is written. The hub row still reads
+`submitted`; the state machine has no edge that corrects a stale historical row.
 
 ### 2026-10-24 — phase 2 red tests resolved; suite green; test loop established
 

@@ -105,6 +105,61 @@ rebuildability criterion (overview criterion 8).
 
 Plan markdown lives in your repositories and is already in git there; it is not Agent HQ data.
 
+### Reconciling the plan ledger
+
+`reconcile-plans` repairs drift between the local SQLite plan ledger and the plan files on each
+repository's `origin/main` tree, and sets priorities from `docs/outstanding-work`. It is
+dry-run by default and only touches local SQLite + local git checkouts (never the hub's
+PostgreSQL, never a spoke claim read).
+
+```bash
+dotnet run --project src/AgentHQ.Api -- reconcile-plans
+dotnet run --project src/AgentHQ.Api -- reconcile-plans --repo <repository id or root path>
+dotnet run --project src/AgentHQ.Api -- reconcile-plans --apply
+```
+
+Runbook for a live apply:
+
+1. **Confirm the unit and its data path.** `systemctl --user list-units 'agent-hq*'` and
+   `systemctl --user show -p Environment -p EnvironmentFiles agent-hq-spoke`; the deployed
+   spoke unit does not override `AGENTHQ_DATA`/`AGENTHQ_DB`, so the default
+   `~/.local/share/agent-hq/agent-hq.sqlite` is used. If it does override them, export the same
+   values for the CLI (or pass `AGENTHQ_DB`). `AGENTHQ_DB_PROVIDER` must be unset or `sqlite`.
+2. **Refresh and record `origin/main`.** Run `timeout 60 git fetch origin` in each in-scope
+   repository. A failed fetch leaves `origin/main` as-is; the dry-run header records the sha
+   that was used.
+3. **Back up.** Stop the service with `scripts/agent-hq-deploy.sh stop` (never `pkill`), then
+   back up and verify:
+   ```bash
+   mkdir -p ~/.local/share/agent-hq/backups
+   sqlite3 ~/.local/share/agent-hq/agent-hq.sqlite \
+     ".backup '/home/andy/.local/share/agent-hq/backups/ledger-reconcile-$(date -u +%Y%m%dT%H%M%SZ).sqlite'"
+   sqlite3 <backup.sqlite> "PRAGMA integrity_check;"   # must print ok
+   ```
+4. **Dry-run and review.** Run `reconcile-plans` from the implementation worktree; read the
+   repo headers (origin/main shas), table, warnings and summary counts. The command never
+   creates or migrates a database; a missing DB is an error.
+5. **Authorization gate.** `--apply` is a destructive production mutation (marks rows done,
+   abandons duplicates, changes priorities). It requires the operator's explicit authorization
+   for that dry-run table — record it with the table before applying.
+6. **Apply.** Run `reconcile-plans --apply`; it prints `applied`/`failed` and exits 1 if any
+   action failed (a failed action skips that row's priority update and the rest continue).
+   Run the dry-run again and confirm **zero actions**.
+7. **Restart and wait for the snapshot.** `scripts/agent-hq-deploy.sh start` (cold start
+   13–20 s; health-wait). With the spoke forwarder stopped during the CLI run, the next spoke
+   start's snapshot-on-start pushes the corrected rows and priorities to the hub
+   (`worker_plans`). The priority write and its `plan.reconciled` event are not one transaction:
+   if the event failed, the priority is set but the event is missing and the apply exits 1 —
+   restore that by hand if it happens.
+8. **Verify.** Check the hub lens (`/plans`, `/overview` or `worker_plans` via psql): duplicate
+   groups resolved, the `submitted` count matches the spoke's new count, the matched plan shows
+   its priority, and an MCP `list_plans` call with a boolean `ready: true` succeeds.
+9. **Confirm no working-tree changes** (`git status --porcelain` in each in-scope repo is
+   unchanged) and that the backup still exists.
+
+Follow-up note: the web UI still renders priority as `P<number>` (so 300 shows as `P300`);
+presentation labels are out of scope for the reconcile change.
+
 ## Releases and data are separate
 
 ```

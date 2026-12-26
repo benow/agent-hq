@@ -869,6 +869,84 @@ public sealed class PlanService
     }
 
     /// <summary>
+    /// Ledger reconciliation (Decision 5): the one narrow re-point/mark-done path used by
+    /// `reconcile-plans`. It deliberately does not call <see cref="RepointFileAsync"/> /
+    /// <c>FindByFilePathAsync</c> — those throw on duplicate-path clusters and refuse an
+    /// abandoned holder, which is exactly the case a reconcile re-point repairs. Refuses
+    /// abandoned rows, active statuses (never auto-closes live work) and `markDone` outside
+    /// inactive-before-done (including already-done). The re-point runs before the transition
+    /// so every intermediate state is repaired by re-running. No writes on refusal.
+    /// </summary>
+    public async Task<TransitionOutcome> ReconcileApplyAsync(PlanRow row, bool markDone,
+        string? newFilePath, string note)
+    {
+        if (!PlanStatusCodes.AllCodes.Contains(row.Status))
+            return Fail(row, $"plan has unknown status '{row.Status}'");
+        var status = PlanStatusCodes.FromCode(row.Status);
+        if (status == PlanStatus.Abandoned)
+            return Fail(row, "plan is abandoned");
+        if (status is PlanStatus.Implementing or PlanStatus.Implemented or PlanStatus.Verifying
+            or PlanStatus.Fixing or PlanStatus.Verified)
+            return Fail(row, $"plan is {row.Status}; reconcile never auto-closes active work");
+        if (markDone && status is not (PlanStatus.Submitted or PlanStatus.Refining
+                or PlanStatus.InReview or PlanStatus.Deferred))
+            return Fail(row, status == PlanStatus.Done
+                ? "plan is already done"
+                : $"plan is {row.Status}; only inactive-before-done rows can be marked done");
+        if (!markDone && string.IsNullOrWhiteSpace(newFilePath))
+            return Fail(row, "nothing to apply");
+
+        var repo = await _repositories.GetAsync(row.RepositoryId);
+        if (repo is null) return Fail(row, $"repository {row.RepositoryId} is not registered");
+        var root = Path.GetFullPath(repo.RootPath).TrimEnd('/');
+        var plansDir = Path.GetFullPath(Path.Combine(root, repo.PlansDir)).TrimEnd('/');
+        var current = Path.GetFullPath(row.FilePath);
+        var updated = row;
+
+        if (!string.IsNullOrWhiteSpace(newFilePath))
+        {
+            var target = Path.IsPathRooted(newFilePath)
+                ? Path.GetFullPath(newFilePath)
+                : Path.GetFullPath(Path.Combine(root, newFilePath));
+            if (!target.StartsWith(root + "/", StringComparison.Ordinal))
+                return Fail(row, $"'{target}' is outside the repository root {root}");
+            if (!target.StartsWith(plansDir + "/", StringComparison.Ordinal))
+                return Fail(row, $"'{target}' is outside the repository's plans directory {plansDir}");
+            if (!string.Equals(target, current, StringComparison.Ordinal))
+            {
+                if (!File.Exists(target))
+                    return Fail(row, $"destination not present in working tree: {target}");
+                var all = await _plans.ListAsync(repoId: row.RepositoryId);
+                var holder = all.FirstOrDefault(p => p.Id != row.Id && p.Status != "abandoned"
+                    && string.Equals(Path.GetFullPath(p.FilePath), target, StringComparison.Ordinal));
+                if (holder is not null)
+                    return Fail(row, $"'{target}' is still registered to non-abandoned plan '{holder.Slug}' ({holder.Id})");
+                var from = row.FilePath;
+                var markdown = await File.ReadAllTextAsync(target);
+                await _plans.RepointAsync(row.Id, target, PlanDirWatcher.ContentHash(markdown),
+                    PlanDocument.Progress(markdown));
+                updated = (await _plans.GetAsync(row.Id))!;
+                await _events.AppendAsync(EventTypes.PlanFileChanged, new
+                {
+                    planId = row.Id, slug = row.Slug, from, to = target, actor = "reconcile"
+                });
+                _log.Information("plan {Slug} re-pointed {From} → {To} by reconcile",
+                    row.Slug, from, target);
+            }
+        }
+
+        if (markDone)
+        {
+            var fromStatus = PlanStatusCodes.FromCode(updated.Status);
+            await RecordTransitionAsync(updated, fromStatus, PlanStatus.Done, "reconcile", null,
+                "reconcile", null, note, sodWarning: false, viaShortcut: false);
+            updated = (await _plans.GetAsync(row.Id))!;
+        }
+
+        return new TransitionOutcome(true, null, Array.Empty<string>(), updated);
+    }
+
+    /// <summary>
     /// D11: deletes the registration — row, history, dependencies and blocks, in one
     /// transaction. The file on disk is never touched. The event carries identity, not content.
     /// </summary>

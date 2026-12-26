@@ -50,7 +50,9 @@ The connection carries no per-client state; if it drops, reconnect with the last
 | Type | Emitted when | Payload highlights |
 |---|---|---|
 | `plan.created` | A plan is submitted | `planId`, `slug`, `name`, `repositoryId`, `status`, `progress` |
-| `plan.status_changed` | Any lifecycle transition, including defer, abandon, reactivate | `from`, `to`, `actor`, `actorType`, `command`, `gitHead`, `note`, `separationOfDutiesWarning` |
+| `plan.status_changed` | Any lifecycle transition, including defer, abandon, reactivate, and `reconcile-plans` corrections | `from`, `to`, `actor`, `actorType`, `command`, `gitHead`, `note`, `separationOfDutiesWarning` |
+| `plan.file_changed` | A registration was re-pointed at another plan file (manual re-point, archive move, or `reconcile-plans`) | `planId`, `slug`, `from`, `to`, `actor` (`"reconcile"` for reconcile re-points) |
+| `plan.reconciled` | `reconcile-plans --apply` changed a plan's priority from `docs/outstanding-work` | `planId`, `slug`, `repositoryId`, `priority`, `previousPriority`, `matchedOutstanding`, `reason` |
 | `plan.blocked` | The blocked flag is set | `slug`, `actor`, `reason`, `status` |
 | `plan.unblocked` | The blocked flag is cleared | `slug`, `actor`, `reason` (the resolution) |
 | `plan.updated` | The plan **file** changed outside Agent HQ (an agent edited it) | `version`, `progress`, `reason: "external-edit"` |
@@ -61,6 +63,13 @@ The connection carries no per-client state; if it drops, reconnect with the last
 | `build.snapshot` | Collector snapshot ingested | `collectedAt` |
 | `build.step` | A named step started, ended or failed | `step`, `phase`, `durationMs`, `skipped`, `session`, `resource`, `sha`, `operationId`, `attempt`, `eventId`, `incomplete`, `startedAt`, `endedAt` |
 | `build.problem` | A build-system problem opened or repeated | `fingerprint`, `title`, `detail` |
+
+The ledger reconciliation CLI is a fourth actor type: `reconcile` appears as `actorType` (and
+as `actor` when there is no session) on `plan.status_changed` / `plan.file_changed` events it
+emits, with `command = "/plan abandon"` for duplicate and stale-row abandons and
+`command = "reconcile"` for mark-done corrections; `plan.reconciled` carries the priority change
+reason, for example `"outstanding-work P1=200: epg/matcher-p3-p5"` or
+`"no open outstanding-work match"`. See [Ledger reconciliation](plan-lifecycle.md#ledger-reconciliation).
 
 Two distinctions are easy to miss:
 
