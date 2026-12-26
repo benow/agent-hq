@@ -1,4 +1,4 @@
--- 0009_PlanFinishedAt.sql — activity-dashboard: when a plan entered verified/done (unix ms).
+-- 0012_PlanFinishedAt.sql — activity-dashboard: when a plan entered verified/done (unix ms).
 -- Backfill existing terminal rows from updated_at (the closest recorded timestamp: the old
 -- schema kept no finish time). worker_plans carries the same column so a spoke's finished
 -- plans keep their finish time through the snapshot projection and the hub's lens can show

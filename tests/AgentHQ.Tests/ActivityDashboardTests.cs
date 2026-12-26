@@ -557,7 +557,7 @@ public class ActivityDashboardTests(DashboardApp app) : IClassFixture<DashboardA
             var pre = asm.GetManifestResourceNames()
                 .Where(n => n.Contains(".Migrations.", StringComparison.Ordinal)
                             && !n.Contains(".Migrations.Pg.", StringComparison.Ordinal)
-                            && !n.EndsWith("0009_PlanFinishedAt.sql", StringComparison.Ordinal))
+                            && !n.EndsWith("0012_PlanFinishedAt.sql", StringComparison.Ordinal))
                 .OrderBy(n => n, StringComparer.Ordinal)
                 .Select(n =>
                 {

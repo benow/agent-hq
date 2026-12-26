@@ -23,7 +23,7 @@ public class ActivityDashboardPgTests(PostgresFixture pg) : IClassFixture<Postgr
         var asm = typeof(AgentHqPgDb).Assembly;
         var pre = asm.GetManifestResourceNames()
             .Where(n => n.Contains(".Migrations.Pg.", StringComparison.Ordinal)
-                        && !n.EndsWith("0007_PlanFinishedAt.sql", StringComparison.Ordinal))
+                        && !n.EndsWith("0010_PlanFinishedAt.sql", StringComparison.Ordinal))
             .OrderBy(n => n, StringComparer.Ordinal)
             .Select(n =>
             {

@@ -157,7 +157,7 @@ No external requests are made: the board uses only relative `/dashboard` and the
 - **V2** — `ActivityDashboardTests.FinishedAt_Is_Set_On_Terminal_Transitions_And_Cleared_When_Leaving`
   drives a real host through `verified` (set), `deferred` (clear), `done` (set) and `abandon`
   (clear). `Migration_Backfills_FinishedAt_For_Existing_Terminal_Rows_On_Sqlite` builds a
-  pre-`0009` database, seeds terminal rows, runs the real `AgentHqDb.Migrate()`, and asserts
+  pre-`0012` database, seeds terminal rows, runs the real `AgentHqDb.Migrate()`, and asserts
   the backfill. `ActivityDashboardPgTests` repeats both the backfill and the transition path
   on PostgreSQL (skipped with a named reason when Docker is unavailable).
 - **V3** — `ActivityDashboardTests` and `WebUiContractTests` query `/dashboard` over the real
