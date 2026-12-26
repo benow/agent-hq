@@ -15,7 +15,7 @@ public static class DashboardService
 {
     public static async Task<DashboardSnapshot> BuildAsync(
         FleetService fleet, IPlanStore plans, ISessionStore sessions, IWorkerStore workers,
-        int windowDays, DateTimeOffset now, Serilog.ILogger? logger = null)
+        int windowDays, DateTimeOffset now, Serilog.ILogger? logger = null, IBuildStore? buildStore = null)
     {
         var log = logger ?? Serilog.Log.ForContext("Subsystem", "dashboard");
 
@@ -53,6 +53,20 @@ public static class DashboardService
                 boardSessions.Add(new BoardSession(row.ExternalId, row.Title,
                     DateTimeOffset.FromUnixTimeMilliseconds(row.ExternalTimeUpdated),
                     workerNames.GetValueOrDefault(worker.Id, "")));
+            }
+        }
+
+        // Build-active sessions: a build.step for a session inside the 15-minute build window
+        // makes it live even when the tool-session registry has never seen it (Cursor/DSH/
+        // external agents). Projected as Source="build"; PlanBoard merges by external id and
+        // decides source/priority. Read once, bounded by the window.
+        if (buildStore is not null)
+        {
+            var since = now.AddMinutes(-PlanBoard.BuildLiveMinutes).ToUnixTimeMilliseconds();
+            foreach (var row in await buildStore.ListSessionActivitySinceAsync(since))
+            {
+                boardSessions.Add(new BoardSession(row.Session, "build activity",
+                    DateTimeOffset.FromUnixTimeMilliseconds(row.LastTs), Worker: null, Source: "build"));
             }
         }
 

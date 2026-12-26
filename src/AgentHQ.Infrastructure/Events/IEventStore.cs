@@ -25,4 +25,12 @@ public interface IEventStore
 
     /// <summary>The oldest event seq at or after <paramref name="atMs"/>, or null.</summary>
     Task<long?> OldestSeqSinceAsync(long atMs);
+
+    /// <summary>
+    /// Retention for <c>build.problem</c> event rows only: delete rows older than
+    /// <paramref name="olderThanMs"/> and keep at most <paramref name="keepPerFingerprint"/>
+    /// newest rows per payload fingerprint. No other event type is touched. Returns the number
+    /// of rows removed.
+    /// </summary>
+    Task<int> PruneBuildProblemsAsync(long olderThanMs, int keepPerFingerprint);
 }

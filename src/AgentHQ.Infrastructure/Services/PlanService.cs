@@ -493,8 +493,12 @@ public sealed class PlanService
 
     /// <summary>
     /// A registration in a plan directory can change which row aggregates the directory (and
-    /// every sibling's exclusion set). Recompute every other registered row in that directory
-    /// under the aggregator rule and bump the ones whose state changed.
+    /// every sibling's exclusion set). Recompute every other live registered row in that
+    /// directory under the aggregator rule. A sibling whose recomputed progress (checked/total)
+    /// is unchanged is only re-indexed — its content_hash may have drifted (stale alias hash,
+    /// aggregator exclusion set) but nothing visible changed, so updated_at/version stay and
+    /// no plan.updated is emitted. Only a progress change bumps the version and emits.
+    /// Abandoned rows are never refreshed: their file is archive material, not live state.
     /// </summary>
     private async Task RefreshPlanDirectoryAsync(RepositoryRow repo, string planDir, string exceptPlanId)
     {
@@ -504,6 +508,11 @@ public sealed class PlanService
         foreach (var sibling in all.Where(s => s.Id != exceptPlanId
                      && string.Equals(Path.GetDirectoryName(s.FilePath), planDir, StringComparison.Ordinal)))
         {
+            if (string.Equals(sibling.Status, "abandoned", StringComparison.Ordinal))
+            {
+                _log.Debug("plan sibling {Slug} is abandoned — skipping refresh", sibling.Slug);
+                continue;
+            }
             string hash;
             PlanProgress progress;
             if (aggregator?.Id == sibling.Id)
@@ -520,6 +529,16 @@ public sealed class PlanService
                 progress = PlanDocument.Progress(content);
             }
             if (hash == sibling.ContentHash) continue;
+            var progressUnchanged = progress.Checked == sibling.Checked && progress.Total == sibling.Total;
+            if (progressUnchanged)
+            {
+                var reindexed = await _plans.ReindexContentAsync(sibling.Id, hash, progress);
+                if (reindexed is not null)
+                    _log.Information(
+                        "plan sibling reindex slug={Slug} hash={Hash} version={Version} reason=sibling-registered (progress unchanged: no updated_at bump, no plan.updated)",
+                        reindexed.Slug, hash, reindexed.Version);
+                continue;
+            }
             var updated = await _plans.UpdateContentAsync(sibling.Id, hash, progress, externalEdit: true);
             if (updated is null) continue;
             await _events.AppendAsync(EventTypes.PlanUpdated, new

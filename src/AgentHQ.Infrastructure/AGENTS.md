@@ -13,9 +13,39 @@ traps.
 `BuildStartPairing.OpenStarts`. Pair key is step+session+resource; one close retires the
 oldest unmatched start. Do not restore `NOT EXISTS` "any later close", even with resource
 added — one end would retire every earlier start of that key. `BuildService.ListLiveOpenStartsAsync`
-then age-orphans unmatched starts older than 5400 s and holder-closes leftover `lease-acquire`
-when the snapshot has that session+resource (`pidAlive` is not required). A live `lease-wait`
-younger than 5400 s stays listed with empty holders. Status and slow evaluate share that helper.
+then age-orphans unmatched starts older than 5400 s, holder-closes leftover `lease-acquire`
+when the snapshot has that session+resource (`pidAlive` is not required), and **snapshot-closes
+leftover `lease-release`** when the snapshot shows that session does NOT hold the resource
+(`!holders.Contains(session+resource)`; empty or held by another — a killed release script must
+not ghost for 90 min). A live `lease-wait` younger than 5400 s stays listed with empty holders.
+`ListLiveOpenStartsAsync` is the one helper both `StatusAsync` and slow evaluation read.
+
+## Build monitor invariants (dashboard-reliability)
+
+- **`StatusAsync` is read-only.** It must not call `EvaluateOpenStepsAsync` (or anything that
+  opens problems / appends events / bumps `seen`). Evaluation runs only on ingest. A slow step
+  open at status time does not produce a `build.problem`; only ingest evaluation does.
+- **`OpenProblemAsync` emits only when `UpsertProblemAsync` returns true** — newly opened
+  (no row), re-opened (row was resolved), or title changed. `seen`/`detail`/`last_seen` still
+  update on every evaluation. Both stores implement the same contract (`SELECT CASE WHEN
+  resolved_at IS NOT NULL OR title <> @title ...`; NULL row = newly opened).
+- **`build.problem` events live in the main `events` table**, keyed inside the JSON payload
+  (`fingerprint`) — NOT in `build_step_events` (the event row has no `step`). Their retention is
+  a separate prune on `IEventStore.PruneBuildProblemsAsync(olderThanMs, keepPerFingerprint)`:
+  SQLite uses `json_extract(payload,'$.fingerprint')`, Pg `payload::jsonb ->> 'fingerprint'`.
+  `BuildService.PruneAsync` calls it with 48 h / 50 (`ProblemEventKeepHours` /
+  `ProblemEventKeepPerFingerprint`) on every build ingest. Do not fold it into
+  `PruneEventsAsync` — that one only bounds `build_step_events`.
+- **Indexing is not editing.** `PlanFileWatcher` calls `IndexContentAsync` for an empty
+  `content_hash` (records hash/progress, no `updated_at`/version bump, no `plan.updated`).
+  `RefreshPlanDirectoryAsync` (PlanService) calls `ReindexContentAsync` when a sibling's hash
+  changed but its progress is unchanged, and skips `abandoned` siblings. Only a non-empty hash
+  change (watcher) or a progress change (sibling refresh) bumps version + emits `plan.updated`.
+- **Dashboard liveness** reads `IBuildStore.ListSessionActivitySinceAsync` (newest `build.step`
+  ts per session); `DashboardService` projects sessions with source `build`, and `PlanBoard`
+  applies the 15-minute build window (vs 30-minute registry window). Adding a dashboard input
+  means threading it through both `GET /dashboard` (`DashboardEndpoints`) and
+  `get_dashboard` (`DashboardTools`) — same assembler, same signature.
 
 ## Two store layers (SQLite spoke / PostgreSQL hub), never shared SQL
 

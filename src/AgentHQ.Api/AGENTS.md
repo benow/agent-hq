@@ -49,6 +49,10 @@ Behaviour is documented in [docs/features/api.md](../../docs/features/api.md),
   `ReaderMcpFilters` omits writes from `tools/list` and refuses `tools/call`.
 - **MCP tools read the caller via `IHttpContextAccessor`** for attribution (`UpdatePlanStatus`
   records the authenticated username as the actor; loopback keeps `openclaw`).
+- **`GET /dashboard` and MCP `get_dashboard` share `DashboardService.BuildAsync`** and must be
+  passed the same inputs (including `IBuildStore` for build-step session liveness — the build
+  rows are what make Cursor/DSH/external sessions live without a registry row). A new snapshot
+  input is added to both registrations, never to one.
 - **The `/events` route is special-cased** (`MapEvents` streams SSE; `?sinceSeq=` switches to JSON)
   — do not add `MapGet("/events", …)` elsewhere; minimal APIs reject a duplicate route at startup.
 - **JSON policy** is set once in `BuildAsync` (camelCase, nulls omitted). Event payloads use

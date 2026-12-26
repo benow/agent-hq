@@ -105,6 +105,20 @@ hold (documented in [docs/features/plan-lifecycle.md](../../docs/features/plan-l
 - Front matter is strict: BOM ok, first trimmed line must be `---`, first key wins, inline `#`
   only after whitespace, one quote pair stripped, `closed` skipped, invalid status/priority
   warned and skipped. `slug` replaces `/` with `-` — do **not** use `PlanSlug.Normalize` there.
+## Activity dashboard rules (PlanBoard)
+
+- **Buckets are pure rules here**, not UI state: `GET /dashboard`, MCP `get_dashboard` and the
+  browser all read one `DashboardSnapshot`.
+- `inProgress` = `implementing`/`verifying`/`fixing` **and not blocked**; a blocked row is parked
+  in `attention.blocked` with its reason, not "current activity". `stalled` = in-progress (so
+  already non-blocked) with no live linked session; blocked rows are never stalled.
+- **Session liveness is by source**: registry rows live 30 min (`SessionLiveWindow`), build rows
+  live 15 min (`BuildLiveWindow` / `BuildLiveMinutes`). A group of rows for one external id is
+  live if ANY row is live by its source; registry metadata (title/worker) wins over the
+  placeholder build row. `activeSessions.source` is `registry` when the registry row is fresh,
+  else `build` (the stronger source wins). The dashboard assembler supplies build rows from
+  `IBuildStore.ListSessionActivitySinceAsync`.
+- A plan with no linked session at all stays `stalled` when in progress.
 
 ## Models
 

@@ -51,6 +51,8 @@ const state = {
   view: "table",
   dashboard: null,
   boardRefreshTimer: null,
+  showBuildActivity: false,
+  problemShowAll: false,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -164,19 +166,45 @@ function renderMarkdown(md) {
 
 // ---------- data loading ----------
 
+// Build panel: collapsed by default so the plan board is the first thing on load; the
+// operator's choice persists in localStorage. The collapsed header still carries the
+// summary (state · current step · open problems · snapshot age) so collapse is not blindness.
+const BUILD_PANEL_KEY = "agenthq.buildPanel.collapsed";
+
+function setBuildCollapsed(collapsed, persist = true) {
+  const panel = $("#build-panel");
+  if (!panel) return;
+  panel.classList.toggle("collapsed", collapsed);
+  const btn = $("#btn-build");
+  if (btn) btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  if (persist) {
+    try { localStorage.setItem(BUILD_PANEL_KEY, collapsed ? "1" : "0"); } catch { /* storage blocked (private mode): collapse still works for this page */ }
+  }
+}
+
+function restoreBuildPanel() {
+  let collapsed = true;
+  try {
+    const saved = localStorage.getItem(BUILD_PANEL_KEY);
+    if (saved === "0") collapsed = false;
+    else if (saved === "1") collapsed = true;
+  } catch { /* storage blocked: default collapsed */ }
+  setBuildCollapsed(collapsed, false);
+}
+
 async function loadBuild() {
   try {
     const status = await api("/build/status");
     state.build = status;
     renderBuild(status);
   } catch {
-    $("#build-collected").textContent = "build status unavailable";
+    const summary = $("#build-summary");
+    if (summary) summary.textContent = "build status unavailable";
   }
 }
 
 function renderBuild(status) {
   const collected = status && status.collectedAt ? `snapshot ${ago(status.collectedAt)}` : "no snapshot yet";
-  $("#build-collected").textContent = collected;
   const diagnosis = (status && status.diagnosis) || {};
   const paused = diagnosis.paused && diagnosis.paused.state ? diagnosis.paused.state : "unknown";
   const quarantined = diagnosis.quarantined && diagnosis.quarantined.state ? diagnosis.quarantined.state : "unknown";
@@ -224,17 +252,33 @@ function renderBuild(status) {
       : "nastv-it down";
   }
   const step = status && status.currentStep;
-  $("#build-step").textContent = !step || step === "idle"
+  const stepText = !step || step === "idle"
     ? "idle"
     : `${step.step} · ${Math.round((step.elapsedMs || 0) / 1000)}s · ${step.session || ""}`;
+  $("#build-step").textContent = stepText;
+  // Recent steps: the newest 10 only; the full list stays one scroll away in Problems below.
   const recent = (status && status.recentSteps) || [];
-  $("#build-recent").innerHTML = recent.length
-    ? recent.map((s) => `<li><code>${escapeHtml(s.step)}</code> ${escapeHtml(s.phase || "")} ${s.durationMs ?? "?"}ms${s.medianMs != null ? ` · median ${Math.round(s.medianMs)}ms` : ""}${s.startedAt ? ` · start ${escapeHtml(s.startedAt)}` : ""}${s.endedAt ? ` · end ${escapeHtml(s.endedAt)}` : ""}${s.incomplete ? " · incomplete" : ""}${s.skipped ? " · skipped" : ""}</li>`).join("")
+  const recentShown = recent.slice(0, 10);
+  $("#build-recent").innerHTML = recentShown.length
+    ? recentShown.map((s) => `<li><code>${escapeHtml(s.step)}</code> ${escapeHtml(s.phase || "")} ${s.durationMs ?? "?"}ms${s.medianMs != null ? ` · median ${Math.round(s.medianMs)}ms` : ""}${s.startedAt ? ` · start ${escapeHtml(s.startedAt)}` : ""}${s.endedAt ? ` · end ${escapeHtml(s.endedAt)}` : ""}${s.incomplete ? " · incomplete" : ""}${s.skipped ? " · skipped" : ""}</li>`).join("")
     : `<li class="muted">none yet</li>`;
+  // Problems: at most 5 by default, with an explicit show-all so the header count stays
+  // meaningful and a storm cannot push the board off the screen.
   const problems = (status && status.problems) || [];
-  $("#build-problems").innerHTML = problems.length
-    ? problems.map((p) => `<li><code>${escapeHtml(p.fingerprint)}</code> ${escapeHtml(p.title || "")}</li>`).join("")
+  const problemShown = state.problemShowAll ? problems : problems.slice(0, 5);
+  $("#build-problems").innerHTML = problemShown.length
+    ? problemShown.map((p) => `<li><code>${escapeHtml(p.fingerprint)}</code> ${escapeHtml(p.title || "")}${p.seen ? ` · seen ${p.seen}` : ""}</li>`).join("")
     : `<li class="muted">none open</li>`;
+  const allBtn = $("#btn-build-problems-all");
+  if (allBtn) {
+    allBtn.classList.toggle("hidden", problems.length <= 5);
+    allBtn.textContent = state.problemShowAll ? "Show first 5" : `Show all (${problems.length})`;
+  }
+  // Collapsed header summary: state · current step · open problem count · snapshot age.
+  const summary = $("#build-summary");
+  if (summary) {
+    summary.textContent = `${staleText} · ${stepText} · ${problems.length} open problem${problems.length === 1 ? "" : "s"} · ${collected}`;
+  }
 }
 
 async function loadHealth() {
@@ -809,13 +853,38 @@ async function backfillActivity() {
   } catch { /* live events still fill the panel */ }
 }
 
+function isBuildEvent(evt) {
+  return Boolean(evt && typeof evt.type === "string" && evt.type.startsWith("build."));
+}
+
+// Breakdown of what is in view (visible events only): build.* rows are excluded unless the
+// operator turned "Show build activity" on, so the raw build firehose cannot dominate it.
+function renderActivityBreakdown() {
+  const node = $("#activity-breakdown");
+  if (!node) return;
+  const counts = {};
+  for (const li of $("#activity-list").children) {
+    const kind = li.dataset.kind || "other";
+    counts[kind] = (counts[kind] || 0) + 1;
+  }
+  const order = ["plan", "session", "build", "rejected", "other"];
+  const parts = order.filter((k) => counts[k]).map((k) => `${counts[k]} ${k}`);
+  node.textContent = parts.length ? `in view: ${parts.join(" · ")}` : "in view: nothing yet";
+}
+
 function addActivity(evt, { silent = false } = {}) {
+  // Build activity is hidden by default (the build monitor is a separate panel); the toggle
+  // reveals it and backfills the recent tail.
+  if (!state.showBuildActivity && isBuildEvent(evt)) return;
   const list = $("#activity-list");
+  if (evt.seq != null && list.querySelector(`li[data-seq="${evt.seq}"]`)) return;
   const kind = evt.type.startsWith("plan.") ? "plan"
     : evt.type.startsWith("session.") ? "session"
+    : isBuildEvent(evt) ? "build"
     : evt.type === "hook.rejected" ? "rejected" : "other";
   const li = el("li", kind);
   li.dataset.seq = evt.seq;
+  li.dataset.kind = kind;
   const head = el("div");
   head.append(el("span", "t", clock(evt.at) + " "));
   head.append(el("span", "type", evt.type));
@@ -828,6 +897,7 @@ function addActivity(evt, { silent = false } = {}) {
   list.prepend(li);
   while (list.children.length > 200) list.lastChild.remove();
   if (!silent && isClosed($("#activity-panel"))) setUnread(state.unread + 1);
+  renderActivityBreakdown();
 }
 
 // ---------- panels (activity slide-over + plan fly-out) ----------
@@ -932,6 +1002,7 @@ function setConn(kind, text) {
 const KNOWN_EVENTS = [
   "session.created", "session.updated", "plan.created", "plan.updated", "plan.status_changed",
   "plan.session_linked", "plan.blocked", "plan.unblocked", "hook.rejected",
+  "build.snapshot", "build.step", "build.problem",
 ];
 let watchUnknownTypes = null;
 let maxSeenSeq = 0;
@@ -1437,12 +1508,27 @@ $("#repo-form").addEventListener("submit", registerRepo);
 $("#btn-repos").addEventListener("click", () => $("#repos-dialog").showModal());
 $("#btn-cancel-submit").addEventListener("click", () => $("#submit-dialog").close());
 $("#btn-cancel-repo").addEventListener("click", () => $("#repos-dialog").close());
-$("#btn-clear").addEventListener("click", () => { $("#activity-list").innerHTML = ""; setUnread(0); });
+$("#btn-clear").addEventListener("click", () => { $("#activity-list").innerHTML = ""; setUnread(0); renderActivityBreakdown(); });
 $("#btn-activity").addEventListener("click", () => toggleActivity());
+$("#show-build-activity").addEventListener("change", async (e) => {
+  state.showBuildActivity = e.target.checked;
+  if (state.showBuildActivity) {
+    // Reveal: refill the recent tail from /events (the hidden rows were never in the DOM).
+    await backfillActivity();
+  } else {
+    for (const li of [...$("#activity-list").children]) if (li.dataset.kind === "build") li.remove();
+  }
+  renderActivityBreakdown();
+});
+$("#btn-build-problems-all").addEventListener("click", () => {
+  state.problemShowAll = !state.problemShowAll;
+  if (state.build) renderBuild(state.build);
+});
 $("#btn-build").addEventListener("click", () => {
   const panel = $("#build-panel");
-  const collapsed = panel.classList.toggle("collapsed");
-  $("#btn-build").setAttribute("aria-expanded", collapsed ? "false" : "true");
+  const collapsed = !panel.classList.contains("collapsed");
+  setBuildCollapsed(collapsed);
+  if (!collapsed) panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
 });
 $("#btn-close-activity").addEventListener("click", () => setActivity(false));
 $("#scrim").addEventListener("click", () => {
@@ -1488,6 +1574,7 @@ new ResizeObserver(syncTopbarHeight).observe($("#topbar"));
 
 (async function init() {
   syncTopbarHeight();
+  restoreBuildPanel();
   await loadHealth();
   await loadRepos();
   await loadPlans();

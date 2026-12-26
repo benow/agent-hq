@@ -21,15 +21,15 @@ public static class DashboardTools
 
     [McpServerTool, Description(
         "The activity dashboard snapshot — the same one GET /dashboard serves, across the hub AND its spokes. " +
-        "Buckets: inProgress (implementing/verifying/fixing, with linked session state and stalled flag), " +
+        "Buckets: inProgress (implementing/verifying/fixing, EXCLUDING blocked rows — parked lanes are in attention.blocked; with linked session state and stalled flag), " +
         "queued (ready: in_review, not blocked, every dependency verified/done; ordered priority DESC then created_at ASC, with rank 1 = next up, direct dependencies and unmetDependencies), " +
         "verificationQueue (implemented), recentlyFinished (verified/done with finishedAt inside the window), " +
         "attention (blocked with reasons/blockers; stalled in-progress with no live session; the verification queue repeated), " +
-        "plus counts (true bucket totals before list bounds), activeSessions (live sessions joined to their plan), and windowDays. " +
+        "plus counts (true bucket totals before list bounds), activeSessions (live sessions joined to their plan, source registry|build — a session with a build.step in the last 15 min is live even without a registry row), and windowDays. " +
         "windowDays = recently-finished window in days (pass -9223372036854775808 for the default 7; valid 1..365, out of range returns an error object). " +
         "Read this to see what is in flight, what is next, and what needs attention in one call; use get_events(sinceSeq) to stay current.")]
     public static async Task<object> GetDashboard(long windowDays, FleetService fleet, IPlanStore plans,
-        ISessionStore sessions, IWorkerStore workers)
+        ISessionStore sessions, IWorkerStore workers, IBuildStore buildStore)
     {
         var days = windowDays == long.MinValue ? PlanBoard.DefaultWindowDays : windowDays;
         if (days < PlanBoard.MinWindowDays || days > PlanBoard.MaxWindowDays)
@@ -46,7 +46,7 @@ public static class DashboardTools
         }
 
         var snapshot = await DashboardService.BuildAsync(fleet, plans, sessions, workers,
-            (int)days, DateTimeOffset.UtcNow, Log);
+            (int)days, DateTimeOffset.UtcNow, Log, buildStore);
         Log.Debug(
             "dashboard: get_dashboard windowDays={WindowDays} inProgress={InProgress} queued={Queued} verification={Verification} finished={Finished} attention={Attention}",
             snapshot.WindowDays, snapshot.Counts.InProgress, snapshot.Counts.Queued,

@@ -113,9 +113,30 @@ public sealed class BuildStorePg : IBuildStore
         }
     }
 
-    public async Task UpsertProblemAsync(string fingerprint, string title, string detail, long now)
+    public async Task<IReadOnlyList<BuildSessionActivityRow>> ListSessionActivitySinceAsync(long sinceMs)
     {
         await using var conn = await _db.OpenAsync();
+        var rows = await conn.QueryAsync<BuildSessionActivityRow>(
+            """
+            SELECT session AS Session, MAX(ts) AS LastTs FROM build_step_events
+            WHERE ts >= @sinceMs AND session IS NOT NULL AND session <> ''
+            GROUP BY session
+            """,
+            new { sinceMs });
+        return rows.ToList();
+    }
+
+    public async Task<bool> UpsertProblemAsync(string fingerprint, string title, string detail, long now)
+    {
+        await using var conn = await _db.OpenAsync();
+        // Same contract as the SQLite store: emit only for a newly opened/re-opened problem
+        // or a title change. NULL = no existing row.
+        var change = await conn.ExecuteScalarAsync<int?>(
+            """
+            SELECT CASE WHEN resolved_at IS NOT NULL OR title <> @title THEN 1 ELSE 0 END
+            FROM build_problems WHERE fingerprint = @fingerprint
+            """,
+            new { fingerprint, title });
         await conn.ExecuteAsync(
             """
             INSERT INTO build_problems (fingerprint, title, detail, seen, first_seen, last_seen, resolved_at)
@@ -128,6 +149,7 @@ public sealed class BuildStorePg : IBuildStore
               resolved_at = NULL
             """,
             new { fingerprint, title, detail, now });
+        return change is null or 1;
     }
 
     public async Task ResolveMissingAsync(IReadOnlyCollection<string> liveFingerprints, long now)

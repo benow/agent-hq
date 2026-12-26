@@ -62,7 +62,9 @@ xUnit, one assembly. `dotnet test` is the gate for every change.
 | `CloseArchivedPlanTests.cs` | Archived-plan close: re-point + mark done, live-file refusal, active-work refusal, lifecycle jump still illegal, idempotent second close |
 | `DuplicatePlanHolderTests.cs` | Watcher does not adopt an archive copy or a second live holder of a registered slug; path read returns the canonical row; retire_duplicate_holder unblocks close_archived_plan and retires a live-path `{slug}-N` holder |
 | `E2eSimulationTests.cs` | The whole loop, every actor (see below) |
-| `WebUiContractTests.cs` | UI assets, no external requests, fields the UI reads, the command route |
+| `WebUiContractTests.cs` | UI assets, no external requests, fields the UI reads, the command route, build panel/activity contract |
+| `BuildReliabilityTests.cs` | dashboard-reliability steps 1–4: read-only status, problem event dedupe, ghost lease-release close from snapshot, 48 h/50-per-fingerprint build.problem prune |
+| `PlanIndexingTests.cs` | Step 5: first-index empty hash and sibling stale-hash reindex do not bump updated_at/version or emit; abandoned siblings skipped (quiet host fixture `QuietPlanApp`) |
 | `InstallerTests.cs` | Idempotent install into a fake HOME |
 | `LiveSmokeTests.cs` | Read-only checks against the real ZCode db, `AGENTHQ_LIVE=1` only |
 | `PlanReconcileTests.cs` | Ledger reconciliation: strict outstanding-work parser, pure planner classification/canonical/priority table, temp-git `origin/main` boundary (no host), SQLite apply/history/event assertions, CLI dry-run/apply/error paths, mutation-checked rules |

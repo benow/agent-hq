@@ -213,6 +213,30 @@ public sealed class PlanStore : IPlanStore
             "SELECT " + Columns.Plan + " FROM plans WHERE id = @Id", new { Id = id });
     }
 
+    public async Task<PlanRow?> IndexContentAsync(string id, string contentHash, PlanProgress progress)
+    {
+        await using var conn = _db.Open();
+        var updated = await conn.ExecuteAsync(
+            @"UPDATE plans SET content_hash = @Hash, checked = @Checked, total = @Total
+              WHERE id = @Id AND (content_hash IS NULL OR content_hash = '')",
+            new { Id = id, Hash = contentHash, Checked = progress.Checked, Total = progress.Total });
+        if (updated == 0) return null;
+        return await conn.QuerySingleOrDefaultAsync<PlanRow>(
+            "SELECT " + Columns.Plan + " FROM plans WHERE id = @Id", new { Id = id });
+    }
+
+    public async Task<PlanRow?> ReindexContentAsync(string id, string contentHash, PlanProgress progress)
+    {
+        await using var conn = _db.Open();
+        var updated = await conn.ExecuteAsync(
+            @"UPDATE plans SET content_hash = @Hash, checked = @Checked, total = @Total
+              WHERE id = @Id AND content_hash != @Hash",
+            new { Id = id, Hash = contentHash, Checked = progress.Checked, Total = progress.Total });
+        if (updated == 0) return null;
+        return await conn.QuerySingleOrDefaultAsync<PlanRow>(
+            "SELECT " + Columns.Plan + " FROM plans WHERE id = @Id", new { Id = id });
+    }
+
     public async Task UpdateMetaAsync(string id, long? priority = null, string? sessionExternalId = null)
     {
         await using var conn = _db.Open();

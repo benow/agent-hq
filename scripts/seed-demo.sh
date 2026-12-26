@@ -2,12 +2,47 @@
 # Seed a running agent-hq with a demo repository + plans at every lifecycle stage, so the
 # web UI can be exercised without agents. Idempotent: re-running adds nothing new.
 #   PORT=5399 ./scripts/seed-demo.sh [repo-root]
+#   SEED_API=http://host:5317 ./scripts/seed-demo.sh --allow-remote
+#
+# Demo rows belong to a scratch hub. A non-loopback target is REFUSED unless --allow-remote is
+# passed: seeding the production hub once left -tmp-agenthq-demo-repo plans in the live board
+# (removed 2026-12-26). Never use --allow-remote against production.
 set -euo pipefail
 PORT="${PORT:-${AGENTHQ_PORT:-5317}}"
-API="http://127.0.0.1:${PORT}"
-REPO="${1:-$(mktemp -d -t agenthq-demo-XXXXXX)}"
+API="${SEED_API:-${AGENTHQ_API:-http://127.0.0.1:${PORT}}}"
+
+ALLOW_REMOTE=0
+REPO_ARG=""
+for arg in "$@"; do
+  case "$arg" in
+    --allow-remote) ALLOW_REMOTE=1 ;;
+    -h|--help)
+      sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0 ;;
+    *) if [ -z "$REPO_ARG" ]; then REPO_ARG="$arg"; else
+         echo "[seed] unexpected argument: $arg" >&2; exit 2; fi ;;
+  esac
+done
+
+# Parse the target host (http://host:port[/path]).
+API_HOST="$(printf '%s' "$API" | sed -E 's#^[a-zA-Z]+://([^/:]+).*#\1#; s#^\[([^]]+)\].*#\1#')"
+case "$API_HOST" in
+  127.*|localhost|::1|"[::1]") ;;
+  *)
+    if [ "$ALLOW_REMOTE" -ne 1 ]; then
+      echo "[seed] REFUSED: target host '$API_HOST' is not loopback ($API)." >&2
+      echo "[seed] Demo rows are for a scratch hub — they must never land on the production hub." >&2
+      echo "[seed] To seed a remote scratch hub deliberately, re-run with --allow-remote." >&2
+      exit 2
+    fi
+    echo "[seed] WARNING: --allow-remote given; seeding non-loopback target $API" >&2
+    ;;
+esac
+
+REPO="${REPO_ARG:-$(mktemp -d -t agenthq-demo-XXXXXX)}"
 mkdir -p "$REPO/docs/plans"
 echo "[seed] repository: $REPO"
+echo "[seed] target: $API"
 
 json() { python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('$1',''))"; }
 

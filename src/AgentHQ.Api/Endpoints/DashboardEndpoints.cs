@@ -18,7 +18,7 @@ public static class DashboardEndpoints
     public static WebApplication MapDashboard(this WebApplication app)
     {
         app.MapGet("/dashboard", async (int? windowDays, FleetService fleet, IPlanStore plans,
-            ISessionStore sessions, IWorkerStore workers) =>
+            ISessionStore sessions, IWorkerStore workers, IBuildStore buildStore) =>
         {
             var days = windowDays ?? PlanBoard.DefaultWindowDays;
             if (!PlanBoard.IsValidWindowDays(days))
@@ -34,7 +34,7 @@ public static class DashboardEndpoints
             }
 
             var snapshot = await DashboardService.BuildAsync(fleet, plans, sessions, workers,
-                days, DateTimeOffset.UtcNow, Log);
+                days, DateTimeOffset.UtcNow, Log, buildStore);
             return Results.Json(snapshot);
         });
         return app;

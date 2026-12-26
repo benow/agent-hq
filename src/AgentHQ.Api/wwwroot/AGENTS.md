@@ -32,6 +32,22 @@ records the rules a change has to respect.
   plus a slow scan). Keep this property: a new event type must appear without a UI change.
 - `applyEvent` dedupes by sequence; replay overlap is expected and harmless.
 
+## Build panel and Activity feed (dashboard-reliability)
+
+- **Plans first, Build collapsed below them.** `#build-panel` sits after `#board` in
+  `index.html`, starts `collapsed`, and the topbar Build button toggles it; the choice persists
+  in `localStorage` under `agenthq.buildPanel.collapsed` (`restoreBuildPanel()` in `init`). The
+  collapsed header (`#build-summary`) still carries state · current step · open problem count ·
+  snapshot age — collapse must not hide the signal.
+- **Caps are client-side; counts/state stay server-side.** Problems render at most 5 with a
+  `Show all (N)` toggle (`#btn-build-problems-all`), recent steps at most 10. Do not move these
+  caps into the API (the MCP snapshot keeps the full bounded lists).
+- **Build events are hidden from Activity by default.** `build.snapshot` / `build.step` /
+  `build.problem` are in `KNOWN_EVENTS` (named SSE listeners) but `addActivity` drops them unless
+  `state.showBuildActivity` (`#show-build-activity`) is on; `renderActivityBreakdown()` counts
+  only visible rows. Turning the toggle on refills the tail via `/events`; turning it off removes
+  the build rows. `applyEvent` still calls `loadBuild()` for build types either way.
+
 ## Interaction rules (learned, not arbitrary)
 
 - **Overlay dismissal consumes the press** (capture-phase `pointerdown`, default prevented): on a

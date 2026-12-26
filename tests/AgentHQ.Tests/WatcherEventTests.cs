@@ -4,6 +4,8 @@ using System.Text.Json;
 using AgentHQ.Core.Domain;
 using AgentHQ.Core.Events;
 using AgentHQ.Infrastructure.Services;
+using AgentHQ.Infrastructure.Stores;
+using AgentHQ.Models;
 using Xunit;
 
 namespace AgentHQ.Tests;
@@ -32,6 +34,54 @@ public class WatcherAndEventIntegrationTests(AgentHQApp app) : IClassFixture<Age
         var events = (await app.EventsSinceAsync(seq)).Where(e => e.Type == "plan.updated").ToList();
         Assert.Equal(id, events[0].Payload.GetProperty("planId").GetString());
         Assert.Equal(2, events[0].Payload.GetProperty("version").GetInt32());   // first bump only
+    }
+
+    [Fact]
+    public async Task First_Index_With_Empty_Hash_Does_Not_Bump_Updated_Or_Version_Or_Emit()
+    {
+        // dashboard-reliability step 5: indexing an existing file is not an edit. The row has
+        // an empty content_hash (first index); the watcher records hash/progress with no
+        // updated_at/version bump and no plan.updated. A later real edit keeps the bump.
+        var (repoId, root) = await app.NewRepoAsync();
+        var store = app.Get<IPlanStore>();
+        var id = Guid.NewGuid().ToString();
+        var file = Path.Combine(root, "docs", "plans", "first-index-" + Guid.NewGuid().ToString("N")[..8] + ".md");
+        var created = DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeMilliseconds();
+        var updated = DateTimeOffset.UtcNow.AddMinutes(-2).ToUnixTimeMilliseconds();
+        await store.InsertAsync(new PlanRow
+        {
+            Id = id, Slug = "first-index-" + id[..8], Name = "First index", RepositoryId = repoId,
+            FilePath = file, Status = "submitted", ContentHash = "", Checked = 0, Total = 0,
+            Version = 1, CreatedAt = created, UpdatedAt = updated
+        });
+
+        var content = "# First index\n\n## Steps\n- [x] one\n- [ ] two\n";
+        var seq = await app.LastSeqAsync();
+        await File.WriteAllTextAsync(file, content);
+
+        var indexed = await AgentHQApp.WaitForAsync(async () =>
+            !string.IsNullOrEmpty((await store.GetAsync(id))?.ContentHash));
+        Assert.True(indexed, "watcher did not first-index the empty-hash row");
+
+        var row = (await store.GetAsync(id))!;
+        Assert.Equal(PlanDirWatcher.ContentHash(content), row.ContentHash);
+        Assert.Equal(1, row.Checked);
+        Assert.Equal(2, row.Total);
+        Assert.Equal(1, row.Version);
+        Assert.Equal(updated, row.UpdatedAt);
+        Assert.Equal(created, row.CreatedAt);
+        Assert.DoesNotContain(await app.EventsSinceAsync(seq), e =>
+            e.Type == "plan.updated" && e.Payload.GetProperty("planId").GetString() == id);
+
+        // A real edit afterwards (non-empty hash change) keeps today's external-edit behaviour.
+        var edited = content.Replace("- [ ] two", "- [x] two");
+        await File.WriteAllTextAsync(file, edited);
+        var bumped = await AgentHQApp.WaitForAsync(async () => (await store.GetAsync(id))!.Version >= 2);
+        Assert.True(bumped, "external edit after first index did not bump the version");
+        var events = (await app.EventsSinceAsync(seq)).Where(e =>
+            e.Type == "plan.updated" && e.Payload.GetProperty("planId").GetString() == id).ToList();
+        Assert.Single(events);
+        Assert.Equal(2, events[0].Payload.GetProperty("version").GetInt32());
     }
 
     [Fact]

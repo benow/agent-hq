@@ -127,6 +127,22 @@ public sealed class PlanDirWatcher : IDisposable
                 }
                 if (hash == plan.ContentHash) continue;   // self-write suppression
 
+                // First index of an existing file is not an external edit: record hash/progress
+                // without bumping updated_at/version and without emitting plan.updated. The
+                // old behaviour stamped every pre-existing plan "updated now" once when its
+                // content_hash was first indexed (spoke 22:04:38Z, 6 plans, files unchanged).
+                // A non-empty hash change keeps today's external-edit path (version bump +
+                // plan.updated).
+                if (string.IsNullOrEmpty(plan.ContentHash))
+                {
+                    var indexed = await _plans.IndexContentAsync(plan.Id, hash, progress);
+                    if (indexed is not null)
+                        _log.Information(
+                            "plan first-index row={Id} slug={Slug} hash={Hash} version={Version} (no updated_at bump, no plan.updated)",
+                            indexed.Id, indexed.Slug, hash, indexed.Version);
+                    continue;
+                }
+
                 // Compare-and-set inside the UPDATE: the hash and progress (and the version this
                 // edit produced) come back from the same statement that wrote them, so a newer
                 // row cannot be read back in their place by a concurrent writer.

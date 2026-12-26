@@ -21,6 +21,12 @@ public sealed class BuildStepEventRow
     public string Payload { get; set; } = "";
 }
 
+public sealed class BuildSessionActivityRow
+{
+    public string Session { get; set; } = "";
+    public long LastTs { get; set; }
+}
+
 public sealed class BuildProblemRow
 {
     public string Fingerprint { get; set; } = "";
@@ -44,7 +50,12 @@ public interface IBuildStore
     Task<IReadOnlyList<long>> SuccessfulDurationsAsync(string step, int take);
     Task<int> CountEventsForStepAsync(string step);
     Task PruneEventsAsync(long olderThanMs, int keepPerStep);
-    Task UpsertProblemAsync(string fingerprint, string title, string detail, long now);
+    /// <summary>Latest build-step event timestamp per session at or after <paramref name="sinceMs"/>.</summary>
+    Task<IReadOnlyList<BuildSessionActivityRow>> ListSessionActivitySinceAsync(long sinceMs);
+    /// <summary>Upserts the problem and returns true when its build.problem event should be
+    /// appended: the problem is newly opened (no row, or an open row was resolved) or its title
+    /// changed. seen/detail/last_seen always update.</summary>
+    Task<bool> UpsertProblemAsync(string fingerprint, string title, string detail, long now);
     Task ResolveMissingAsync(IReadOnlyCollection<string> liveFingerprints, long now);
     Task<IReadOnlyList<BuildProblemRow>> ListProblemsAsync(bool openOnly);
     Task PruneResolvedProblemsAsync(long olderThanMs);
