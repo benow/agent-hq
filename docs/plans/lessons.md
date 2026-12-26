@@ -4,6 +4,20 @@ The repository's accumulated lessons. Consult when drafting verification criteri
 deciding how to avoid known mistakes. Append new lessons at the top; one lesson per entry, with
 the date and the evidence that taught it.
 
+- **2026-12-17 — Three quiet traps surfaced in plan-ledger-reconcile.** (1) **MCP clients send
+  JSON booleans for flag arguments**: a `string ready` parameter makes the SDK marshaller throw
+  `Cannot get the value of a token type 'True' as a string` before the tool runs, and a
+  non-nullable `JsonElement ready = default` breaks tool-schema generation
+  (`JsonElementConverter.Write` on Undefined); the working shape is
+  `JsonElement? ready = null, JsonElement? blocked = null`, accepting bool, `"true"`/`"false"`/
+  `""`, and omitted/`null` (off). Do not blanket-ban optional parameters for boolean flags.
+  (2) **`FindByFilePathAsync` throws on duplicate-path clusters** (Dapper
+  `QuerySingleOrDefaultAsync`) and `RepointFileAsync` refuses an abandoned holder — exactly the
+  duplicate/re-point cases a ledger repair hits; use `ListAsync(repoId)` + `RepointAsync` inside
+  a narrow service method instead. (3) **Strict front matter starts at byte 0**: a README with a
+  fenced `priority: P0` example looks like front matter to a substring search; require the first
+  trimmed line to be `---` (after an optional BOM) and skip `README.md`/`RUNS.md`/`LIST.md`.
+
 - **2026-12-17 — A hub read that only queries hub tables is blind to every spoke.** The builds
   hub held 19 `worker_repos` claims and 313 `worker_plans` rows from the laptop spoke while
   `list_repositories` returned two hub-local demo rows and `list_plans` returned two demo plans

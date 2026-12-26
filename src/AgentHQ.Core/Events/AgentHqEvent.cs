@@ -39,6 +39,9 @@ public static class EventTypes
     public const string PlanFileChanged = "plan.file_changed";
     public const string PlanDeleted = "plan.deleted";
 
+    // Ledger reconciliation (plan-ledger-reconcile): a priority changed by the reconcile CLI.
+    public const string PlanReconciled = "plan.reconciled";
+
     // Exchange (D20). Payloads carry metadata only — id, kind, state, sender, recipient,
     // thread, hop — never bodies or bytes. Unknown types already render in the activity panel;
     // only the UI's describe() formatting reads these.

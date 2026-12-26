@@ -139,8 +139,9 @@ needs-attention queue, and each entry carries the reason the agent recorded.
 
 Every transition produces two things: a history row and an event.
 
-The **history row** holds `from_status`, `to_status`, the actor (`session`, `openclaw`, or
-`andy` via the browser), the actor's session id when there is one, the command that caused it,
+The **history row** holds `from_status`, `to_status`, the actor (`session`, `openclaw`, `andy`
+via the browser, or `reconcile` for ledger corrections), the actor's session id when there is
+one, the command that caused it,
 the git `HEAD` at the time (for `implementing`, `implemented` and `verified` transitions, when
 the repository is a git checkout), a short note (the reason tail of `/plan fail`, `sendback`,
 `block`, `defer`, `abandon`) and a separation-of-duties flag.
@@ -153,7 +154,7 @@ The narrative — what was actually done, which commits, which test output — i
 the same commits. Agent HQ versions that file and emits `plan.updated` when it changes, but it
 never parses prose into decisions.
 
-### Four ways to move a plan
+### Ways to move a plan
 
 | Path | Used by | Attribution |
 |---|---|---|
@@ -162,6 +163,7 @@ never parses prose into decisions.
 | `PATCH /plans/{id}/status`, MCP `update_plan_status` | The project-manager agent, or recovery | `openclaw` (or the session you name) |
 | `POST /plans/{id}/close-archived`, MCP `close_archived_plan` | Closing a plan whose file is already archived | `openclaw` (or the session you name) |
 | `POST /plans/{id}/retire-duplicate`, MCP `retire_duplicate_holder` | Deleting a watcher duplicate (`{slug}-N`) on an archive path, or on a live path the canonical row still owns | `openclaw` (or the session you name) |
+| `reconcile-plans --apply` — the ledger reconciliation CLI | An operator repairing drift between the ledger and `origin/main` | `reconcile` (no session) |
 
 The first three run through the same service and enforce the same state machine. A browser
 action is even recorded under its equivalent command name (`PATCH:/verify`), so reading the
@@ -179,6 +181,11 @@ If a watcher-created duplicate (`{slug}-2`) already holds the archive path, clos
 close can finish the canonical row. The same tool retires a live-path `{slug}-N` holder
 when the canonical row still owns that path; the canonical status is left unchanged.
 Retire is not a lifecycle move.
+
+`reconcile-plans --apply` records abandons through the normal command route
+(`command = "/plan abandon"`) and its own mark-done/re-point corrections with
+`command = "reconcile"`, `actorType = "reconcile"`, `gitHead = null` (see
+[Ledger reconciliation](#ledger-reconciliation)).
 
 ### The short-cut entry
 
@@ -302,6 +309,88 @@ Two behaviours are worth knowing because they are easy to trip over:
   chosen slug, file) rides the command response and the `plan.created` payload.
 - **An ambiguous argument is rejected.** If `<file>` resolves to more than one plan, nothing
   moves and the rejection names every match.
+
+## Ledger reconciliation
+
+`reconcile-plans [--apply] [--repo <id-or-root>]` is a service-binary CLI that correlates the
+SQLite plan ledger against each registered repository's **`origin/main`** plan tree and
+outstanding-work queue. It is dry-run by default: with no `--apply` it reads only (git + store)
+and prints a table with planned actions; `--apply` executes them. It operates only on a local
+SQLite store (never PostgreSQL) and only on local git checkouts; it never creates or migrates a
+database.
+
+- **Source of truth is `origin/main`, never the working tree or prose.** The tree comes from
+  `git ls-tree -r --name-only origin/main -- <plansDir>`; `lessons.md` is ignored. A row's
+  registered path is compared repo-relative, case-sensitively: exact match → `exact`, a unique
+  basename match → `moved`, several basename matches → `ambiguous`, none → `missing`. A path
+  outside the repository's plans directory is `needs-review` (`path outside plans dir`) and is
+  never clustered or abandoned. `finished` means the resolved path sits in a directory segment
+  `done` **or** `archive` directly below the plans directory (`todo/` and other subdirectories
+  are live).
+- **Repositories are skipped, never guessed at.** A missing root (`root missing`), a repository
+  without `origin/main` (`no origin/main`), any git read error, or an unreadable
+  `docs/outstanding-work` queue (`git error: …`) leaves every row in that repository untouched
+  (status, history, events, priority). Rows whose repository is not registered at all are
+  reported `skipped: unknown repository`.
+- **Clustering and canonical rows.** Abandoned rows are excluded from clustering (reported
+  `consistent` / `already abandoned`). Remaining rows in a repository cluster transitively by
+  identical repo-relative path, identical case-insensitive name, or identical non-empty content
+  hash. The canonical row ranks by: resolution (`exact` > `moved` > `ambiguous` > `missing`),
+  then base slug (a slug that is not another member's slug plus `-<digits>` beats the suffixed
+  one), then lifecycle progress (`done` > `verified` > `verifying` > `implemented` >
+  `implementing`/`fixing` > `in_review` > `refining` > `submitted` > `deferred`), then earliest
+  `created_at`, then slug and id. The cluster destination is a finished resolved target from
+  any non-abandoned member (`exact` over `moved`, `done/` over `archive/`, then path order),
+  else the canonical row's resolved target.
+- **Classification table.** Every row ends with one classification, one action (possibly
+  `none`), a target, a computed priority and a reason:
+
+  | Situation | Classification | Action |
+  |---|---|---|
+  | `done` row at its finished path | `consistent` | `none` |
+  | `done` row resolved to another finished path (locally present) | `should-be-done` | `repoint` |
+  | Inactive-before-done row (`submitted`, `refining`, `in_review`, `deferred`) at a finished path | `should-be-done` | `mark-done` (+ re-point when the path differs) |
+  | Inactive row whose destination is `missing` | `stale-no-file` | `abandon` |
+  | Terminal `done` row whose destination is `missing` | `stale-no-file` | `none` |
+  | Inactive or active row at a live path | `real-outstanding` | `none` |
+  | Non-canonical member of a duplicate cluster | `duplicate` | `abandon` (`reconcile: duplicate of <canonical>`) |
+  | Ambiguous resolution; active row at a finished path; `done` row at a live path; unknown status; duplicate cluster with any active member | `needs-review` | `none` |
+
+  Active statuses are `implementing`, `implemented`, `verifying`, `fixing`, `verified` — a
+  reconcile never auto-closes live work. A duplicate cluster containing any active member is
+  wholly `needs-review` with no action, and a cluster whose canonical resolution is ambiguous is
+  wholly `needs-review`. A destination file absent from the working tree skips a needed
+  re-point with a warning (`destination not present in working tree; path left unchanged`).
+- **Corrections go through `PlanService`.** Abandons use the command path
+  (`ApplyCommandAsync`, `command = "/plan abandon"`); mark-done/re-point corrections use
+  `PlanService.ReconcileApplyAsync`, which refuses abandoned rows, active statuses and
+  `markDone` outside inactive-before-done, validates the target is under the repository root and
+  plans directory, requires the file locally, and refuses any **non-abandoned** other row
+  holding the target path (an abandoned holder is allowed — path ownership transfers from the
+  duplicate abandoned earlier in the run). It does not use `RepointFileAsync` /
+  `FindByFilePathAsync` (which throw on duplicate-path clusters). A mark-done writes history
+  `from → done`, `actorType = "reconcile"`, `command = "reconcile"`, `gitHead = null`, and
+  emits `plan.status_changed`; a re-point emits `plan.file_changed` with `actor = "reconcile"`.
+  The re-point runs before the transition so every intermediate state is repaired by re-running.
+- **Priorities come from `docs/outstanding-work` on `origin/main`.** Files under that directory
+  except `README.md`/`RUNS.md`/`LIST.md` are parsed for strict front matter (byte 0 must be
+  `---`, first key wins, inline `#` comments when preceded by whitespace, one quote pair
+  stripped): `status` missing/`open` = open, `closed` = skipped, anything else warns and skips;
+  `priority` maps `P0`=300, `P1`=200, `P2`=100, anything else warns and skips; `slug` has every
+  `/` replaced by `-` (default: filename stem). An open item matches a canonical non-abandoned
+  row by normalized slug or filename stem against the row's slug, registered file stem or
+  destination file stem; several matches pick the highest mapped value, then the
+  lexicographically smallest item slug. Every canonical non-abandoned row (including `done`,
+  `needs-review` and untouched `stale-no-file`) gets the matched value or `0`; a `set-priority`
+  action is emitted only when it differs from the current priority and, on apply, writes
+  `UpdateMetaAsync` then `plan.reconciled` (`planId`, `slug`, `repositoryId`, `priority`,
+  `previousPriority`, `matchedOutstanding`, `reason`). The two writes are not one transaction:
+  a failure between them is logged, fails the action (exit 1) and is not retried.
+- **Apply order and idempotency.** Per repository: abandon duplicates → abandon stale-no-file
+  rows → should-be-done corrections → priority updates. A failed action warns, skips later
+  actions for that same row (notably its priority update), continues with the rest and makes
+  the CLI exit 1. A second dry-run or `--apply` after a successful run reports zero actions and
+  changes nothing. See [the operations runbook](../operations.md#reconciling-the-plan-ledger).
 
 ## What makes a claim credible
 

@@ -21,8 +21,13 @@ Behaviour is documented in [docs/features/api.md](../../docs/features/api.md),
 - `events.Published += hub.PublishAsync` is the only bridge between the event store and SSE.
 - **Content root is `AppContext.BaseDirectory`**, so `wwwroot/` and `Commands/` resolve identically
   under `dotnet run`, systemd and TestServer. Never resolve assets from `Directory.GetCurrentDirectory()`.
-- `Main` handles two CLI verbs before starting the server: `--version` and `install-zcode`
-  (delegates to `AgentHQ.Commands.ZCode.Runner`, passing the resolved ZCode db path).
+- `Main` handles the CLI verbs before starting the server: `--version`, `install-zcode`
+  (delegates to `AgentHQ.Commands.ZCode.Runner`, passing the resolved ZCode db path),
+  `adopt-plans`, `sync-workflow`, and `reconcile-plans`
+  (`AgentHQ.Api.Cli.ReconcilePlans.RunAsync(args.Skip(1).ToArray(), Console.Out)`).
+  `ReconcilePlans.RunAsync` takes an explicit `TextWriter`, optional `dbPath` and optional
+  `environment` delegate so tests never mutate process-wide env vars; it never calls
+  `Migrate()` and rejects non-`sqlite` `AGENTHQ_DB_PROVIDER`.
 
 ## Endpoints
 
@@ -96,10 +101,14 @@ is diagnosed. A new failure mode added here must record one too.
 ## MCP
 
 - Tools live in `Mcp/AgentHqTools.cs`; `WithToolsFromAssembly()` discovers them.
-- **No optional parameters.** Required parameters with empty-string sentinels (and `long.MinValue`
-  for numbers) are converted in the body — the SDK's binding fails on missing optional arguments.
-  The sentinel is documented in the description. Boolean filters (`ready`, `blocked`) are
-  required strings (`"true"`/`"false"`/`""`), parsed in the tool body.
+- **No optional parameters, except boolean flags.** Required parameters with empty-string
+  sentinels (and `long.MinValue` for numbers) are converted in the body — the SDK's binding fails
+  on missing optional arguments. The sentinel is documented in the description. Boolean filters
+  (`ready`, `blocked`) are declared as `JsonElement? ready = null, JsonElement? blocked = null`
+  and parsed in the tool body: JSON `true`/`false`, strings `"true"`/`"false"`/`""`, and
+  omitted/`null` mean off; anything else returns the error object. A `string` parameter fails in
+  the SDK marshaller when clients send JSON booleans (the live `list_plans` failure), and a
+  non-nullable `JsonElement` default breaks tool-schema generation.
 - **Fleet reads go through `FleetService`** (`Infrastructure/Services/FleetService.cs`): it
   merges hub-local repositories/plans with spoke projections (`worker_repos`/`worker_plans`/
   `worker_history`/`worker_lessons`) and routes submits/status/metadata to spoke-owned repos.

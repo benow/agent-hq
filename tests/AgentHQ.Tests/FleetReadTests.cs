@@ -42,7 +42,7 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
 
     private async Task<(string WorkerId, string RepoId, string PlanId, string RootPath)> SeedSpokeAsync(
         string workerName, string repoName, string planId, string slug, string status, string markdown,
-        bool online = true)
+        bool online = true, bool blocked = false)
     {
         var identities = app.Get<IdentityService>();
         var workers = app.Get<WorkerService>();
@@ -64,7 +64,9 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
                 {
                     WorkerId = worker.Id, Id = planId, Slug = slug, Name = "Spoke plan",
                     RepositoryId = repoId, FilePath = $"docs/plans/{slug}.md", Status = status,
-                    Priority = 3, IsBlocked = 0, SessionExternalId = "sess_spoke",
+                    Priority = 3, IsBlocked = blocked ? 1 : 0,
+                    BlockedReason = blocked ? "waiting on credentials" : null,
+                    SessionExternalId = "sess_spoke",
                     ContentHash = "h", Checked = 1, Total = 3, Version = 2,
                     CreatedAt = now - 1000, UpdatedAt = now, Markdown = markdown
                 }
@@ -167,6 +169,111 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
         }));
         var lesson = lessons.RootElement.EnumerateArray().Single(l => l.GetProperty("entryId").GetString() == "L-1");
         Assert.Equal(repoId, lesson.GetProperty("repositoryId").GetString());
+    }
+
+    [Fact]
+    public async Task McpListPlansAcceptsBooleanAndStringFlagValues()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var readyId = "ready-" + suffix;
+        var submittedId = "submitted-" + suffix;
+        var blockedId = "blocked-" + suffix;
+        await SeedSpokeAsync("w-ready-" + suffix, "ready-repo-" + suffix, readyId,
+            "ready-plan-" + suffix, "in_review", "# Ready\n\n## Goal\nGo.\n");
+        await SeedSpokeAsync("w-sub-" + suffix, "sub-repo-" + suffix, submittedId,
+            "submitted-plan-" + suffix, "submitted", "# Submitted\n\n## Goal\nWait.\n");
+        await SeedSpokeAsync("w-blocked-" + suffix, "blocked-repo-" + suffix, blockedId,
+            "blocked-plan-" + suffix, "in_review", "# Blocked\n\n## Goal\nHold.\n", blocked: true);
+        await using var client = await ConnectAsync();
+
+        async Task<List<string>> Ids(Dictionary<string, object?> args)
+        {
+            using var doc = Json(await client.CallToolAsync("list_plans", args));
+            return doc.RootElement.EnumerateArray()
+                .Select(p => p.GetProperty("id").GetString()!).ToList();
+        }
+
+        // JSON booleans: ready=true keeps the unblocked in_review plan only; ready=false is off.
+        var readyTrue = await Ids(new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = "", ["ready"] = true, ["blocked"] = ""
+        });
+        Assert.Contains(readyId, readyTrue);
+        Assert.DoesNotContain(submittedId, readyTrue);
+        Assert.DoesNotContain(blockedId, readyTrue);
+
+        var readyFalse = await Ids(new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = "", ["ready"] = false, ["blocked"] = ""
+        });
+        Assert.Contains(readyId, readyFalse);
+        Assert.Contains(submittedId, readyFalse);
+        Assert.Contains(blockedId, readyFalse);
+
+        // JSON booleans: blocked=true is the needs-attention queue; blocked=false excludes it.
+        var blockedTrue = await Ids(new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = "", ["ready"] = "", ["blocked"] = true
+        });
+        Assert.Contains(blockedId, blockedTrue);
+        Assert.DoesNotContain(readyId, blockedTrue);
+        Assert.DoesNotContain(submittedId, blockedTrue);
+
+        var blockedFalse = await Ids(new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = "", ["ready"] = "", ["blocked"] = false
+        });
+        Assert.Contains(readyId, blockedFalse);
+        Assert.Contains(submittedId, blockedFalse);
+        Assert.DoesNotContain(blockedId, blockedFalse);
+
+        // String spellings remain accepted (sentinel "" = off).
+        Assert.Equal(readyTrue.OrderBy(x => x), (await Ids(new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = "", ["ready"] = "true", ["blocked"] = ""
+        })).OrderBy(x => x));
+        Assert.Equal(readyFalse.OrderBy(x => x), (await Ids(new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = "", ["ready"] = "false", ["blocked"] = ""
+        })).OrderBy(x => x));
+        Assert.Equal(blockedTrue.OrderBy(x => x), (await Ids(new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = "", ["ready"] = "", ["blocked"] = "true"
+        })).OrderBy(x => x));
+        Assert.Equal(blockedFalse.OrderBy(x => x), (await Ids(new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = "", ["ready"] = "", ["blocked"] = "false"
+        })).OrderBy(x => x));
+
+        // Omitted arguments and JSON null mean off (preserves the old "not supplied" behaviour).
+        var omitted = await Ids(new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = ""
+        });
+        Assert.Contains(readyId, omitted);
+        Assert.Contains(submittedId, omitted);
+        Assert.Contains(blockedId, omitted);
+        var nulls = await Ids(new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = "", ["ready"] = null, ["blocked"] = null
+        });
+        Assert.Contains(readyId, nulls);
+        Assert.Contains(submittedId, nulls);
+        Assert.Contains(blockedId, nulls);
+
+        // Invalid values return the error object without throwing.
+        using var badReady = Json(await client.CallToolAsync("list_plans", new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = "", ["ready"] = 42, ["blocked"] = ""
+        }));
+        Assert.Contains("ready must be a boolean",
+            badReady.RootElement.GetProperty("error").GetString());
+        using var badBlocked = Json(await client.CallToolAsync("list_plans", new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = "", ["ready"] = "", ["blocked"] = "maybe"
+        }));
+        Assert.Contains("blocked must be a boolean",
+            badBlocked.RootElement.GetProperty("error").GetString());
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json;
 using AgentHQ.Api.Auth;
 using AgentHQ.Core.Plans;
 using AgentHQ.Infrastructure.Events;
@@ -102,13 +103,13 @@ public static class AgentHqTools
             Warnings = outcome.Warnings };
     }
 
-    [McpServerTool, Description("List plans across the hub AND its spokes. Filters: repo = repository id, root path, or spoke repo name (pass \"\" for all); status = exact status code or \"\"; ready = \"true\" for in_review + not blocked + dependencies verified/done (pass \"\" for off); blocked = \"true\" for the needs-attention queue (pass \"\" for off).")]
-    public static async Task<object> ListPlans(string repo, string status, string ready, string blocked, FleetService fleet)
+    [McpServerTool, Description("List plans across the hub AND its spokes. Filters: repo = repository id, root path, or spoke repo name (pass \"\" for all); status = exact status code or \"\"; ready = true for in_review + not blocked + dependencies verified/done (off when omitted/null or \"\"); blocked = true for the needs-attention queue (off when omitted/null or \"\"). Both filters accept JSON booleans (true/false) and the strings \"true\"/\"false\"/\"\" (\"\" is the sentinel for off); any other value returns an error object.")]
+    public static async Task<object> ListPlans(string repo, string status, FleetService fleet, JsonElement? ready = null, JsonElement? blocked = null)
     {
         if (!TryParseFlag(ready, out var readyFlag))
-            return new { error = "ready must be 'true', 'false', or \"\"" };
+            return new { error = "ready must be a boolean, 'true', 'false', or \"\"" };
         if (!TryParseFlag(blocked, out var blockedFlag))
-            return new { error = "blocked must be 'true', 'false', or \"\"" };
+            return new { error = "blocked must be a boolean, 'true', 'false', or \"\"" };
         var rows = await fleet.ListPlansAsync(
             string.IsNullOrWhiteSpace(repo) ? null : repo,
             string.IsNullOrWhiteSpace(status) ? null : status,
@@ -323,13 +324,32 @@ public static class AgentHqTools
         version = p.Version, updated = p.Updated, worker = p.Worker
     };
 
-    private static bool TryParseFlag(string raw, out bool? flag)
+    /// <summary>
+    /// Boolean filter binding: MCP clients naturally send JSON booleans for flag parameters
+    /// (a string-typed parameter fails in the SDK marshaller before the tool runs). Accepts
+    /// JSON true/false, the string spellings "true"/"false"/"" (sentinel = off), and
+    /// omitted/null (off); anything else is rejected so the tool returns its error object.
+    /// </summary>
+    private static bool TryParseFlag(JsonElement? raw, out bool? flag)
     {
         flag = null;
-        if (string.IsNullOrWhiteSpace(raw)) return true;
-        if (!bool.TryParse(raw.Trim(), out var value)) return false;
-        flag = value;
-        return true;
+        if (raw is null) return true;
+        switch (raw.Value.ValueKind)
+        {
+            case JsonValueKind.True: flag = true; return true;
+            case JsonValueKind.False: flag = false; return true;
+            case JsonValueKind.Undefined:
+            case JsonValueKind.Null:
+                return true;
+            case JsonValueKind.String:
+                var text = (raw.Value.GetString() ?? "").Trim();
+                if (text.Length == 0) return true;
+                if (text.Equals("true", StringComparison.OrdinalIgnoreCase)) { flag = true; return true; }
+                if (text.Equals("false", StringComparison.OrdinalIgnoreCase)) { flag = false; return true; }
+                return false;
+            default:
+                return false;
+        }
     }
 
     public const string GuideText = """

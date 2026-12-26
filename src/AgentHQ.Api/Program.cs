@@ -27,6 +27,8 @@ public static class Program
             return AgentHQ.Commands.ZCode.Runner.Run(args.Skip(1).ToArray(), ResolveZCodeDbPath());
         if (args.Length > 0 && args[0] == "adopt-plans")
             return AgentHQ.Api.Cli.AdoptPlans.RunAsync(args.Skip(1).ToArray()).GetAwaiter().GetResult();
+        if (args.Length > 0 && args[0] == "reconcile-plans")
+            return AgentHQ.Api.Cli.ReconcilePlans.RunAsync(args.Skip(1).ToArray(), Console.Out).GetAwaiter().GetResult();
         if (args.Length > 0 && args[0] == "sync-workflow")
             return AgentHQ.Commands.ZCode.Runner.SyncWorkflow(args.Skip(1).ToArray());
         if (args.Length > 0 && args[0] == "--version")

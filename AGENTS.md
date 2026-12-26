@@ -150,17 +150,25 @@ Adding a new surface means adding it in all four spellings above, consistently.
 
 ## MCP tool rules
 
-- **No optional parameters on MCP tool methods.** The SDK's argument binding fails on missing
-  optional arguments; use required parameters with empty-string sentinels and trim them in the
-  body. `long.MinValue` and the empty string are the established "not supplied" sentinels.
+- **No optional parameters on MCP tool methods, except boolean flags.** The SDK's argument
+  binding fails on missing optional arguments; use required parameters with empty-string
+  sentinels and trim them in the body. `long.MinValue` and the empty string are the established
+  "not supplied" sentinels. Boolean filters (`ready`, `blocked`) are the one exception: declare
+  them as `JsonElement? ready = null, JsonElement? blocked = null` and parse in the body — JSON
+  `true`/`false`, strings `"true"`/`"false"`/`""`, and omitted/`null` mean off; anything else
+  returns the tool's error object. (MCP clients send JSON booleans naturally; a `string`
+  parameter fails in the SDK marshaller before the handler runs, and a default `JsonElement`
+  breaks tool-schema generation.)
 - **Tool descriptions carry the contract.** They are the agent's only documentation at call time:
   say what filters mean, and what to do instead of a more expensive call.
 - **Embedded payloads are serialized as JSON text.** The SDK's serializer renders a `JsonElement`
   as `{"ValueKind": …}`; serialize payload objects yourself (see `GetEvents`).
 - **Plain property names in returned anonymous objects.** MCP results are serialized by the SDK,
   not by the host's camelCase options, so name the properties the way you want them to appear.
-- **Arguments are all required by contract.** The empty-string sentinels are documented in each
-  tool's description, so a client is told to pass `""` rather than left to infer it.
+- **Non-boolean arguments are all required by contract.** The empty-string sentinels are
+  documented in each tool's description, so a client is told to pass `""` rather than left to
+  infer it; boolean flag filters accept JSON booleans and string spellings, and omitted/`null`
+  means off.
 
 ## JSON and wire contracts
 

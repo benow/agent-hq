@@ -228,6 +228,39 @@ payload the spoke applies via `PlanService.RetireDuplicateHolderBySlugAsync`.
 `worker_lessons.repository_id` is additive (SQLite 0008 / Pg 0006); `LessonRow` carries
 `RepositoryId` so snapshots serialize the attribution.
 
+## Plan ledger reconciliation (PlanReconcileService)
+
+`PlanReconcileService` is the `reconcile-plans` engine: it reads `origin/main` through bounded
+`git` subprocesses (`ArgumentList`, no shell, 10 s timeout, bounded stdout buffer) and applies
+planner actions through `PlanService` — never raw `SetStatusAsync`/`RepointAsync` calls.
+
+- **`origin/main` is the only source**, never the working tree or prose. Local working-tree
+  existence only decides whether a needed re-point can run (`destination not present in working
+  tree; path left unchanged` does not change the status).
+- **Skip the whole repository, touch nothing**, when the root is missing, `origin/main` cannot
+  be resolved, any git read fails, or `docs/outstanding-work` cannot be read (never zero
+  priorities from an unreadable queue). Absent `docs/outstanding-work` is normal (zero items).
+- **Apply order per repository**: duplicate abandons → stale-no-file abandons → should-be-done
+  corrections → priority updates. A failed action warns, marks the row failed (skipping its
+  later actions, notably priority) and continues; any failure makes the CLI exit 1. Priority
+  update + `plan.reconciled` event are not one transaction — the event failure is visible (exit
+  1) but not retried on the next run because the priority already matches.
+- **`PlanService.ReconcileApplyAsync` is the narrow reconcile correction path.** It refuses
+  abandoned rows and active statuses, refuses `markDone` outside inactive-before-done (including
+  already done), validates the target under root + `PlansDir` and locally present, and allows
+  an **abandoned** holder at the target path (refuses any non-abandoned holder). It deliberately
+  does **not** call `RepointFileAsync` / `FindByFilePathAsync`: `FindByFilePathAsync` uses Dapper
+  `QuerySingleOrDefaultAsync` and throws when duplicate rows share a path (exactly the clusters
+  reconcile repairs), and `RepointFileAsync` refuses an abandoned holder. Mark-done history is
+  `command = "reconcile"`, actor type `reconcile`, `gitHead = null`; abandons still use
+  `ApplyCommandAsync` (`command = "/plan abandon"`, actor type `reconcile`); re-points emit
+  `plan.file_changed` with `actor = "reconcile"`. Re-point runs before the transition so any
+  intermediate state is repaired by re-running.
+- **CLI** — `reconcile-plans` is dispatched in `Program.Main` like `adopt-plans`
+  but **never calls `Migrate()`** (dry-run must not change schema and a missing DB must error,
+  not be created). `ReconcilePlans.RunAsync(args, output, dbPath?, environment?)` is testable
+  without env mutation; `environment` is the seam for the `AGENTHQ_DB_PROVIDER` rejection test.
+
 ## Auth stores and the migration loader
 
 - Identity/token/audit stores are provider-paired like the rest (`IdentityStore` /

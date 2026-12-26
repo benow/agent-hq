@@ -180,6 +180,33 @@ public class McpClientTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         Assert.True(doc.RootElement.GetProperty("lastSeq").GetInt64() >= 0);
     }
 
+    [Fact]
+    public async Task ListPlansBooleanFlagsBindThroughTheMcpClient()
+    {
+        await using var client = await ConnectAsync();
+        var ok = await client.CallToolAsync("list_plans", new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = "", ["ready"] = true, ["blocked"] = false
+        });
+        using (var doc = JsonDocument.Parse(Text(ok)))
+            Assert.Equal(JsonValueKind.Array, doc.RootElement.ValueKind);
+
+        var strings = await client.CallToolAsync("list_plans", new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = "", ["ready"] = "true", ["blocked"] = ""
+        });
+        using (var doc = JsonDocument.Parse(Text(strings)))
+            Assert.Equal(JsonValueKind.Array, doc.RootElement.ValueKind);
+
+        var invalid = await client.CallToolAsync("list_plans", new Dictionary<string, object?>
+        {
+            ["repo"] = "", ["status"] = "", ["ready"] = 42, ["blocked"] = ""
+        });
+        using (var doc = JsonDocument.Parse(Text(invalid)))
+            Assert.Contains("ready must be a boolean",
+                doc.RootElement.GetProperty("error").GetString());
+    }
+
     private static string Text(CallToolResult result) =>
         string.Concat(result.Content.OfType<TextContentBlock>().Select(b => b.Text));
 }
