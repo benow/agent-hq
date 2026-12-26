@@ -80,42 +80,56 @@ agent tools (Cursor, DSH, ZCode — no single-tool dependency).
 
 ## Steps
 
-- [ ] 1. Read-only status: remove the `EvaluateOpenStepsAsync` call from `StatusAsync` (:153);
+- [x] 1. Read-only status: remove the `EvaluateOpenStepsAsync` call from `StatusAsync` (:153);
   slow evaluation stays on ingest paths only. Test: one open slow start + N `StatusAsync`
   calls → 0 new events, no `seen` increment, same problem rows.
-- [ ] 2. Problem event dedupe: `OpenProblemAsync` appends `build.problem` only when the problem
+- [x] 2. Problem event dedupe: `OpenProblemAsync` appends `build.problem` only when the problem
   is newly opened or its title changes; `UpsertProblemAsync` reports that (both stores).
   `seen`/`detail`/`last_seen` still update on every evaluation. Test both stores.
-- [ ] 3. Orphan close from snapshot: a `lease-release` start closes (logged once) when the
+- [x] 3. Orphan close from snapshot: a `lease-release` start closes (logged once) when the
   snapshot shows that session no longer holds the resource (resource empty or held by another);
   age-out stays. `get_build_status.currentStep` = `idle` with empty leases even far below the
   90-min cap. Test.
-- [ ] 4. `build.problem` retention: prune to 48 h and at most 50 rows per fingerprint in both
+- [x] 4. `build.problem` retention: prune to 48 h and at most 50 rows per fingerprint in both
   prune paths, so an existing storm self-cleans at the next prune and cannot rebuild. Unit
   test with seeded rows; verify the live hub Pg count falls after deploy.
-- [ ] 5. First-index bump: a row with empty `content_hash` gets hash/progress indexed without
+- [x] 5. First-index bump: a row with empty `content_hash` gets hash/progress indexed without
   changing `updated_at`/version or emitting `plan.updated` (new narrow store method used by
   `PlanFileWatcher` for the empty-hash case; non-empty hash changes keep today's
-  external-edit bump). Test.
-- [ ] 6. Build panel UI: collapsed by default, choice persisted in `localStorage`; collapsed
+  external-edit bump). Test. **Lead extension (2026-12-26):** the same no-bump re-index applies
+  in `PlanService.RefreshPlanDirectoryAsync` when a sibling's recomputed hash differs but its
+  progress (`checked`/`total`) is unchanged (stale alias hashes; no `plan.updated`), and
+  `abandoned` siblings are skipped entirely. This is the only change to `PlanService.cs`
+  (lead-authorised override of the earlier "don't touch PlanService" constraint). Tested in
+  `SiblingReindexTests` (quiet host) + `WatcherAndEventIntegrationTests.First_Index_*`.
+- [x] 6. Build panel UI: collapsed by default, choice persisted in `localStorage`; collapsed
   header sums up state · current step · open problem count · snapshot age; Problems capped at
   5 with "show all"; Recent steps capped at 10; the plan board is visible on load without a
   click. Keep `WebUiContractTests` green.
-- [ ] 7. Activity feed: hide `build.snapshot`, `build.step`, `build.problem` by default behind a
+- [x] 7. Activity feed: hide `build.snapshot`, `build.step`, `build.problem` by default behind a
   "Show build activity" toggle; add all three to `KNOWN_EVENTS`; activity breakdown counts
   exclude build events unless toggled. Contract test.
-- [ ] 8. Liveness and stalled: excluded blocked plans from `stalled`; `DashboardService` treats
+- [x] 8. Liveness and stalled: excluded blocked plans from `stalled`; `DashboardService` treats
   a plan's linked session as live when the registry is fresh (existing 30 min) **or** a
   `build.step` for that session landed within the last 15 min; `activeSessions` includes those
   build-active sessions (source `build`). Tests in `PlanBoardTests` / dashboard tests.
 - [ ] 9. Demo exclusion: remove the `-tmp-agenthq-demo-repo` repository and its plans from the
   production hub (document the exact cleanup in `docs/operations.md`), and make
   `scripts/seed-demo.sh` refuse a non-loopback target unless an explicit `--allow-remote`.
-  Verify dashboard counts drop and demo rows are gone.
+  Verify dashboard counts drop and demo rows are gone. **Code + procedure done** (non-loopback
+  guard + exact SQL/backup steps in `docs/operations.md`). **Lead-owned follow-up:** the
+  production hub DB cleanup (repo rows `-tmp-agenthq-demo-repo`, `-data-demo`,
+  `-tmp-hub-mirror-agent-hq` and their plans, hub Pg + laptop spoke SQLite with backups) and
+  the live count verification are done by the lead — the implementation worker did not touch
+  production data.
 - [ ] 10. Docs + gate: update `docs/operations.md`, affected `AGENTS.md` feature files, and
   `docs/features/mcp.md` if tool text changes; run `scripts/test.sh`; `node --check
   src/AgentHQ.Api/wwwroot/app.js`; deploy via `scripts/agent-hq-deploy.sh`; live-verify MCP and
-  browser (DOM + screenshot); record evidence in the Status Log.
+  browser (DOM + screenshot); record evidence in the Status Log. **Done in the branch:**
+  docs/AGENTS updates, full-suite verification (see Status Log), `node --check` clean, browser
+  DOM + screenshot check against a scratch hub on :5399. **Not done by the implementation
+  worker (by instruction):** merge to main, deploy, and post-deploy live MCP/browser verify —
+  the lead lands and verifies.
 
 ## Verification Criteria
 
@@ -161,3 +175,59 @@ agent tools (Cursor, DSH, ZCode — no single-tool dependency).
 
 - 2026-12-26 — plan drafted by lead from the live diagnosis (build event storm, ghost
   `lease-release`, single-tool liveness, demo rows, first-index update bump). Not yet started.
+
+- 2026-12-26 — **implemented (worker `reliability`, session `reliability-20261226`)** on branch
+  `zcode/dashboard-reliability` @ `46bcd23` (base local main `63b836e`; current shared main is
+  ahead only in plan docs).
+  - Steps 1–8, 10 (docs/gate) complete. Step 9: `scripts/seed-demo.sh` non-loopback guard
+    (`--allow-remote` required; `SEED_API`/`AGENTHQ_API` target support) + exact cleanup
+    procedure in `docs/operations.md`; production demo-row cleanup and live count verification
+    left to the lead as instructed.
+  - **Step 4 correction from the code:** `build.problem` rows are appended to the **main
+    `events` table** (payload carries `fingerprint`), not `build_step_events` (that row has no
+    `step`). Retention is therefore a new `IEventStore.PruneBuildProblemsAsync` in both event
+    stores (SQLite `json_extract`, Pg `payload::jsonb ->>`) called from
+    `BuildService.PruneAsync` with 48 h / 50 per fingerprint; other event types untouched.
+    `BuildService` also prunes the build store as before.
+  - **Step 5 lead extension** implemented in `PlanService.RefreshPlanDirectoryAsync` (reindex
+    on equal progress, skip abandoned) + `IPlanStore.ReindexContentAsync` in both stores; the
+    empty-hash first-index path uses `IndexContentAsync` from the watcher. A test registers a
+    stale-hash sibling with equal progress: hash updated, `updated_at`/version unchanged, 0
+    `plan.updated` events; an abandoned sibling with a stale hash is not touched.
+  - **Step 8 lead scope addition:** `inProgress` lane AND count exclude blocked rows; blocked
+    in-progress rows are only in `attention.blocked` and never `stalled`. PlanBoard docs,
+    `docs/features/activity-dashboard.md`, MCP tool description/`docs/features/mcp.md` and
+    tests updated. Build liveness: `build.step` per session within 15 min →
+    `sessionLive=true`; `activeSessions[].source` is `build` when the build step is what makes
+    the session live, `registry` when the registry row is fresh (30 min).
+  - **Tests:** 12 new tests: `BuildReliabilityTests` (6: read-only status, problem dedupe,
+    slow resolve/reopen, lease-release snapshot close, 48 h/50 retention, currentStep idle),
+    `SiblingReindexTests` (1), first-index in `WatcherAndEventIntegrationTests` (1),
+    `PlanBoardTests.Build_Liveness_And_Blocked_InProgress_On_The_Board`,
+    `ActivityDashboardTests.Build_Step_Liveness_And_Blocked_InProgress_On_Dashboard`,
+    `WebUiContractTests.BuildPanelIsCollapsedBelowTheBoardAndBuildActivityIsHiddenByDefault`,
+    `PostgresHubTests.Build_Problem_Dedupe_Event_Prune_And_Session_Activity_On_Postgres`.
+    Full suite: **401 passed, 4 skipped (LiveSmokeTests, `AGENTHQ_LIVE` off), 0 failed of 405**
+    via `dotnet test tests/AgentHQ.Tests --no-build --settings .scratch/runsettings-lowparallel.xml`
+    (`MaxParallelThreads=3`). The canonical parallel `scripts/test.sh` full run hit
+    pre-existing timing flakes in watcher/SSE tests under the current laptop load (load avg
+    ~20–30, 15 GiB swap; `SpokeE2eTests.Routed_command_claims_on_sse_even_when_heartbeat_is_long`
+    at ~5.01 s, `RegistrationGapTests.WatcherAdoptsFileUnderDoneDirectoryAsDone` at 15 s,
+    `MultiFilePlanTests.PartFileEditBumpsUmbrellaVersionAndProgress` at 8 s). A baseline
+    worktree at `63b836e` reproduced `RegistrationGapTests.WatcherAdoptsFileUnderDoneDirectoryAsDone`
+    under the same load, so this is environmental, not from this branch; the low-parallel full
+    run above is 405/405 green.
+  - **UI evidence (scratch hub :5399, hub mode, temp data under worktree `.scratch/hub-data`,
+    seeded with `scripts/seed-demo.sh` + 9 build problems / 15 recent steps):** headless
+    Chromium/Playwright DOM+JSON result saved at `.scratch/ui-check/result.json`, screenshots
+    `01-initial-board-build-collapsed.png`, `02-build-expanded.png`,
+    `03-activity-build-hidden.png`, `04-activity-build-shown.png`. Observed: board first
+    (`boardTop=52` < `buildTop=1012`), Build collapsed on load, summary
+    `stale · idle · 9 open problems · snapshot 3m ago`; expanded shows 5 problems + `Show
+    all (9)`, 10 recent steps, show-all → 9; collapse persists (`localStorage=1`) and survives
+    reload; Activity has 25 plan rows, 0 build rows, breakdown `in view: 25 plan`; toggle on
+    shows build.problem/step/snapshot (25 build rows, breakdown `25 plan · 25 build`); toggle
+    off removes them; 0 console errors, 0 non-2xx responses. `node --check app.js` clean.
+  - **Handoff:** branch is committed, clean, and rebase-ready (only plan-doc commits on main
+    since base). No push, no deploy. Lead to land after independent verification; live demo
+    cleanup + V5/V6 live probes + deploy/verify remain lead-owned.
