@@ -493,8 +493,26 @@ public sealed class FleetService
         bool Ok, int StatusCode, string? Error, bool Routed,
         string? WorkerId, string? CommandId, PlanRow? Plan, IReadOnlyList<string> Warnings);
 
+    private const string ReleaseHint = "release_plan (MCP) or POST /plans/{id}/release";
+
+    /// <summary>The claim time when the projection shows a LIVE claim held by someone other
+    /// than <paramref name="caller"/> (null caller = an outsider, never the holder); null
+    /// when the claim is absent, stale, or held by the caller. Mirrors the hub-local rule in
+    /// PlanService so both routes refuse with the same wording.</summary>
+    private DateTimeOffset? LiveForeignClaimTime(WorkerPlanRow projection, string? caller)
+    {
+        if (!PlanClaim.IsLive(projection.ClaimedBy, projection.ClaimedAt, DateTimeOffset.UtcNow, _claimTtl))
+            return null;
+        if (caller is not null
+            && string.Equals(projection.ClaimedBy, caller, StringComparison.Ordinal))
+            return null;
+        return DateTimeOffset.FromUnixTimeMilliseconds(projection.ClaimedAt!.Value);
+    }
+
     private async Task<PlanMutationOutcome> ApplyOrRouteAsync(string planId,
-        Func<PlanRow, Task<TransitionOutcome>> hubApply, Func<SpokeRepoClaim, WorkerPlanRow, Task<string>> route)
+        Func<PlanRow, Task<TransitionOutcome>> hubApply,
+        Func<WorkerPlanRow, string?> preRouteClaimRefusal,
+        Func<SpokeRepoClaim, WorkerPlanRow, Task<string>> route)
     {
         var hub = await _plans.GetAsync(planId);
         if (hub is not null)
@@ -507,6 +525,13 @@ public sealed class FleetService
         var projection = await GetProjectionAsync(planId);
         if (projection is null)
             return new(false, 404, "not found", false, null, null, null, []);
+        // Hub-side synchronous guard (verifier defect 2): refuse a live foreign claim shown by
+        // the projection BEFORE enqueueing anything, so the caller is not told "routed" when
+        // the spoke will reject the command. The spoke still enforces first-writer-wins on its
+        // own row: an unavoidable stale-projection race (the claim changed after the snapshot)
+        // still resolves there and is recorded on the failed worker command.
+        if (preRouteClaimRefusal(projection) is { } refusal)
+            return new(false, 422, refusal, false, null, null, null, []);
         var claim = await FindClaimAsync(projection.WorkerId, projection.RepositoryId);
         if (claim is null)
             return new(false, 422,
@@ -517,30 +542,54 @@ public sealed class FleetService
     }
 
     /// <summary>REST + MCP claim of a plan (collision-guards R1): hub-local applies
-    /// immediately; a spoke-projected plan is queued to the owning spoke.</summary>
+    /// immediately; a spoke-projected plan is refused synchronously when the projection
+    /// shows a live foreign claim (same-session re-claim and stale takeover still route).</summary>
     public Task<PlanMutationOutcome> ClaimPlanAsync(string planId, string holder,
-        string? worktree, string? branch, string? note, string actorType) =>
-        ApplyOrRouteAsync(planId,
+        string? worktree, string? branch, string? note, string actorType)
+    {
+        string? PreRouteClaimRefusal(WorkerPlanRow p) =>
+            LiveForeignClaimTime(p, holder) is { } at
+                ? PlanClaim.Refusal(p.ClaimedBy!, at, _claimTtl, ReleaseHint)
+                : null;
+        return ApplyOrRouteAsync(planId,
             plan => _planService.ClaimPlanAsync(plan, holder, worktree, branch, note, actorType),
+            PreRouteClaimRefusal,
             (claim, projection) => RouteClaimAsync(claim, projection.Slug, holder, worktree,
                 branch, note, actorType, actorType));
+    }
 
     /// <summary>REST + MCP release of a plan claim: the holder always may, a stale claim by
-    /// anyone with a note; routed to the owning spoke when the row is a projection.</summary>
+    /// anyone with a note; a spoke-projected plan refuses a live foreign claim synchronously
+    /// (holder release and stale release still route to the owning spoke).</summary>
     public Task<PlanMutationOutcome> ReleasePlanAsync(string planId, string? sessionId,
-        string? note, string actorType) =>
-        ApplyOrRouteAsync(planId,
+        string? note, string actorType)
+    {
+        string? PreRouteClaimRefusal(WorkerPlanRow p) =>
+            LiveForeignClaimTime(p, sessionId) is { } at
+                ? PlanClaim.ReleaseRefusal(p.ClaimedBy!, at, _claimTtl, ReleaseHint)
+                : null;
+        return ApplyOrRouteAsync(planId,
             plan => _planService.ReleasePlanAsync(plan, sessionId, note, actorType),
+            PreRouteClaimRefusal,
             (claim, projection) => RouteReleaseAsync(claim, projection.Slug, sessionId, note,
                 actorType, actorType));
+    }
 
-    /// <summary>REST + MCP write-scope replacement (collision-guards R2); an empty list clears.</summary>
+    /// <summary>REST + MCP write-scope replacement (collision-guards R2); an empty list clears.
+    /// A spoke-projected plan refuses a live foreign claim synchronously before routing.</summary>
     public Task<PlanMutationOutcome> SetWriteScopeAsync(string planId,
-        IReadOnlyList<string>? writeScope, string? sessionId, string actorType) =>
-        ApplyOrRouteAsync(planId,
+        IReadOnlyList<string>? writeScope, string? sessionId, string actorType)
+    {
+        string? PreRouteClaimRefusal(WorkerPlanRow p) =>
+            LiveForeignClaimTime(p, sessionId) is { } at
+                ? PlanClaim.WriteScopeRefusal(p.ClaimedBy!, at, _claimTtl, ReleaseHint)
+                : null;
+        return ApplyOrRouteAsync(planId,
             plan => _planService.SetWriteScopeAsync(plan, writeScope, sessionId, actorType),
+            PreRouteClaimRefusal,
             (claim, projection) => RouteSetWriteScopeAsync(claim, projection.Slug, writeScope,
                 sessionId, actorType, actorType));
+    }
 
     /// <summary>The claim on the owning spoke for a projection's repository id.</summary>
     public async Task<SpokeRepoClaim?> FindClaimAsync(string workerId, string repositoryId) =>

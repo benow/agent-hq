@@ -677,9 +677,7 @@ public sealed class PlanService
             && sessionId is not null
             && !string.Equals(current.ClaimedBy, sessionId, StringComparison.Ordinal))
             return Fail(plan,
-                PlanClaim.Refusal(current.ClaimedBy!, current.Claimed!.Value, ClaimTtl, ReleaseHint)
-                + " — a live claim is released by its holder; a stale one (older than "
-                + $"{ClaimTtl.TotalMinutes:0} minutes) may be released by anyone with a note");
+                PlanClaim.ReleaseRefusal(current.ClaimedBy!, current.Claimed!.Value, ClaimTtl, ReleaseHint));
 
         var released = await _plans.ReleaseClaimAsync(plan.Id, sessionId,
             (now - ClaimTtl).ToUnixTimeMilliseconds());
@@ -738,8 +736,7 @@ public sealed class PlanService
             && (sessionId is null
                 || !string.Equals(current.ClaimedBy, sessionId, StringComparison.Ordinal)))
             return Fail(plan,
-                $"plan is claimed by '{current.ClaimedBy}'; only the claimant may change its write scope " +
-                $"(claim it first with claim_plan, or wait {ClaimTtl.TotalMinutes:0} minutes for the claim to go stale)");
+                PlanClaim.WriteScopeRefusal(current.ClaimedBy!, current.Claimed!.Value, ClaimTtl, ReleaseHint));
 
         var updated = await _plans.SetWriteScopeAsync(plan.Id, WriteScope.Serialize(scope))
             ?? (await _plans.GetAsync(plan.Id))!;

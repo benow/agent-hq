@@ -325,6 +325,51 @@ The path the web UI uses, and a convenient way to drive the lifecycle with attri
 Equivalent to `/plan <command> <slug> [note]`. `422` with the refusal message when the command
 is not legal from the current status.
 
+### `POST /plans/{id}/claim`
+
+```json
+{"sessionId": "ses-…", "worktree": "wt", "branch": "zcode/wt", "note": "taking it"}
+```
+
+Claims the plan for implementing (collision-guards R1): first writer wins. `sessionId` (or
+`holder`) is the holder of record; `worktree`/`branch` default to the plan file's
+Worktree/Branch header. Returns `200 {ok: true, plan, warnings}`; a live foreign claim is refused
+`422 {ok: false, error}` naming the holder, claim time and release path. Same-session re-claim
+refreshes; a stale claim (older than the TTL, default 30 min / `AGENTHQ_CLAIM_TTL_MINUTES`) is
+taken over. For a spoke-projected plan the projection's claim fields are checked first: a live
+foreign claim is refused synchronously with the same `422 {ok: false, error}`; otherwise (holder
+re-claim, stale claim, unclaimed) the command routes to the owning spoke and returns
+`202 {ok: true, routed: true, workerId, commandId}`. The spoke still enforces first-writer-wins
+on its own row, so a stale-projection race resolves there (and is recorded on the failed worker
+command).
+
+### `POST /plans/{id}/release`
+
+```json
+{"sessionId": "ses-…", "note": "done", "by": "openclaw"}
+```
+
+Releases a claim: the holder always may; anyone may release a stale claim (older than the TTL)
+with a note; a live foreign claim is refused `422 {ok: false, error}` naming the holder, claim
+time and release path. An unclaimed plan returns `200` with a warning (nothing changed). A
+spoke-projected plan with a live foreign claim (including an outsider with no `sessionId`) is
+refused synchronously `422`; the holder's release and a stale release route to the owning spoke
+(`202 {ok: true, routed: true, …}`), which remains the first-writer-wins authority.
+
+### `PUT /plans/{id}/write-scope`
+
+```json
+{"writeScope": ["src/x", "docs/y"], "sessionId": "ses-…"}
+```
+
+Declares or replaces the whole write scope (an empty array clears it). Entries must be
+repository-relative with no `..`; invalid entries are refused `422 {ok: false, error}`. While a
+live claim holds, only the claimant may change the scope (`422 {ok: false, error}` naming the
+holder, claim time and release path). Overlaps with other live plans are advisory only. For a
+spoke-projected plan a live foreign claim is refused synchronously `422`; otherwise the scope
+change routes to the owning spoke (`202 {ok: true, routed: true, …}`), which applies it and
+still enforces its own claim rule on a stale-projection race.
+
 ### `POST /plans/{id}/dependencies`
 
 ```json

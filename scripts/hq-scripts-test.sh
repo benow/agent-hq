@@ -261,5 +261,95 @@ out=$(printf 'refs/heads/feature %s refs/heads/feature %s\n' "$H_HEAD" "$H_BASE"
   (cd "$H_WT" && bash "$PREPUSH") 2>&1); rc=$?
 assert_eq "prepush: non-main branch push is not blocked" "$rc" "0"
 
+# ============================================================================
+# hook installer with core.hooksPath set — the EFFECTIVE hooks directory
+# ============================================================================
+make_fixture HPATH
+HP_REPO="$HPATH_REPO"; HP_WT="$HPATH_WT"; HP_BARE="$HPATH_BARE"
+git -C "$HP_REPO" config core.hooksPath .githooks
+
+# install lands in the configured hooks dir (created if missing), not the inert common dir
+out=$(cd "$HP_REPO" && bash "$HOOKS" 2>&1); rc=$?
+assert_eq "hooksPath: install exits 0" "$rc" "0"
+assert_eq "hooksPath: guard installed in configured dir" \
+  "$([ -x "$HP_REPO/.githooks/pre-push" ] && echo yes || echo no)" "yes"
+assert_eq "hooksPath: common hooks dir left untouched" \
+  "$([ -e "$HP_REPO/.git/hooks/pre-push" ] && echo yes || echo no)" "no"
+assert_contains "hooksPath: install reports the configured path" "$out" "$HP_REPO/.githooks/pre-push"
+out=$(cd "$HP_REPO" && bash "$HOOKS" 2>&1); rc=$?
+assert_eq "hooksPath: re-install is idempotent" "$rc" "0"
+
+# ordinary git push from that checkout is blocked by a foreign claim (the guard is now live)
+printf 'hooksPath change\n' > "$HP_REPO/src/a.txt"
+git -C "$HP_REPO" add src/a.txt
+git -C "$HP_REPO" commit -q -m "change main path under hooksPath"
+git -C "$HP_REPO" fetch -q origin
+(cd "$HP_REPO" && HQ_SESSION_ID=hpath-holder bash "$CLAIMS" claim src/a.txt >/dev/null 2>&1)
+HP_BASE=$(git -C "$HP_BARE" rev-parse main)
+out=$(cd "$HP_REPO" && git push origin HEAD:main 2>&1); rc=$?
+assert_eq "hooksPath: git push to main blocked by configured-dir guard" \
+  "$([ "$rc" -ne 0 ] && echo blocked || echo allowed)" "blocked"
+assert_contains "hooksPath: push refusal names holder" "$out" "hpath-holder"
+assert_eq "hooksPath: blocked push did not advance main" "$(git -C "$HP_BARE" rev-parse main)" "$HP_BASE"
+(cd "$HP_REPO" && HQ_SESSION_ID=hpath-holder bash "$CLAIMS" release src/a.txt >/dev/null 2>&1)
+
+# uninstall resolves the same configured dir and removes only the guard
+out=$(cd "$HP_REPO" && bash "$HOOKS" --uninstall 2>&1); rc=$?
+assert_eq "hooksPath: uninstall exits 0" "$rc" "0"
+assert_contains "hooksPath: uninstall reports the configured path" "$out" "$HP_REPO/.githooks/pre-push"
+assert_eq "hooksPath: uninstall removes configured guard" \
+  "$([ -e "$HP_REPO/.githooks/pre-push" ] && echo yes || echo no)" "no"
+
+# non-guard hook handling unchanged in the configured dir
+mkdir -p "$HP_REPO/.githooks"
+printf '#!/bin/sh\necho custom-hook\n' > "$HP_REPO/.githooks/pre-push"
+chmod +x "$HP_REPO/.githooks/pre-push"
+out=$(cd "$HP_REPO" && bash "$HOOKS" 2>&1); rc=$?
+assert_eq "hooksPath: refuses to overwrite existing configured hook" "$rc" "1"
+assert_contains "hooksPath: refusal explains why" "$out" "refusing to overwrite"
+assert_contains "hooksPath: existing configured hook untouched" \
+  "$(cat "$HP_REPO/.githooks/pre-push")" "custom-hook"
+out=$(cd "$HP_REPO" && bash "$HOOKS" --uninstall 2>&1); rc=$?
+assert_eq "hooksPath: uninstall leaves existing configured hook alone" "$rc" "0"
+assert_contains "hooksPath: existing configured hook survives uninstall" \
+  "$(cat "$HP_REPO/.githooks/pre-push")" "custom-hook"
+rm -f "$HP_REPO/.githooks/pre-push"
+
+# relative hooksPath resolves per worktree top level (git's own rule): installing from the
+# worktree targets that worktree's .githooks
+out=$(cd "$HP_WT" && bash "$HOOKS" 2>&1); rc=$?
+assert_eq "hooksPath: worktree install exits 0" "$rc" "0"
+assert_eq "hooksPath: worktree install targets worktree-relative dir" \
+  "$([ -x "$HP_WT/.githooks/pre-push" ] && echo yes || echo no)" "yes"
+assert_eq "hooksPath: worktree install does not create repo-root hook" \
+  "$([ -e "$HP_REPO/.githooks/pre-push" ] && echo yes || echo no)" "no"
+out=$(cd "$HP_WT" && bash "$HOOKS" --uninstall 2>&1); rc=$?
+assert_eq "hooksPath: worktree uninstall removes its guard" \
+  "$([ -e "$HP_WT/.githooks/pre-push" ] && echo yes || echo no)" "no"
+
+# absolute hooksPath: used verbatim, directory created when missing, shared by worktrees
+make_fixture HPATHABS
+HPA_REPO="$HPATHABS_REPO"; HPA_WT="$HPATHABS_WT"
+HPA_DIR="$SCRATCH/hooks-abs"
+git -C "$HPA_REPO" config core.hooksPath "$HPA_DIR"
+out=$(cd "$HPA_REPO" && bash "$HOOKS" 2>&1); rc=$?
+assert_eq "hooksPath: absolute install exits 0" "$rc" "0"
+assert_eq "hooksPath: absolute dir created with guard" \
+  "$([ -x "$HPA_DIR/pre-push" ] && echo yes || echo no)" "yes"
+printf 'abs change\n' > "$HPA_WT/src/a.txt"
+git -C "$HPA_WT" add src/a.txt
+git -C "$HPA_WT" commit -q -m "abs hooksPath change"
+git -C "$HPA_WT" fetch -q origin
+(cd "$HPA_REPO" && HQ_SESSION_ID=abs-holder bash "$CLAIMS" claim src/a.txt >/dev/null 2>&1)
+HPA_BASE=$(git -C "$HPATHABS_BARE" rev-parse main)
+out=$(cd "$HPA_WT" && git push origin HEAD:main 2>&1); rc=$?
+assert_eq "hooksPath: absolute configured hook blocks worktree push" \
+  "$([ "$rc" -ne 0 ] && echo blocked || echo allowed)" "blocked"
+assert_eq "hooksPath: absolute blocked push did not advance main" \
+  "$(git -C "$HPATHABS_BARE" rev-parse main)" "$HPA_BASE"
+out=$(cd "$HPA_WT" && bash "$HOOKS" --uninstall 2>&1); rc=$?
+assert_eq "hooksPath: absolute uninstall removes shared guard" \
+  "$([ -e "$HPA_DIR/pre-push" ] && echo yes || echo no)" "no"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

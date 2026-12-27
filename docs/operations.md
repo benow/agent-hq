@@ -370,16 +370,25 @@ so DSH, Cursor, GLM and a human all follow the same path:
   foreign claims on `origin/main..HEAD`) without fetching, rebasing, testing or pushing.
   `HQ_LAND_IGNORE_CLAIMS=1` bypasses the claims check and logs the override; a deliberate
   `HQ_LAND_ALLOW_NON_WORKTREE=1` logs that override too.
-- **Install the pre-push guard once per clone**:
-  `scripts/hq-install-hooks.sh` writes an executable `pre-push` hook into the git common hooks
-  dir that runs `scripts/hq-prepush-hook.sh` for pushes to `refs/heads/main` (branch pushes are
-  coordination, not landings). It is idempotent and refuses to overwrite an existing non-guard
-  hook; `--uninstall` removes only a hook carrying the guard marker and leaves an existing hook
-  alone. `HQ_LAND_IGNORE_CLAIMS=1` is logged by the hook too.
+- **Install the pre-push guard once per clone (into the EFFECTIVE hooks directory)**:
+  `scripts/hq-install-hooks.sh` writes an executable `pre-push` hook that runs
+  `scripts/hq-prepush-hook.sh` for pushes to `refs/heads/main` (branch pushes are coordination,
+  not landings). Where it writes is where git actually looks: when `core.hooksPath` is set (for
+  example `.githooks`) the hook goes to that path — a relative path is resolved against the
+  repo/worktree top level and the directory is created if missing; otherwise it goes to the git
+  common dir's `hooks/`. The old behavior (always `<git-common-dir>/hooks`, while
+  `core.hooksPath=.githooks` hid it) left the guard inert. Note git resolves a relative
+  `core.hooksPath` per worktree top level: run the installer in each worktree that pushes, or
+  set an absolute `core.hooksPath` (e.g. `/path/to/repo/.githooks`) so every worktree shares one
+  hook. The installer is idempotent and refuses to overwrite an existing non-guard hook;
+  `--uninstall` resolves the same effective directory, removes only a hook carrying the guard
+  marker, and leaves an existing hook alone. `HQ_LAND_IGNORE_CLAIMS=1` is logged by the hook too.
 - **Offline script tests**: `scripts/hq-scripts-test.sh` exercises claims (claim/release/list/who,
   TTL, `--session`, shared common-dir store across worktrees), the land gates and a real landing
-  against a throwaway local bare remote, and the hook installer/guard — it never touches the real
-  `origin` and uses no network.
+  against a throwaway local bare remote, and the hook installer/guard — including a configured
+  `core.hooksPath` (relative and absolute): install goes to the effective dir, a foreign claim
+  blocks a real push there, uninstall removes it, and non-guard hooks are still left alone. It
+  never touches the real `origin` and uses no network.
 
 Collision-guard migrations are SQLite `0015_PlanClaimAndWriteScope.sql` and PostgreSQL
 `0013_PlanClaimAndWriteScope.sql` (after Plan A's `0013`/`0014` and `0011`/`0012`).

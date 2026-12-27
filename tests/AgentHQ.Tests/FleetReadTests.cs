@@ -42,7 +42,7 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
 
     private async Task<(string WorkerId, string RepoId, string PlanId, string RootPath)> SeedSpokeAsync(
         string workerName, string repoName, string planId, string slug, string status, string markdown,
-        bool online = true, bool blocked = false)
+        bool online = true, bool blocked = false, string? claimedBy = null, long? claimedAt = null)
     {
         var identities = app.Get<IdentityService>();
         var workers = app.Get<WorkerService>();
@@ -68,7 +68,8 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
                     BlockedReason = blocked ? "waiting on credentials" : null,
                     SessionExternalId = "sess_spoke",
                     ContentHash = "h", Checked = 1, Total = 3, Version = 2,
-                    CreatedAt = now - 1000, UpdatedAt = now, Markdown = markdown
+                    CreatedAt = now - 1000, UpdatedAt = now, Markdown = markdown,
+                    ClaimedBy = claimedBy, ClaimedAt = claimedAt
                 }
             ],
             history:
@@ -366,6 +367,253 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
             Assert.True(p.GetProperty("retireDuplicate").GetBoolean());
             Assert.Equal("routed-plan", p.GetProperty("slug").GetString());
         });
+    }
+
+    [Fact]
+    public async Task SpokeProjectedClaim_RefusesLiveForeign_SameHolderStaleAndFreeRoute()
+    {
+        // Verifier defect 2: a spoke-projected plan's claim mutation must refuse a live
+        // foreign claim synchronously at the hub (not return routed=true and fail later on
+        // the spoke). Same-holder, stale and unclaimed rows still route; the spoke remains
+        // the first-writer-wins authority for a stale-projection race.
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var liveId = "claim-live-" + suffix;
+        var staleId = "claim-stale-" + suffix;
+        var freeId = "claim-free-" + suffix;
+        var liveSlug = "claim-live-" + suffix;
+        var staleSlug = "claim-stale-" + suffix;
+        var freeSlug = "claim-free-" + suffix;
+        var (liveWorker, _, _, _) = await SeedSpokeAsync("legion-claim-live-" + suffix,
+            "claim-repo-live-" + suffix, liveId, liveSlug, "in_review",
+            "# Live\n\n## Goal\nClaim.\n", claimedBy: "holder-ses", claimedAt: now);
+        await SeedSpokeAsync("legion-claim-stale-" + suffix, "claim-repo-stale-" + suffix,
+            staleId, staleSlug, "in_review", "# Stale\n\n## Goal\nClaim.\n",
+            claimedBy: "stale-holder", claimedAt: DateTimeOffset.UtcNow.AddHours(-2).ToUnixTimeMilliseconds());
+        await SeedSpokeAsync("legion-claim-free-" + suffix, "claim-repo-free-" + suffix,
+            freeId, freeSlug, "in_review", "# Free\n\n## Goal\nClaim.\n");
+        await using var client = await ConnectAsync();
+        var store = app.Get<IWorkerStore>();
+
+        // Foreign session on a live claim: refused immediately, naming holder + claim time +
+        // release path, and nothing is queued to the spoke.
+        var pendingBefore = await store.PendingCountAsync(liveWorker, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        using var foreign = Json(await client.CallToolAsync("claim_plan", new Dictionary<string, object?>
+        {
+            ["planId"] = liveId, ["sessionId"] = "other-ses", ["worktree"] = "", ["branch"] = "", ["note"] = ""
+        }));
+        Assert.False(foreign.RootElement.GetProperty("ok").GetBoolean(), foreign.RootElement.ToString());
+        var refusal = foreign.RootElement.GetProperty("error").GetString() ?? "";
+        Assert.Contains("holder-ses", refusal);
+        Assert.Contains(DateTimeOffset.FromUnixTimeMilliseconds(now).ToString("u"), refusal);
+        Assert.Contains("release_plan (MCP) or POST /plans/{id}/release", refusal);
+        Assert.Contains("30 minutes", refusal);
+        Assert.False(foreign.RootElement.TryGetProperty("routed", out _));
+        Assert.Equal(pendingBefore,
+            await store.PendingCountAsync(liveWorker, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+
+        // Same holder re-claim: routes to the owning spoke (the spoke refreshes its row).
+        using var holderClaim = Json(await client.CallToolAsync("claim_plan", new Dictionary<string, object?>
+        {
+            ["planId"] = liveId, ["sessionId"] = "holder-ses", ["worktree"] = "wt", ["branch"] = "zcode/wt",
+            ["note"] = "refresh"
+        }));
+        Assert.True(holderClaim.RootElement.GetProperty("ok").GetBoolean(), holderClaim.RootElement.ToString());
+        Assert.True(holderClaim.RootElement.GetProperty("routed").GetBoolean());
+        await AssertCommandAsync(app, holderClaim.RootElement.GetProperty("commandId").GetString()!,
+            AgentHqContract.CommandKindPlan, p =>
+            {
+                Assert.True(p.GetProperty("claim").GetBoolean());
+                Assert.Equal(liveSlug, p.GetProperty("slug").GetString());
+                Assert.Equal("holder-ses", p.GetProperty("holder").GetString());
+            });
+
+        // Stale claim: a different session may take it over, so it routes.
+        using var staleClaim = Json(await client.CallToolAsync("claim_plan", new Dictionary<string, object?>
+        {
+            ["planId"] = staleId, ["sessionId"] = "taker-ses", ["worktree"] = "", ["branch"] = "", ["note"] = ""
+        }));
+        Assert.True(staleClaim.RootElement.GetProperty("ok").GetBoolean(), staleClaim.RootElement.ToString());
+        Assert.True(staleClaim.RootElement.GetProperty("routed").GetBoolean());
+        await AssertCommandAsync(app, staleClaim.RootElement.GetProperty("commandId").GetString()!,
+            AgentHqContract.CommandKindPlan, p =>
+            {
+                Assert.True(p.GetProperty("claim").GetBoolean());
+                Assert.Equal(staleSlug, p.GetProperty("slug").GetString());
+                Assert.Equal("taker-ses", p.GetProperty("holder").GetString());
+            });
+
+        // Unclaimed plan: existing behavior — routes to the owning spoke.
+        using var freeClaim = Json(await client.CallToolAsync("claim_plan", new Dictionary<string, object?>
+        {
+            ["planId"] = freeId, ["sessionId"] = "any-ses", ["worktree"] = "", ["branch"] = "", ["note"] = ""
+        }));
+        Assert.True(freeClaim.RootElement.GetProperty("ok").GetBoolean(), freeClaim.RootElement.ToString());
+        Assert.True(freeClaim.RootElement.GetProperty("routed").GetBoolean());
+        await AssertCommandAsync(app, freeClaim.RootElement.GetProperty("commandId").GetString()!,
+            AgentHqContract.CommandKindPlan, p =>
+            {
+                Assert.True(p.GetProperty("claim").GetBoolean());
+                Assert.Equal(freeSlug, p.GetProperty("slug").GetString());
+            });
+    }
+
+    [Fact]
+    public async Task SpokeProjectedRelease_RefusesLiveForeign_HolderStaleAndFreeRoute()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var liveId = "rel-live-" + suffix;
+        var staleId = "rel-stale-" + suffix;
+        var freeId = "rel-free-" + suffix;
+        var liveSlug = "rel-live-" + suffix;
+        var staleSlug = "rel-stale-" + suffix;
+        var freeSlug = "rel-free-" + suffix;
+        var (liveWorker, _, _, _) = await SeedSpokeAsync("legion-rel-live-" + suffix,
+            "rel-repo-live-" + suffix, liveId, liveSlug, "implementing",
+            "# Live\n\n## Goal\nRelease.\n", claimedBy: "holder-ses", claimedAt: now);
+        await SeedSpokeAsync("legion-rel-stale-" + suffix, "rel-repo-stale-" + suffix,
+            staleId, staleSlug, "implementing", "# Stale\n\n## Goal\nRelease.\n",
+            claimedBy: "stale-holder", claimedAt: DateTimeOffset.UtcNow.AddHours(-2).ToUnixTimeMilliseconds());
+        await SeedSpokeAsync("legion-rel-free-" + suffix, "rel-repo-free-" + suffix,
+            freeId, freeSlug, "in_review", "# Free\n\n## Goal\nRelease.\n");
+        await using var client = await ConnectAsync();
+        var store = app.Get<IWorkerStore>();
+
+        // Live foreign release: refused synchronously naming holder + time + release path.
+        var pendingBefore = await store.PendingCountAsync(liveWorker, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        foreach (var caller in new[] { "other-ses", "" })
+        {
+            using var foreign = Json(await client.CallToolAsync("release_plan", new Dictionary<string, object?>
+            {
+                ["planId"] = liveId, ["sessionId"] = caller, ["note"] = "not mine", ["by"] = ""
+            }));
+            Assert.False(foreign.RootElement.GetProperty("ok").GetBoolean(), foreign.RootElement.ToString());
+            var refusal = foreign.RootElement.GetProperty("error").GetString() ?? "";
+            Assert.Contains("holder-ses", refusal);
+            Assert.Contains(DateTimeOffset.FromUnixTimeMilliseconds(now).ToString("u"), refusal);
+            Assert.Contains("release_plan (MCP) or POST /plans/{id}/release", refusal);
+            Assert.False(foreign.RootElement.TryGetProperty("routed", out _));
+        }
+        Assert.Equal(pendingBefore,
+            await store.PendingCountAsync(liveWorker, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+
+        // Holder release: routes to the owning spoke.
+        using var holderRelease = Json(await client.CallToolAsync("release_plan", new Dictionary<string, object?>
+        {
+            ["planId"] = liveId, ["sessionId"] = "holder-ses", ["note"] = "done", ["by"] = ""
+        }));
+        Assert.True(holderRelease.RootElement.GetProperty("ok").GetBoolean(), holderRelease.RootElement.ToString());
+        Assert.True(holderRelease.RootElement.GetProperty("routed").GetBoolean());
+        await AssertCommandAsync(app, holderRelease.RootElement.GetProperty("commandId").GetString()!,
+            AgentHqContract.CommandKindPlan, p =>
+            {
+                Assert.True(p.GetProperty("release").GetBoolean());
+                Assert.Equal(liveSlug, p.GetProperty("slug").GetString());
+            });
+
+        // Stale release by an outsider (sessionId="") routes; the spoke arbitrates takeover.
+        using var staleRelease = Json(await client.CallToolAsync("release_plan", new Dictionary<string, object?>
+        {
+            ["planId"] = staleId, ["sessionId"] = "", ["note"] = "holder is gone", ["by"] = ""
+        }));
+        Assert.True(staleRelease.RootElement.GetProperty("ok").GetBoolean(), staleRelease.RootElement.ToString());
+        Assert.True(staleRelease.RootElement.GetProperty("routed").GetBoolean());
+        await AssertCommandAsync(app, staleRelease.RootElement.GetProperty("commandId").GetString()!,
+            AgentHqContract.CommandKindPlan, p =>
+            {
+                Assert.True(p.GetProperty("release").GetBoolean());
+                Assert.Equal(staleSlug, p.GetProperty("slug").GetString());
+            });
+
+        // Unclaimed plan: existing behavior — routes to the owning spoke.
+        using var freeRelease = Json(await client.CallToolAsync("release_plan", new Dictionary<string, object?>
+        {
+            ["planId"] = freeId, ["sessionId"] = "", ["note"] = "", ["by"] = ""
+        }));
+        Assert.True(freeRelease.RootElement.GetProperty("ok").GetBoolean(), freeRelease.RootElement.ToString());
+        Assert.True(freeRelease.RootElement.GetProperty("routed").GetBoolean());
+        await AssertCommandAsync(app, freeRelease.RootElement.GetProperty("commandId").GetString()!,
+            AgentHqContract.CommandKindPlan, p =>
+            {
+                Assert.True(p.GetProperty("release").GetBoolean());
+                Assert.Equal(freeSlug, p.GetProperty("slug").GetString());
+            });
+    }
+
+    [Fact]
+    public async Task SpokeProjectedClaimReleaseScope_RefusalsSurfaceConsistentlyOnRest()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var planId = "rest-claim-" + suffix;
+        var slug = "rest-claim-" + suffix;
+        var (workerId, _, _, _) = await SeedSpokeAsync("legion-rest-claim-" + suffix,
+            "rest-claim-repo-" + suffix, planId, slug, "in_review",
+            "# Rest claim\n\n## Goal\nRefuse.\n", claimedBy: "holder-ses", claimedAt: now);
+        var store = app.Get<IWorkerStore>();
+
+        async Task<JsonElement> Body(HttpResponseMessage resp) =>
+            await resp.Content.ReadFromJsonAsync<JsonElement>();
+
+        // claim: live foreign claim -> 422 {ok:false, error naming holder/time/release path}.
+        var pending = await store.PendingCountAsync(workerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        var claimResp = await app.Client.PostAsJsonAsync($"/plans/{planId}/claim",
+            new { sessionId = "other-ses" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, claimResp.StatusCode);
+        var claimBody = await Body(claimResp);
+        Assert.False(claimBody.GetProperty("ok").GetBoolean());
+        var claimError = claimBody.GetProperty("error").GetString() ?? "";
+        Assert.Contains("holder-ses", claimError);
+        Assert.Contains(DateTimeOffset.FromUnixTimeMilliseconds(now).ToString("u"), claimError);
+        Assert.Contains("release_plan (MCP) or POST /plans/{id}/release", claimError);
+
+        // release: live foreign claim -> 422, same shape.
+        var releaseResp = await app.Client.PostAsJsonAsync($"/plans/{planId}/release",
+            new { sessionId = "other-ses", note = "not mine" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, releaseResp.StatusCode);
+        var releaseBody = await Body(releaseResp);
+        Assert.False(releaseBody.GetProperty("ok").GetBoolean());
+        var releaseError = releaseBody.GetProperty("error").GetString() ?? "";
+        Assert.Contains("holder-ses", releaseError);
+        Assert.Contains(DateTimeOffset.FromUnixTimeMilliseconds(now).ToString("u"), releaseError);
+        Assert.Contains("release_plan (MCP) or POST /plans/{id}/release", releaseError);
+
+        // write-scope: live foreign claim -> 422, same shape.
+        var scopeResp = await app.Client.PutAsJsonAsync($"/plans/{planId}/write-scope",
+            new { writeScope = new[] { "src/x" }, sessionId = "other-ses" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, scopeResp.StatusCode);
+        var scopeBody = await Body(scopeResp);
+        Assert.False(scopeBody.GetProperty("ok").GetBoolean());
+        var scopeError = scopeBody.GetProperty("error").GetString() ?? "";
+        Assert.Contains("holder-ses", scopeError);
+        Assert.Contains(DateTimeOffset.FromUnixTimeMilliseconds(now).ToString("u"), scopeError);
+        Assert.Contains("release_plan (MCP) or POST /plans/{id}/release", scopeError);
+
+        // None of the refusals enqueued a command to the spoke.
+        Assert.Equal(pending,
+            await store.PendingCountAsync(workerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+
+        // The same caller as the holder routes (202 routed=true) for all three.
+        var holderClaim = await app.Client.PostAsJsonAsync($"/plans/{planId}/claim",
+            new { sessionId = "holder-ses" });
+        Assert.Equal(HttpStatusCode.Accepted, holderClaim.StatusCode);
+        Assert.True((await Body(holderClaim)).GetProperty("routed").GetBoolean());
+
+        var holderScope = await app.Client.PutAsJsonAsync($"/plans/{planId}/write-scope",
+            new { writeScope = new[] { "src/x" }, sessionId = "holder-ses" });
+        Assert.Equal(HttpStatusCode.Accepted, holderScope.StatusCode);
+        var holderScopeBody = await Body(holderScope);
+        Assert.True(holderScopeBody.GetProperty("ok").GetBoolean());
+        Assert.True(holderScopeBody.GetProperty("routed").GetBoolean());
+
+        var holderRelease = await app.Client.PostAsJsonAsync($"/plans/{planId}/release",
+            new { sessionId = "holder-ses", note = "done" });
+        Assert.Equal(HttpStatusCode.Accepted, holderRelease.StatusCode);
+        Assert.True((await Body(holderRelease)).GetProperty("routed").GetBoolean());
+
+        Assert.Equal(pending + 3,
+            await store.PendingCountAsync(workerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
     }
 
     [Fact]

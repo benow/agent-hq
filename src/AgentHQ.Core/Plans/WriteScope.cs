@@ -195,4 +195,17 @@ public static class PlanClaim
     public static string Refusal(string holder, DateTimeOffset claimedAt, TimeSpan ttl, string releaseHint) =>
         $"plan is claimed by '{holder}' since {claimedAt:u} (live claims expire after {ttl.TotalMinutes:0} minutes); " +
         $"release it first ({releaseHint}) or wait for the claim to go stale";
+
+    /// <summary>Release refusal for a live foreign claim: the same holder/time/release-path
+    /// facts as <see cref="Refusal"/>, plus the release rule (holder now, anyone once stale).</summary>
+    public static string ReleaseRefusal(string holder, DateTimeOffset claimedAt, TimeSpan ttl, string releaseHint) =>
+        Refusal(holder, claimedAt, ttl, releaseHint) +
+        $" — a live claim is released by its holder; a stale one (older than {ttl.TotalMinutes:0} minutes) " +
+        "may be released by anyone with a note";
+
+    /// <summary>Write-scope refusal for a live foreign claim: holder, claim time and release
+    /// path stay in the message so a caller can act without reading the source.</summary>
+    public static string WriteScopeRefusal(string holder, DateTimeOffset claimedAt, TimeSpan ttl, string releaseHint) =>
+        $"plan is claimed by '{holder}' since {claimedAt:u} (live claims expire after {ttl.TotalMinutes:0} minutes); " +
+        $"only the claimant may change its write scope — release it first ({releaseHint}) or wait for the claim to go stale";
 }
