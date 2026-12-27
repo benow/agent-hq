@@ -360,7 +360,10 @@ public sealed class FleetService
         return _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
             JsonSerializer.SerializeToElement(new
             {
-                prompt, repoName = claim.RepoName, slug, actor, actorType, harness, sessionId
+                prompt, repoName = claim.RepoName, slug, actor, actorType, harness, sessionId,
+                // Explicit note so the spoke does not lose it to the /plan parser for commands
+                // whose prompt vocabulary has no reason tail (start/review/implement/...).
+                note = string.IsNullOrWhiteSpace(note) ? null : note
             }, Dtos.Json));
     }
 
@@ -465,14 +468,33 @@ public sealed class FleetService
             }, Dtos.Json));
 
     /// <summary>REST + MCP metadata setter (plan-report-metadata R2/R3): hub-local applies
-    /// immediately; a spoke-projected plan routes the patch to the owning spoke.</summary>
-    public Task<PlanMutationOutcome> SetPlanMetadataAsync(string planId, PlanMetadataPatch patch,
-        string actorType, string? actorSessionId, string? harness, string? note) =>
-        ApplyOrRouteAsync(planId,
+    /// immediately; a spoke-projected plan routes the patch to the owning spoke. Scalar
+    /// validation (length limits / waitingOn vocabulary) runs here BEFORE routing so an
+    /// over-long or invalid patch is refused synchronously instead of being accepted at the
+    /// door and failing later on the spoke.</summary>
+    public async Task<PlanMutationOutcome> SetPlanMetadataAsync(string planId, PlanMetadataPatch patch,
+        string actorType, string? actorSessionId, string? harness, string? note)
+    {
+        if (!patch.HasAny)
+            return new(false, 422, "no metadata fields supplied", false, null, null, null, []);
+        try
+        {
+            if (patch.HasTitle) patch.Title = PlanMetadataValidation.ValidateTitle(patch.Title);
+            if (patch.HasSummary) patch.Summary = PlanMetadataValidation.ValidateSummary(patch.Summary);
+            if (patch.HasUserImpact) patch.UserImpact = PlanMetadataValidation.ValidateUserImpact(patch.UserImpact);
+            if (patch.HasOrigin) patch.Origin = PlanMetadataValidation.ValidateOrigin(patch.Origin);
+            if (patch.HasWaitingOn) patch.WaitingOn = PlanWaitingOn.Normalize(patch.WaitingOn);
+        }
+        catch (ArgumentException ex)
+        {
+            return new(false, 422, ex.Message, false, null, null, null, []);
+        }
+        return await ApplyOrRouteAsync(planId,
             plan => _planService.SetMetadataAsync(plan, patch, actorType, actorSessionId, harness, note),
             _ => null,
             (claim, projection) => RouteMetadataAsync(claim, projection.Slug, patch,
                 actorSessionId ?? actorType, actorType, actorSessionId, harness, note));
+    }
 
     /// <summary>REST + MCP outcome recorder (plan-report-metadata R5): optionally transitions
     /// the plan (same state machine) while recording supplied done-state facts; a projection
@@ -739,6 +761,24 @@ public sealed class FleetService
         string? WorkerId, string? CommandId, PlanRow? Plan, bool Adopted, bool Existing,
         IReadOnlyList<string> Warnings);
 
+    /// <summary>Hub-side preflight warnings for a routed submit: the same soft-section and
+    /// document-metadata checks the spoke will run, with relationship tokens resolved against
+    /// every fleet-known plan id/slug (hub rows plus spoke projections) so a known dependency
+    /// never produces a false warning. Unresolved tokens are warnings, never stored links.</summary>
+    private async Task<IReadOnlyList<string>> SubmitPreflightWarningsAsync(string markdown,
+        string repositoryId)
+    {
+        var known = new List<(string Id, string Slug)>();
+        foreach (var p in await _plans.ListAsync()) known.Add((p.Id, p.Slug));
+        foreach (var p in await _workers.ListPlansAsync()) known.Add((p.Id, p.Slug));
+        var warnings = PlanDocument.MissingSections(markdown)
+            .Select(s => $"plan is missing the '{s}' section (soft validation)")
+            .ToList();
+        warnings.AddRange(PlanDocumentMetadataService.PreflightDocumentWarnings(
+            markdown, repositoryId, known));
+        return warnings;
+    }
+
     public async Task<SubmitOutcome> SubmitAsync(string repoRef, string? name, string? markdown,
         string? slug = null, string? filePath = null, string actor = "submittal",
         string? description = null, IReadOnlyList<string>? writeScope = null)
@@ -784,9 +824,14 @@ public sealed class FleetService
                     false, spokeClaim.WorkerId, null, null, false, false, []);
             if (string.IsNullOrWhiteSpace(markdown))
                 return new(false, 400, "markdown is required", null, false, null, null, null, false, false, []);
+            // Preflight the document's metadata/relationship warnings against the fleet-known
+            // plans so a routed submit is not silent about unresolved slugs (the spoke still
+            // applies the authoritative resolution and emits its own warnings on plan.created).
+            var routedWarnings = await SubmitPreflightWarningsAsync(markdown, spokeClaim.RepoId);
             var commandId = await RouteSubmitAsync(spokeClaim, name, markdown, slug, actor,
                 explicitDescription is { Length: > 0 } ? explicitDescription : null, scope);
-            return new(true, 202, null, null, true, spokeClaim.WorkerId, commandId, null, false, false, []);
+            return new(true, 202, null, null, true, spokeClaim.WorkerId, commandId, null, false, false,
+                routedWarnings);
         }
         if (hubRepo is null)
             return new(false, 400, $"unknown repository '{repoRef}'", null, false, null, null, null, false, false, []);

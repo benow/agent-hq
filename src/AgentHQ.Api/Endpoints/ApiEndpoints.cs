@@ -258,7 +258,8 @@ public static class ApiEndpoints
             if (outcome.Routed)
                 return Results.Accepted(null, new
                 {
-                    routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId
+                    routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                    warnings = outcome.Warnings
                 });
             var plan = outcome.Plan!;
             if (outcome.Adopted)
@@ -743,7 +744,8 @@ public static class ApiEndpoints
                     req.By ?? "andy", JsonSerializer.SerializeToElement(new
                     {
                         prompt = spokePrompt, repoName = spokeRepoName, slug = projection.Slug, actor = req.By ?? "andy",
-                        actorType = req.By == "openclaw" ? "openclaw" : "andy"
+                        actorType = req.By == "openclaw" ? "openclaw" : "andy",
+                        note = string.IsNullOrWhiteSpace(req.Note) ? null : req.Note
                     }, Dtos.Json));
                 return Results.Accepted(null, new { ok = true, routed = true,
                     workerId = projection.WorkerId, commandId });
@@ -763,14 +765,18 @@ public static class ApiEndpoints
             {
                 var commandId = await queue.EnqueueAsync(AgentHqContract.CommandKindPlan, repoName, req.By ?? "andy",
                     JsonSerializer.SerializeToElement(
-                        new { prompt, repoName, slug = plan.Slug, actor = req.By ?? "andy", actorType },
+                        new
+                        {
+                            prompt, repoName, slug = plan.Slug, actor = req.By ?? "andy", actorType,
+                            note = string.IsNullOrWhiteSpace(req.Note) ? null : req.Note
+                        },
                         Dtos.Json));
                 return Results.Accepted(null, new { ok = true, routed = true, workerId = ownerId, commandId });
             }
             var actor = req.By == "openclaw"
                 ? new Infrastructure.Services.TransitionActor("openclaw", "ui")
                 : Infrastructure.Services.TransitionActor.Human("ui");
-            var outcome = await svc.ApplyCommandAsync(plan, parsed, actor);
+            var outcome = await svc.ApplyCommandAsync(plan, parsed, actor, note: req.Note);
             return outcome.Ok
                 ? Results.Ok(new { ok = true, status = outcome.Plan!.Status, blocked = outcome.Plan.IsBlockedBool, warnings = outcome.Warnings })
                 : Results.UnprocessableEntity(new { ok = false, error = outcome.Error, warnings = outcome.Warnings });

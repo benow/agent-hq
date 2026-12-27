@@ -1079,6 +1079,8 @@ function describe(evt) {
       detail.push(`by ${p.actor || p.actorType}${p.actorHarness ? ` (${p.actorHarness})` : ""}`);
     } else if (type === "plan.superseded") {
       detail.push(`[housekeeping] ${p.slug}: superseded by ${p.supersededBy && (p.supersededBy.slug || p.supersededBy.id) || "?"}`);
+    } else if (type === "plan.reconciled") {
+      detail.push(`[housekeeping] ${p.slug || p.name || p.planId}: ${p.reason || "reconciled"}`);
     } else if (type === "plan.outcome_recorded") {
       detail.push(`${p.slug}: outcome recorded`);
       if (p.landedSha) detail.push(`landed ${String(p.landedSha).slice(0, 8)}`);

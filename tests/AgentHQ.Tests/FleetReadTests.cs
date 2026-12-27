@@ -313,6 +313,9 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
         await AssertCommandAsync(app, statusCommandId, AgentHqContract.CommandKindPlan, p =>
         {
             Assert.Contains("/plan implement routed-plan", p.GetProperty("prompt").GetString());
+            // D2: the supplied note rides the explicit payload field so the spoke records it
+            // on the forward transition even though '/plan implement' has no reason tail.
+            Assert.Equal("go", p.GetProperty("note").GetString());
         });
 
         // An illegal transition is refused before queueing anything.
@@ -714,4 +717,39 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
         Assert.True(closeBody.GetProperty("routed").GetBoolean());
         Assert.Equal(workerId, closeBody.GetProperty("workerId").GetString());
     }
+    [Fact]
+    public async Task McpRoutedSubmitReturnsWarningsAndResolvesKnownFleetDependencies()
+    {
+        var (_, repoId, _, _) = await SeedSpokeAsync("legion-warn", "warn-repo",
+            "warn-plan-" + Guid.NewGuid().ToString("N")[..8], "spoke-known-dep", "submitted",
+            "# Known\n\n## Goal\nDep.\n");
+        await app.RegisterRepositoryAsync();
+        var hubCreated = await app.SubmitPlanAsync("hub known dep", AgentHQApp.PlanMarkdown("hub dep"));
+        var hubSlug = hubCreated.GetProperty("slug").GetString()!;
+        await using var client = await ConnectAsync();
+
+        // Known dependencies — one spoke projection, one hub-local plan — resolve with no
+        // false warnings; the routed submit still returns routed=true and queues downward.
+        var knownMd = $"Depends on: spoke-known-dep, {hubSlug}\n" + AgentHQApp.PlanMarkdown("known deps");
+        using var known = Json(await client.CallToolAsync("submit_plan", new Dictionary<string, object?>
+        {
+            ["repo"] = repoId, ["name"] = "routed known deps", ["markdown"] = knownMd
+        }));
+        Assert.True(known.RootElement.GetProperty("routed").GetBoolean(), known.RootElement.ToString());
+        var knownWarnings = known.RootElement.GetProperty("warnings").EnumerateArray()
+            .Select(w => w.GetString()!).ToList();
+        Assert.DoesNotContain(knownWarnings, w => w.Contains("spoke-known-dep"));
+        Assert.DoesNotContain(knownWarnings, w => w.Contains(hubSlug));
+
+        // An unknown slug surfaces as a warning on the routed response (never a silent drop).
+        var unknownMd = "Depends on: no-such-prm-dep-xyz\n" + AgentHQApp.PlanMarkdown("unknown dep");
+        using var unknown = Json(await client.CallToolAsync("submit_plan", new Dictionary<string, object?>
+        {
+            ["repo"] = repoId, ["name"] = "routed unknown dep", ["markdown"] = unknownMd
+        }));
+        Assert.True(unknown.RootElement.GetProperty("routed").GetBoolean(), unknown.RootElement.ToString());
+        Assert.Contains(unknown.RootElement.GetProperty("warnings").EnumerateArray(),
+            w => w.GetString()!.Contains("no-such-prm-dep-xyz"));
+    }
+
 }

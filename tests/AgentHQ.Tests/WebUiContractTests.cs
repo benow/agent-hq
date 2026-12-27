@@ -43,6 +43,14 @@ public class WebUiContractTests(AgentHQApp app) : IClassFixture<AgentHQApp>
     }
 
     [Fact]
+    public async Task ActivityFeedDescribeMarksPlanReconciledAsHousekeeping()
+    {
+        var js = await app.Client.GetStringAsync("/app.js");
+        Assert.Contains("else if (type === \"plan.reconciled\")", js);
+        Assert.Contains("[housekeeping] ${p.slug || p.name || p.planId}: ${p.reason || \"reconciled\"}", js);
+    }
+
+    [Fact]
     public async Task AssetsMakeNoExternalRequests()
     {
         foreach (var path in new[] { "/", "/app.js", "/ui.css" })

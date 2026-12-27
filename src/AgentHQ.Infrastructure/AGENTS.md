@@ -401,3 +401,14 @@ planner actions through `PlanService` — never raw `SetStatusAsync`/`RepointAsy
   skipped/half-applied migration fails at startup naming the missing scripts. `Program.cs`
   starts the spoke forwarder only after `Migrate()` (it used to open/query the SQLite file
   concurrently with schema startup).
+- Routed validation and warnings (plan-report-metadata live-verification fixes):
+  `FleetService.SetPlanMetadataAsync` validates `PlanMetadataValidation` scalars and
+  `PlanWaitingOn.Normalize` BEFORE routing (422/`ok:false` synchronously; relationship
+  resolution stays spoke-side). `RoutePlanCommandAsync` puts the supplied note in an explicit
+  payload `note`; `SpokeForwarder` passes it to `PlanService.ApplyCommandByFileAsync(..., note)`
+  → `ApplyCommandAsync(..., note:)`, where `command.ReasonTail ?? note` feeds
+  `RecordTransitionAsync` (reason-taking commands keep their tail; hook-fed prompts unchanged).
+  Routed submits preflight `PlanDocumentMetadataService.PreflightDocumentWarnings` against
+  fleet-known plan ids/slugs (hub rows + spoke projections) and return `warnings`; the spoke's
+  `plan.created` event now carries `warnings` (metadata/soft-validation/relationship) alongside
+  `slugWarning`.

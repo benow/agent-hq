@@ -265,6 +265,74 @@ public class SpokeForwarderTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Routed_lifecycle_command_carries_note_to_history_and_event()
+    {
+        // D2: update_plan_status routes an explicit note in the payload; the spoke applies it
+        // to the transition history/event on a forward command whose /plan vocabulary has no
+        // reason tail (/plan start).
+        var repo = await _repos.RegisterAsync(Path.Combine(_dir, "repo-note"), "local", null);
+        var planPath = Path.Combine(_dir, "repo-note", "docs", "plans", "routed-note.md");
+        Directory.CreateDirectory(Path.GetDirectoryName(planPath)!);
+        await File.WriteAllTextAsync(planPath, "# routed note");
+        await _plans.InsertAsync(new AgentHQ.Models.PlanRow
+        {
+            Id = "pl-routed-note", Slug = "routed-note", Name = "routed note", RepositoryId = repo.Id,
+            FilePath = planPath, Status = "submitted"
+        });
+        var store = new PlanStore(_db);
+        var planService = new PlanService(store, _repos, _events, Serilog.Log.Logger);
+        _hub.PendingCommands.Add(
+            "{\"commandId\":\"c-note\",\"kind\":\"plan.command\",\"repo\":\"repo-note\"," +
+            "\"actor\":\"sess-origin\",\"payload\":{\"prompt\":\"/plan start routed-note live start note\"," +
+            "\"note\":\"live start note\",\"repoName\":\"repo-note\",\"slug\":\"routed-note\"," +
+            "\"actor\":\"sess-origin\",\"actorType\":\"session\"},\"issuedAt\":\"2026-01-01T00:00:00Z\",\"leaseUntil\":null}");
+        StartForwarder(Options(), plans: planService);
+        await WaitForAsync(() => _hub.Results.Count >= 1, "the command result to reach the hub");
+        Assert.True(_hub.Results[0].ok, _hub.Results[0].error);
+        var history = await store.HistoryAsync("pl-routed-note");
+        var row = history.Last(h => h.Command == "/plan start");
+        Assert.Equal("live start note", row.Note);
+        var evt = (await _events.ReadSinceAsync(0)).Last(e => e.Type == "plan.status_changed");
+        Assert.Equal("live start note", evt.Payload.GetProperty("note").GetString());
+    }
+
+    [Fact]
+    public async Task Routed_submit_created_event_carries_warnings_and_resolves_known_dependency()
+    {
+        // D3: the spoke's plan.created event carries the metadata warnings it computed; a
+        // known dependency still resolves to a link, an unknown token is warned and not stored.
+        var repo = await _repos.RegisterAsync(Path.Combine(_dir, "repo-warn"), "local", null);
+        var store = new PlanStore(_db);
+        var planService = new PlanService(store, _repos, _events, Serilog.Log.Logger);
+        var (known, _) = await planService.SubmitAsync(repo, "known dep",
+            "# Known Dep\n\n## Goal\nx\n");
+        var markdown = "Depends on: known-dep, no-such-prm-dep-xyz\n# New Plan\n\n## Goal\nx\n";
+        _hub.PendingCommands.Add(JsonSerializer.Serialize(new
+        {
+            commandId = "c-warn", kind = "plan.command", repo = "repo-warn", actor = "submittal",
+            payload = new
+            {
+                submit = true, repoName = "repo-warn", name = "warn routed", slug = "warn-routed",
+                markdown, actor = "submittal", actorType = "submittal"
+            },
+            issuedAt = "2026-01-01T00:00:00Z", leaseUntil = (long?)null
+        }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+        StartForwarder(Options(), plans: planService);
+        await WaitForAsync(() => _hub.Results.Count >= 1, "the submit result to reach the hub");
+        Assert.True(_hub.Results[0].ok, _hub.Results[0].error);
+        var created = await store.FindBySlugAsync(repo.Id, "warn-routed");
+        Assert.NotNull(created);
+        var deps = await store.DependenciesAsync(created!.Id);
+        Assert.Contains(deps, d => d.Id == known.Id);
+        Assert.DoesNotContain(deps, d => d.Slug.Contains("no-such", StringComparison.Ordinal));
+        var evt = (await _events.ReadSinceAsync(0)).Last(e => e.Type == "plan.created");
+        var warnings = evt.Payload.GetProperty("warnings").EnumerateArray()
+            .Select(w => w.GetString()!).ToList();
+        Assert.Contains(warnings, w => w.Contains("no-such-prm-dep-xyz"));
+        Assert.DoesNotContain(warnings, w => w.Contains("known-dep"));
+    }
+
+    [Fact]
     public async Task Routed_submit_creates_the_plan_file_and_registers_it()
     {        // The hub cannot write files on a spoke-owned repository: a markdown submit queues
         // downward and the spoke writes + registers the plan (part 4 submit routing).

@@ -49,7 +49,7 @@ The connection carries no per-client state; if it drops, reconnect with the last
 
 | Type | Emitted when | Payload highlights |
 |---|---|---|
-| `plan.created` | A plan is submitted | `planId`, `slug`, `name`, `title`, `summary`, `userImpact`, `origin`, `repositoryId`, `status`, `progress` |
+| `plan.created` | A plan is submitted | `planId`, `slug`, `name`, `title`, `summary`, `userImpact`, `origin`, `repositoryId`, `status`, `progress`, `slugWarning`, `warnings` |
 | `plan.status_changed` | A genuine lifecycle transition (commands, PATCH, MCP; defer, abandon, reactivate) | `seq`, `at`, `type`, `planId`, `slug`, `fromStatus`, `toStatus` (+ `from`/`to`), `actor`, `actorType`, `actorSessionId`, `actorHarness`, `command`, `gitHead`, `note`, `separationOfDutiesWarning` |
 | `plan.bulk_status_changed` | Bulk/reconcile/archive-sweep status corrections (ledger reconcile, `close_archived_plan`) — housekeeping, never a fake `plan.status_changed` | same shape as `plan.status_changed` plus `bulk: true` |
 | `plan.metadata_changed` | An explicit metadata write (`set_plan_metadata`, `PATCH /plans/{id}/metadata`) | `planId`, `slug`, `changed`, `title`, `summary`, `userImpact`, `origin`, `waitingOn`, `actor`, `actorHarness`, `note`, `warnings` |
@@ -83,7 +83,7 @@ transition, blocked/unblocked, metadata, outcome and claim/release events carry
 `actorHarness` — an explicit value passed by the write tool (`dsh`, `cursor`, `glm`, `grok`, …)
 or `unknown` when omitted; the hub never guesses it from a session UUID. Notes are stored as
 one line (whitespace collapsed). Bulk/reconcile/archive and supersession work uses the distinct
-housekeeping event types above (`plan.bulk_status_changed`, `plan.superseded`) with `bulk:true`;
+housekeeping event types above (`plan.bulk_status_changed`, `plan.superseded`, `plan.reconciled`);
 `get_daily_digest` marks those items `housekeeping: true`. The activity feed's `describe()`
 renders them with a `[housekeeping]` prefix.
 

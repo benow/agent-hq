@@ -212,3 +212,8 @@ The Agent HQ MCP tools are self-describing; orient with `get_overview`.
   both carry the projected relation list for spoke plans; `read_plan` uses the same list.
 - Invalid `waitingOn` is a synchronous 422/`ok:false` on block AND unblock (validated in
   `FleetService.SetPlanBlockedAsync` and `PlanService.ApplyBlockAsync`); unblocking clears it.
+- `set_plan_metadata` scalars validate the same way before routing (422/`ok:false` synchronously).
+  `get_daily_digest` `since`/`until` are MCP string parameters: ISO-8601 or a NUMERIC STRING of
+  epoch milliseconds (a JSON number fails the SDK binding; docs/description say so explicitly).
+  The activity feed's `describe()` marks `plan.reconciled` with `[housekeeping]` like
+  bulk/superseded.

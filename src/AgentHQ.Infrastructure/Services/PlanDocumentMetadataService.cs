@@ -201,6 +201,58 @@ public static class PlanDocumentMetadataService
         return (updated, warnings);
     }
 
+    /// <summary>Hub-side preflight for a routed submit: computes the document-metadata warnings
+    /// (over-length scalars, invalid waitingOn, unresolved relationship tokens) before the plan
+    /// row exists on the spoke, using the same parser and warning shapes as ApplyDocumentAsync.
+    /// Relationship tokens resolve against the supplied fleet-known plans (id or slug,
+    /// case-insensitive slug); an unknown token is a warning, never a silent drop or a link.</summary>
+    public static IReadOnlyList<string> PreflightDocumentWarnings(string? markdown, string repositoryId,
+        IReadOnlyCollection<(string Id, string Slug)> knownPlans)
+    {
+        var parsed = PlanDocument.Metadata(markdown);
+        var warnings = new List<string>();
+        if (parsed.DeclaresSummary
+            && !PlanMetadataValidation.TryValidateDocumentValue(parsed.Summary, PlanMetadataLimits.SummaryMax, out _))
+            warnings.Add($"plan-document summary exceeds {PlanMetadataLimits.SummaryMax} characters; stored summary left unchanged");
+        if (parsed.DeclaresUserImpact
+            && !PlanMetadataValidation.TryValidateDocumentValue(parsed.UserImpact, PlanMetadataLimits.UserImpactMax, out _))
+            warnings.Add($"plan-document user impact exceeds {PlanMetadataLimits.UserImpactMax} characters; stored userImpact left unchanged");
+        if (parsed.DeclaresOrigin
+            && !PlanMetadataValidation.TryValidateDocumentValue(parsed.Origin, PlanMetadataLimits.OriginMax, out _))
+            warnings.Add($"plan-document origin exceeds {PlanMetadataLimits.OriginMax} characters; stored origin left unchanged");
+        if (parsed.DeclaresWaitingOn)
+        {
+            try { PlanWaitingOn.Normalize(parsed.WaitingOn); }
+            catch (ArgumentException ex) { warnings.Add(ex.Message); }
+        }
+
+        void CheckLinks(string field, IReadOnlyList<string>? tokens)
+        {
+            foreach (var raw in tokens ?? Array.Empty<string>())
+            {
+                var token = (raw ?? "").Trim().Trim('`', '"', '\'');
+                if (token.Length == 0) continue;
+                var found = false;
+                foreach (var known in knownPlans)
+                {
+                    if (string.Equals(known.Id, token, StringComparison.Ordinal)
+                        || string.Equals(known.Slug, token, StringComparison.OrdinalIgnoreCase))
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                    warnings.Add($"{field}: unresolved plan '{token}' (no plan with that id or slug in repository {repositoryId})");
+            }
+        }
+
+        if (parsed.DeclaresDependsOn) CheckLinks("dependsOn", parsed.DependsOn);
+        if (parsed.DeclaresSupersedes) CheckLinks("supersedes", parsed.Supersedes);
+        if (parsed.DeclaresSupersededBy) CheckLinks("supersededBy", parsed.SupersededBy);
+        return warnings;
+    }
+
     /// <summary>Resolves relationship tokens (plan ids or slugs within the repository). Every
     /// unresolved token produces a warning — never a silent drop.</summary>
     public static async Task<(IReadOnlyList<string> Ids, IReadOnlyList<string> Warnings)> ResolveLinksAsync(

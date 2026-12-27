@@ -699,6 +699,16 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
                 $"digest order broken at {i}");
         }
 
+        // Epoch milliseconds are accepted as numeric STRINGS (the MCP parameters are strings).
+        using var epochDoc = JsonDocument.Parse(McpText(await client.CallToolAsync("get_daily_digest",
+            new Dictionary<string, object?>
+            {
+                ["since"] = since.ToUnixTimeMilliseconds().ToString(),
+                ["until"] = until.ToUnixTimeMilliseconds().ToString()
+            })));
+        Assert.Contains(epochDoc.RootElement.GetProperty("items").EnumerateArray(),
+            i => i.GetProperty("planId").GetString() == aId);
+
         // Boundary: half-open [since, until).
         var at = aItem.GetProperty("transition").GetProperty("at").GetDateTimeOffset();
         using var exactSince = JsonDocument.Parse(McpText(await client.CallToolAsync("get_daily_digest",
@@ -800,6 +810,31 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
         Assert.Equal("routed-meta-plan", payload.RootElement.GetProperty("slug").GetString());
         Assert.Equal("Routed summary", payload.RootElement.GetProperty("patch").GetProperty("summary").GetString());
         Assert.Equal("dsh", payload.RootElement.GetProperty("harness").GetString());
+
+        // D1: scalar validation runs on the hub BEFORE routing — an over-long scalar or an
+        // invalid waitingOn is refused synchronously and queues nothing for the spoke.
+        await using (var mcp = await ConnectMcpAsync())
+        {
+            var pendingBefore = await app.Get<IWorkerStore>().PendingCountAsync(worker.Id,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            foreach (var (field, value, expected) in new (string Field, string Value, string Expected)[]
+                     {
+                         ("title", new string('t', PlanMetadataLimits.TitleMax + 1), "200"),
+                         ("summary", new string('s', PlanMetadataLimits.SummaryMax + 1), "240"),
+                         ("userImpact", new string('u', PlanMetadataLimits.UserImpactMax + 1), "400"),
+                         ("origin", new string('o', PlanMetadataLimits.OriginMax + 1), "240"),
+                         ("waitingOn", "boss", "andy|agent|external")
+                     })
+            {
+                using var bad = JsonDocument.Parse(McpText(await mcp.CallToolAsync("set_plan_metadata",
+                    new Dictionary<string, object?> { ["planId"] = "routed-meta-plan", [field] = value })));
+                Assert.False(bad.RootElement.GetProperty("ok").GetBoolean(), $"{field}: {bad.RootElement}");
+                Assert.Contains(expected, bad.RootElement.GetProperty("error").GetString());
+            }
+            var pendingAfter = await app.Get<IWorkerStore>().PendingCountAsync(worker.Id,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            Assert.Equal(pendingBefore, pendingAfter);
+        }
 
         // Outcome tool on a spoke projection routes with facts + harness and no status transition.
         var outcomeResult = await fleet.RecordPlanOutcomeAsync("routed-meta-plan", null,
@@ -1124,5 +1159,26 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
         Assert.True(reconciled.Transition.Housekeeping);
         Assert.Equal("outstanding-work P1=200: x/y", reconciled.Transition.Note);
         Assert.All(digest.Items.Where(i => i.PlanId == id), i => Assert.True(i.Transition.Housekeeping));
+    }
+
+    [Fact]
+    public async Task Local_Submit_Created_Event_And_Response_Carry_Doc_Metadata_Warnings()
+    {
+        var (repoId, _) = await app.NewRepoAsync();
+        var seq = await app.LastSeqAsync();
+        var md = HeaderMarkdown().Replace("Origin: QA finding F63.2",
+            "Origin: QA finding F63.2\nDepends on: no-such-prm-dep-xyz");
+        var resp = await app.Client.PostAsJsonAsync("/plans",
+            new { repo = repoId, name = "warn local submit", markdown = md });
+        Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
+        var created = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        var id = created.GetProperty("id").GetString()!;
+        Assert.Contains(created.GetProperty("warnings").EnumerateArray(),
+            w => w.GetString()!.Contains("no-such-prm-dep-xyz"));
+        Assert.Empty((await app.GetPlanAsync(id)).GetProperty("dependsOn").EnumerateArray());
+        var evt = (await app.EventsSinceAsync(seq)).Single(e => e.Type == EventTypes.PlanCreated
+            && e.Payload.GetProperty("planId").GetString() == id);
+        Assert.Contains(evt.Payload.GetProperty("warnings").EnumerateArray(),
+            w => w.GetString()!.Contains("no-such-prm-dep-xyz"));
     }
 }

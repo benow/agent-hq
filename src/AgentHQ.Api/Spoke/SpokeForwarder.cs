@@ -571,7 +571,8 @@ public sealed class SpokeForwarder
                         var actor = new TransitionActor(payload.ActorType,
                             string.IsNullOrWhiteSpace(payload.SessionId) ? payload.Actor : payload.SessionId,
                             payload.Harness);
-                        var outcome = await _plans.ApplyCommandByFileAsync(repo, command, actor);
+                        var outcome = await _plans.ApplyCommandByFileAsync(repo, command, actor,
+                            string.IsNullOrWhiteSpace(payload.Note) ? null : payload.Note);
                         if (outcome.Outcome is null)
                             throw new InvalidOperationException(outcome.ResolveError ?? "command did not resolve");
                     }

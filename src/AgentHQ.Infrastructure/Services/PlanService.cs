@@ -327,7 +327,8 @@ public sealed class PlanService
             planId = plan.Id, slug = chosen, name, repositoryId = repo.Id, status = plan.Status,
             title = plan.Title, summary = plan.Summary, userImpact = plan.UserImpact, origin = plan.Origin,
             progress = new { checkedCount = progress.Checked, total = progress.Total },
-            slugWarning = slugWarningFull
+            slugWarning = slugWarningFull,
+            warnings = warnings.Count == 0 ? null : warnings
         });
         _log.Information("plan submitted {Slug} in {Repo}", chosen, repo.Id);
         return (plan, warnings);
@@ -516,7 +517,8 @@ public sealed class PlanService
                 planId = plan.Id, slug = chosen, name, repositoryId = repo.Id, status = plan.Status,
                 title = plan.Title, summary = plan.Summary, userImpact = plan.UserImpact, origin = plan.Origin,
                 progress = new { checkedCount = progress.Checked, total = progress.Total }, registeredFrom = target,
-                slugWarning = slugWarningFull
+                slugWarning = slugWarningFull,
+                warnings = warnings.Count == 0 ? null : warnings
             });
             _log.Information("plan {Slug} registered from existing file {File} in {Repo}", chosen, target, repo.Id);
             await RefreshPlanDirectoryAsync(repo, targetDir, plan.Id);
@@ -1776,13 +1778,13 @@ public sealed class PlanService
     /// resolves to nothing.
     /// </summary>
     public async Task<CommandOutcome> ApplyCommandByFileAsync(RepositoryRow repo, PlanCommand command,
-        TransitionActor actor)
+        TransitionActor actor, string? note = null)
     {
         // Work commands claim the plan for the calling session, so resolve against that
         // session's repository (the one it is working in) before falling back to the plan's.
         var candidates = await _plans.ResolveFileArgAsync(repo, command.Argument);
         if (candidates.Count == 1)
-            return new CommandOutcome(await ApplyCommandAsync(candidates[0], command, actor), null);
+            return new CommandOutcome(await ApplyCommandAsync(candidates[0], command, actor, note: note), null);
         if (candidates.Count > 1)
             return new CommandOutcome(null,
                 $"'{command.Argument}' resolves to {candidates.Count} plans: {string.Join(", ", candidates.Select(c => c.Slug))}");
@@ -1794,7 +1796,7 @@ public sealed class PlanService
             {
                 var inSessionRepo = await _plans.ResolveFileArgAsync(sessionRepo, command.Argument);
                 if (inSessionRepo.Count == 1)
-                    return new CommandOutcome(await ApplyCommandAsync(inSessionRepo[0], command, actor), null);
+                    return new CommandOutcome(await ApplyCommandAsync(inSessionRepo[0], command, actor, note: note), null);
                 if (inSessionRepo.Count > 1)
                     return new CommandOutcome(null,
                         $"'{command.Argument}' resolves to {inSessionRepo.Count} plans in {sessionRepo.Id}: " +
@@ -1815,7 +1817,7 @@ public sealed class PlanService
                 await _events.AppendAsync(EventTypes.PlanSessionLinked,
                     new { planId = plan.Id, slug = plan.Slug, sessionId = actor.SessionId });
             }
-            var outcome = await ApplyCommandAsync(plan, command, actor);
+            var outcome = await ApplyCommandAsync(plan, command, actor, note: note);
             if (outcome.Ok)
                 outcome = outcome with { Warnings = adoptionWarnings.Concat(outcome.Warnings).ToList() };
             return new CommandOutcome(outcome, null);
@@ -1881,16 +1883,19 @@ public sealed class PlanService
     /// <summary>Wires session lookup for attribution-aware file resolution (set by the host).</summary>
     public void UseSessions(Func<string, Task<AgentHQ.Models.SessionRow?>> lookup) => _sessionsOf = lookup;
 
-    /// <summary>Applies a parsed /plan command to a resolved plan with session attribution.</summary>
+    /// <summary>Applies a parsed /plan command to a resolved plan with session attribution.
+    /// <paramref name="note"/> is an explicit actor-supplied note (routed commands carry it in
+    /// the payload); a command's own reason tail always wins when the command takes a reason.</summary>
     public async Task<TransitionOutcome> ApplyCommandAsync(PlanRow plan, PlanCommand command,
-        TransitionActor actor, bool bulk = false)
+        TransitionActor actor, bool bulk = false, string? note = null)
     {
         var actorSessionId = actor.SessionId;
         var from = PlanStatusCodes.FromCode(plan.Status);
         var sub = command.Subcommand;
+        var effectiveNote = command.ReasonTail ?? note;
 
         if (sub is "block" or "unblock")
-            return await ApplyBlockAsync(plan, sub == "block", command.ReasonTail, actor);
+            return await ApplyBlockAsync(plan, sub == "block", effectiveNote, actor);
 
         if (!PlanStateMachine.CanTransition(from, sub))
             return Fail(plan, $"'{sub}' is not a valid command for a plan in '{plan.Status}'.");
@@ -1908,7 +1913,7 @@ public sealed class PlanService
             // via_shortcut so "the verifier recorded this, not an implementer" is legible from
             // data, and do NOT set implemented_by — the verifier does not become the implementer.
             await RecordTransitionAsync(plan, from, PlanStatus.Implemented, actor.Type, actorSessionId,
-                $"verify (short-cut from {from.Code()})", gitHead ??= GitHead(repo), null, sodWarning: false,
+                $"verify (short-cut from {from.Code()})", gitHead ??= GitHead(repo), effectiveNote, sodWarning: false,
                 viaShortcut: true, harness: actor.Harness, eventType: bulk ? EventTypes.PlanBulkStatusChanged : null,
                 bulk: bulk);
             plan = (await _plans.GetAsync(plan.Id))!;
@@ -1966,7 +1971,7 @@ public sealed class PlanService
             gitHead = GitHead(repo);
 
         await RecordTransitionAsync(plan, from, target, actor.Type, actorSessionId,
-            $"/plan {sub}", gitHead, command.ReasonTail, sodWarning,
+            $"/plan {sub}", gitHead, effectiveNote, sodWarning,
             harness: actor.Harness, eventType: bulk ? EventTypes.PlanBulkStatusChanged : null,
             bulk: bulk);
         plan = (await _plans.GetAsync(plan.Id))!;

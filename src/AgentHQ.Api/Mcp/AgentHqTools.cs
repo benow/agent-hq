@@ -109,6 +109,7 @@ public static class AgentHqTools
             {
                 routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
                 status = "queued",
+                warnings = outcome.Warnings,
                 note = "the owning spoke writes the plan file and registers it; it appears in list_plans after the next projection refresh"
             };
         // Plain names: MCP tool results are serialized by the SDK, not the host's JSON options.
@@ -420,13 +421,13 @@ public static class AgentHqTools
         };
     }
 
-    [McpServerTool, Description("Read-only daily report feed (plan-report-metadata): the plans that changed status in the half-open window [since, until), with title, slug, status, summary, userImpact, origin, blockedReason, waitingOn, dependsOn/unblocks/supersedes/supersededBy, and done-state facts inline (no full markdown), plus the transition (fromStatus→toStatus, at, actor, actorHarness, note). Bulk/reconcile/archive and supersede housekeeping is marked housekeeping=true so a report can separate it from a real day's work. since and until are ISO-8601 timestamps or epoch milliseconds; since must be before until and the range is at most 31 days. Ordered deterministically by time, then slug. Read-only; reader role allowed.")]
+    [McpServerTool, Description("Read-only daily report feed (plan-report-metadata): the plans that changed status in the half-open window [since, until), with title, slug, status, summary, userImpact, origin, blockedReason, waitingOn, dependsOn/unblocks/supersedes/supersededBy, and done-state facts inline (no full markdown), plus the transition (fromStatus→toStatus, at, actor, actorHarness, note). Bulk/reconcile/archive and supersede housekeeping is marked housekeeping=true so a report can separate it from a real day's work. since and until are ISO-8601 timestamps or numeric strings of epoch milliseconds (a JSON number is not a string parameter); since must be before until and the range is at most 31 days. Ordered deterministically by time, then slug. Read-only; reader role allowed.")]
     public static async Task<object> GetDailyDigest(string since, string until, DailyDigestService digest)
     {
         if (!TryParseTimeString(since, out var sinceValue) || sinceValue is null)
-            return new { error = "since must be an ISO-8601 timestamp or epoch milliseconds" };
+            return new { error = "since must be an ISO-8601 timestamp or numeric string of epoch milliseconds" };
         if (!TryParseTimeString(until, out var untilValue) || untilValue is null)
-            return new { error = "until must be an ISO-8601 timestamp or epoch milliseconds" };
+            return new { error = "until must be an ISO-8601 timestamp or numeric string of epoch milliseconds" };
         if (sinceValue >= untilValue)
             return new { error = "since must be before until" };
         if (untilValue - sinceValue > DailyDigestService.MaxRange)
