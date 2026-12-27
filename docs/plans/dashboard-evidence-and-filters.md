@@ -209,3 +209,25 @@ name…", "recording of the implementation… how to view/demonstrate", "a filte
     feature write-up + short recording remain lead-owned after landing. Hub row status left
     unchanged. No known feature-specific open problems; live backfill unresolved titles are
     listed above for the lead's review.
+
+- 2026-12-27 — **follow-up (worker `dashboard-evidence-and-filters`)** commit `5d5a927` on branch
+  `zcode/dashboard-evidence-and-filters` (rebased check: `origin/main` still `cc9ea78`, no
+  rebase needed): added an explicit admin link path without changing `feature_writeup_record`
+  semantics — REST `PATCH /api/feature-writeups/{id}/link` (same auth as `POST
+  /api/feature-writeups`) and MCP `feature_writeup_link` (required `id`, `planId`, `howToView`
+  with `""` sentinels). `planId` validated against hub + spoke plans (unknown → 422/MCP error);
+  empty/omitted `planId` leaves an existing link untouched (never clears it); `howToView` ≤ 400
+  chars, `""` clears the line to null; logs the actor and old/new link, idempotent no-op when
+  unchanged, returns the updated row. Store method `UpdateLinkAsync` added to both SQLite
+  (`FeatureWriteupStore`) and PostgreSQL (`FeatureWriteupStorePg`). Tests:
+  `DashboardEvidenceAndFiltersTests.Writeup_Link_Admin_Path_Validates_Updates_Idempotently_And_RoundTrips_Rest_Mcp`
+  + `McpClientTests` tool list. Docs updated: `docs/features/mcp.md`,
+  `docs/features/feature-summary.md`, `docs/features/api.md`. Full suite
+  `scripts/test.sh`: **446 passed, 0 failed, 4 skipped of 450** (no flake, no new skips).
+  `app.js` unchanged (no `node --check` needed).
+  - **Verified-mapping backfill call sheet (lead runs after landing):**
+    `~/.nastv/feature-captures/backfill-calls.json` — 18 `{id, planId, howToView}` objects from
+    the human-verified `~/.nastv/feature-captures/mapping.json` (exact new-writeup `howToView`;
+    proposed short lines for the 16 older write-ups grounded in their bodies/routes); note on
+    source and uncertain entries at `~/.nastv/feature-captures/backfill-note.md`. No calls were
+    run against the live hub.
