@@ -467,4 +467,85 @@ public class WebUiContractTests(AgentHQApp app) : IClassFixture<AgentHQApp>
             return null;
         }
     }
+
+    /// <summary>Collision-guards R1/R2: the owner chip, clash badge, Claim section and release
+    /// control read claim/scope/clash fields from the API, and release POSTs the claim route.
+    /// Claim fields are omitted when absent (host null policy), so the contract is asserted on
+    /// a claimed plan — exactly the state the UI renders them in.</summary>
+    [Fact]
+    public async Task ClaimAndClashFieldsTheUiReadsAreServed()
+    {
+        await app.RegisterRepositoryAsync();
+        var headerMarkdown = """
+            Worktree: ui-claim-wt · Branch: zcode/ui-claim-wt · Started: 2026-12-27
+
+            # Plan
+
+            ## Goal
+            ui contract
+
+            ## Steps
+            - [ ] one
+
+            ## Verification Criteria
+            - works
+
+            ## Documentation
+            x
+
+            ## Status Log
+            """;
+        var first = await app.Client.PostAsJsonAsync("/plans", new
+        {
+            repo = app.RepoRoot, name = "Ui claim A", markdown = headerMarkdown,
+            writeScope = new[] { "src/ui-shared" }
+        });
+        first.EnsureSuccessStatusCode();
+        var firstId = (await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+        var second = await app.SubmitPlanAsync("Ui claim B", AgentHQApp.PlanMarkdown());
+        var secondId = second.GetProperty("id").GetString()!;
+
+        // Two live holders on overlapping scopes: A implements from the UI actor (the command
+        // path claims "ui"), B implements via the manual path as ses-b.
+        await app.Client.PostAsJsonAsync($"/plans/{firstId}/commands", new { command = "start", note = "", by = "andy" });
+        await app.Client.PostAsJsonAsync($"/plans/{firstId}/commands", new { command = "review", note = "", by = "andy" });
+        await app.Client.PostAsJsonAsync($"/plans/{firstId}/commands", new { command = "implement", note = "", by = "andy" });
+
+        await app.Client.PostAsJsonAsync($"/plans/{secondId}/commands", new { command = "start", note = "", by = "andy" });
+        await app.Client.PostAsJsonAsync($"/plans/{secondId}/commands", new { command = "review", note = "", by = "andy" });
+        var scopeB = await app.Client.PutAsJsonAsync($"/plans/{secondId}/write-scope",
+            new { writeScope = new[] { "src/ui-shared" } });
+        scopeB.EnsureSuccessStatusCode();
+        var patchB = await app.Client.PatchAsJsonAsync($"/plans/{secondId}/status",
+            new { status = "implementing", sessionId = "ses-b", by = "andy" });
+        Assert.True(patchB.IsSuccessStatusCode, await patchB.Content.ReadAsStringAsync());
+
+        // GET /plans rows carry the claim + scope + clash fields the table reads.
+        var rows = await app.Client.GetFromJsonAsync<JsonElement>("/plans");
+        var row = rows.EnumerateArray().Single(p => p.GetProperty("id").GetString() == firstId);
+        foreach (var field in new[] { "claimedBy", "claimedAt", "claimWorktree", "claimBranch", "writeScope", "clashes" })
+            Assert.True(row.TryGetProperty(field, out _), $"plans[].{field}");
+        Assert.Equal("ui", row.GetProperty("claimedBy").GetString());
+
+        // The drawer detail carries them too.
+        var detail = await app.GetPlanAsync(firstId);
+        foreach (var field in new[] { "claimedBy", "claimWorktree", "claimBranch", "writeScope", "clashes" })
+            Assert.True(detail.TryGetProperty(field, out _), $"plan.{field} in {detail.ToString()}");
+
+        // The board card + attention strip carry claim/clash fields (clashes when present).
+        var dash = await app.Client.GetFromJsonAsync<JsonElement>("/dashboard");
+        Assert.True(dash.GetProperty("attention").TryGetProperty("clashes", out _), "attention.clashes");
+        var card = dash.GetProperty("inProgress").EnumerateArray()
+            .Single(i => i.GetProperty("id").GetString() == firstId);
+        Assert.True(card.TryGetProperty("claimedBy", out _), "dashboard.inProgress[].claimedBy");
+
+        // The release control calls the claim-release route; the claim events are known types.
+        var js = await app.Client.GetStringAsync("/app.js");
+        Assert.Contains("/plans/${plan.id}/release", js);
+        Assert.Contains("renderClaim", js);
+        var html = await app.Client.GetStringAsync("/index.html");
+        Assert.Contains("id=\"d-claim\"", html);
+        foreach (var type in new[] { "plan.claimed", "plan.released", "plan.write_scope_changed" })
+            Assert.Contains($"\"{type}\"", js);
+    }
 }

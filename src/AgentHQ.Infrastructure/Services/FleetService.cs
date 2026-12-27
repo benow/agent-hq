@@ -237,7 +237,8 @@ public sealed class FleetService
 
     /// <summary>One plan's detail from either store: hub file-backed rows (with content,
     /// history, dependencies) or a spoke projection (content + history from the snapshot;
-    /// dependencies are not replicated, so that list is empty).</summary>
+    /// dependencies are not replicated, so that list is empty). The detail carries the plan's
+    /// scope clashes computed against the whole fleet (the same matrix the list applies).</summary>
     public async Task<PlanDetailView?> GetPlanAsync(string id)
     {
         var hubRow = await _plans.GetAsync(id);
@@ -249,7 +250,9 @@ public sealed class FleetService
                 h.Note, h.SodWarning, h.ViaShortcutBool, h.At)).ToList();
             var deps = (await _plans.DependenciesAsync(id))
                 .Select(d => new PlanDependencyView(d.Id, d.Slug, d.Status)).ToList();
-            return new PlanDetailView(ToView(hubRow),
+            var view = ToView(hubRow);
+            view = view with { Clashes = await ClashesForPlanAsync(view) };
+            return new PlanDetailView(view,
                 content.IsFound ? content.Markdown : null,
                 content.IsFound ? null : content.Detail,
                 !content.IsFound, deps, history);
@@ -264,8 +267,35 @@ public sealed class FleetService
             .Select(h => new PlanHistoryView(
                 h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId, h.Command, h.GitHead,
                 h.Note, h.SeparationOfDutiesWarning != 0, h.ViaShortcut != 0, h.At)).ToList();
-        return new PlanDetailView(ToView(projection, workerName), projection.Markdown, null,
+        var spokeView = ToView(projection, workerName);
+        spokeView = spokeView with { Clashes = await ClashesForPlanAsync(spokeView) };
+        return new PlanDetailView(spokeView, projection.Markdown, null,
             false, Array.Empty<PlanDependencyView>(), spokeHistory);
+    }
+
+    /// <summary>The clash entries for ONE plan, computed over the full fleet set — the drawer
+    /// and read_plan read this, so a single-plan payload agrees with the list payload.</summary>
+    private async Task<IReadOnlyList<PlanClash>?> ClashesForPlanAsync(PlanView view)
+    {
+        var all = new List<PlanView> { view };
+        foreach (var p in await _plans.ListAsync())
+            if (p.Id != view.Id) all.Add(ToView(p));
+        foreach (var p in await _workers.ListPlansAsync())
+            if (p.Id != view.Id) all.Add(ToView(p, ""));
+        var now = DateTimeOffset.UtcNow;
+        var matrix = WriteScope.FindClashes(
+            all.Select(v => (v.Id, v.Slug, v.Status, v.ClaimedBy,
+                v.ClaimedAt is { } at ? at.ToUnixTimeMilliseconds() : (long?)null,
+                (IReadOnlyList<string>)(v.WriteScope ?? Array.Empty<string>()))),
+            now, _claimTtl);
+        var mine = matrix
+            .Where(c => c.PlanId == view.Id || c.OtherPlanId == view.Id)
+            .Select(c => c.PlanId == view.Id
+                ? new PlanClash(c.OtherPlanId, c.OtherPlanSlug, c.Paths)
+                : new PlanClash(c.PlanId, c.PlanSlug, c.Paths))
+            .OrderBy(c => c.Slug, StringComparer.Ordinal)
+            .ToList();
+        return mine.Count == 0 ? null : mine;
     }
 
     /// <summary>Parsed lessons for a repository: hub-local rows, or the owning spoke's
@@ -624,7 +654,7 @@ public sealed class FleetService
         p.BlockedReason, p.SessionExternalId, p.ImplementedBySessionId, p.Checked, p.Total,
         p.Version, p.Created, p.Updated, p.Finished, Worker: null, Description: p.Description ?? "",
         ClaimedBy: p.ClaimedBy, ClaimedAt: p.Claimed, ClaimWorktree: p.ClaimWorktree,
-        ClaimBranch: p.ClaimBranch, WriteScope: WriteScope.Parse(p.WriteScope));
+        ClaimBranch: p.ClaimBranch, WriteScope: ScopeOrNone(p.WriteScope));
 
     private static PlanView ToView(WorkerPlanRow p, string worker) => new(
         p.Id, p.Slug, p.Name, p.RepositoryId, p.FilePath, p.Status, p.Priority, p.IsBlocked != 0,
@@ -636,7 +666,15 @@ public sealed class FleetService
         ClaimedBy: p.ClaimedBy,
         ClaimedAt: p.ClaimedAt is { } claimed ? DateTimeOffset.FromUnixTimeMilliseconds(claimed) : null,
         ClaimWorktree: p.ClaimWorktree, ClaimBranch: p.ClaimBranch,
-        WriteScope: WriteScope.Parse(p.WriteScope));
+        WriteScope: ScopeOrNone(p.WriteScope));
+
+    /// <summary>An undeclared (null/empty) scope stays null so the wire shape is unchanged
+    /// for plans that never declared one — an empty JSON array would read as a declaration.</summary>
+    private static IReadOnlyList<string>? ScopeOrNone(string? stored)
+    {
+        var parsed = WriteScope.Parse(stored);
+        return parsed.Count == 0 ? null : parsed;
+    }
 
     private static LessonView ToView(LessonRow l) => new(
         l.RepositoryId, l.EntryId, l.Title, l.Category, l.SourcePlanId, l.ContentHash, l.FirstSeenAt);

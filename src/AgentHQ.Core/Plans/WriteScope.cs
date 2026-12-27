@@ -58,15 +58,17 @@ public static class WriteScope
         return (normalized, errors);
     }
 
-    /// <summary>True when the two normalized entries overlap: equal, or one is a path-segment
-    /// prefix of the other. Input is assumed already normalized (lowercase, forward slashes,
-    /// no empty segments) — see <see cref="Normalize"/>.</summary>
+    /// <summary>True when the two entries overlap: equal, or one is a path-segment prefix of
+    /// the other. Both sides are normalized first (the case rule lives at the comparison, so
+    /// a caller that forgot to normalize cannot silently miss a clash).</summary>
     public static bool Overlaps(string a, string b)
     {
-        if (a.Length == 0 || b.Length == 0) return false;
-        if (string.Equals(a, b, StringComparison.Ordinal)) return true;
-        return a.StartsWith(b + "/", StringComparison.Ordinal)
-            || b.StartsWith(a + "/", StringComparison.Ordinal);
+        var left = Normalize(a);
+        var right = Normalize(b);
+        if (left.Length == 0 || right.Length == 0) return false;
+        if (string.Equals(left, right, StringComparison.Ordinal)) return true;
+        return left.StartsWith(right + "/", StringComparison.Ordinal)
+            || right.StartsWith(left + "/", StringComparison.Ordinal);
     }
 
     /// <summary>The comparison form of an entry: trimmed, backslashes → forward slashes,

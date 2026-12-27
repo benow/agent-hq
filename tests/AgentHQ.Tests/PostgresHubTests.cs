@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using AgentHQ.Core.Plans;
 using AgentHQ.Infrastructure;
 using AgentHQ.Infrastructure.Stores;
 using Dapper;
@@ -75,6 +76,58 @@ public sealed class PostgresHubTests(PostgresFixture pg) : IClassFixture<Postgre
         Assert.Equal("ok", health.GetProperty("status").GetString());
         var overview = await app.Client.GetFromJsonAsync<JsonElement>("/overview");
         Assert.True(overview.TryGetProperty("repositories", out _));
+    }
+
+    /// <summary>Collision-guards R1/R2 on the hub dialect: the conditional-UPDATE claim keeps
+    /// first-writer-wins on Postgres, the TTL/stale release works, claims clear on done, and
+    /// the declared write scope round-trips the JSON column.</summary>
+    [SkippableFact]
+    public async Task Plan_Claim_WriteScope_And_FirstWriterWins_On_Postgres()
+    {
+        var connStr = await pg.NewDatabaseAsync();
+        var app = await StartAppAsync(connStr);
+        try
+        {
+            await app.RegisterRepositoryAsync();
+            var created = await PostJsonAsync(app.Client, "/plans", new
+            {
+                repo = app.RepoRoot, name = "pg claim", markdown = AgentHQApp.PlanMarkdown(),
+                writeScope = new[] { "src/x" }
+            });
+            var id = created.GetProperty("id").GetString()!;
+
+            var store = app.Get<IPlanStore>();
+            var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var staleBefore = nowMs - (long)TimeSpan.FromMinutes(30).TotalMilliseconds;
+
+            // Two writers, one live claim: exactly one of the racing conditional updates wins.
+            var results = await Task.WhenAll(
+                store.ClaimAsync(id, "pg-ses-1", nowMs, "wt", "br", staleBefore),
+                store.ClaimAsync(id, "pg-ses-2", nowMs, "wt", "br", staleBefore));
+            Assert.Single(results.Where(r => r));
+            var row = await store.GetAsync(id);
+            Assert.Equal("pg-ses-1", row!.ClaimedBy);
+            Assert.Equal("wt", row.ClaimWorktree);
+            Assert.Equal("br", row.ClaimBranch);
+
+            // The scope round-trips the JSON text column and parses canonically.
+            Assert.Equal("""["src/x"]""", row.WriteScope);
+            Assert.Equal(new[] { "src/x" }, WriteScope.Parse(row.WriteScope));
+
+            // The REST claim route answers the same refusal message on Pg.
+            var refused = await app.Client.PostAsJsonAsync($"/plans/{id}/claim",
+                new { sessionId = "pg-ses-3" });
+            Assert.Equal(System.Net.HttpStatusCode.UnprocessableEntity, refused.StatusCode);
+            Assert.Contains("pg-ses-1", await refused.Content.ReadAsStringAsync());
+
+            // done clears the claim (same SQL shape as the spoke store).
+            await store.SetStatusAsync(id, "done");
+            Assert.Null((await store.GetAsync(id))!.ClaimedBy);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
     }
 
     [SkippableFact]

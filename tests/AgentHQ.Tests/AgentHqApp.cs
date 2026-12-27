@@ -139,9 +139,11 @@ public class AgentHQApp : IAsyncLifetime
         return (await RegisterRepositoryAsync(root), root);
     }
 
-    public async Task<JsonElement> SubmitPlanAsync(string name, string markdown)
+    public async Task<JsonElement> SubmitPlanAsync(string name, string markdown,
+        IReadOnlyList<string>? writeScope = null)
     {
-        var resp = await Client.PostAsJsonAsync("/plans", new { repo = RepoRoot, name, markdown });
+        var resp = await Client.PostAsJsonAsync("/plans",
+            new { repo = RepoRoot, name, markdown, writeScope });
         resp.EnsureSuccessStatusCode();
         return await resp.Content.ReadFromJsonAsync<JsonElement>();
     }

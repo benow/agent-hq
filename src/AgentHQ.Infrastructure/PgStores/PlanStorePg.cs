@@ -16,15 +16,18 @@ public sealed class PlanStorePg(AgentHqPgDb db) : IPlanStore
         await using var conn = await db.OpenAsync();
         await conn.ExecuteAsync(
             @"INSERT INTO plans (id, slug, name, description, repository_id, file_path, status, priority, is_blocked,
-                  content_hash, checked, total, version, created_at, updated_at, finished_at)
+                  content_hash, checked, total, version, created_at, updated_at, finished_at,
+                  claimed_by, claimed_at, claim_worktree, claim_branch, write_scope)
               VALUES (@Id, @Slug, @Name, @Description, @RepositoryId, @FilePath, @Status, @Priority, @IsBlocked,
-                  @ContentHash, @Checked, @Total, @Version, @CreatedAt, @UpdatedAt, @FinishedAt)",
+                  @ContentHash, @Checked, @Total, @Version, @CreatedAt, @UpdatedAt, @FinishedAt,
+                  @ClaimedBy, @ClaimedAt, @ClaimWorktree, @ClaimBranch, @WriteScope)",
             new
             {
                 plan.Id, plan.Slug, plan.Name, Description = plan.Description ?? "",
                 plan.RepositoryId, plan.FilePath, plan.Status,
                 plan.Priority, plan.IsBlocked, plan.ContentHash, plan.Checked, plan.Total,
-                plan.Version, plan.CreatedAt, plan.UpdatedAt, plan.FinishedAt
+                plan.Version, plan.CreatedAt, plan.UpdatedAt, plan.FinishedAt,
+                plan.ClaimedBy, plan.ClaimedAt, plan.ClaimWorktree, plan.ClaimBranch, plan.WriteScope
             });
         return plan;
     }
