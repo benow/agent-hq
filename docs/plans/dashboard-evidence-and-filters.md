@@ -131,3 +131,81 @@ name…", "recording of the implementation… how to view/demonstrate", "a filte
 - No AI-generated summaries in the hub (deterministic only).
 - No change to the plan state machine or separation of duties.
 - No redesign of the plan markdown view or the activity feed.
+
+## Status Log
+
+- 2026-12-26 — **implemented (worker `dashboard-evidence-and-filters`)** on branch
+  `zcode/dashboard-evidence-and-filters`: commits `78f68ac` (backend R1/R2/R4 + docs/tests) and
+  `22439a7` (web UI R1–R4 + UI contract tests), rebased cleanly onto `origin/main` `cc9ea78`
+  (no conflicts; originally `5646606`/`9eb849b` on base `e5fcefa`). Branch left local, not
+  pushed, not merged; hub row untouched (lead owns transitions/landing).
+  - **R1:** `PlanDescription` deterministic fallback (Summary → Decision "What this changes"
+    paragraph → Goal → non-heading body; markdown stripped, ≤240 chars, explicit >240 refused
+    422/MCP error, never truncated) + explicit-description validation on REST `POST /plans`,
+    MCP `submit_plan`, UI submit dialog, and spoke-routed submits. `plans.description` +
+    `worker_plans.description` (SQLite `0013_PlanDescription`, PG `0011_PlanDescription`),
+    `SetDescriptionIfEmptyAsync` compare-and-set so re-index/backfill never overwrite explicit
+    values; idempotent startup `PlanService.BackfillDescriptionsAsync` fills pre-existing empty
+    rows from their files. Exposed in `GET /plans`, `GET /plans/{id}`, `/overview`, `/dashboard`
+    cards, MCP `list_plans`/`get_overview`/`read_plan`/`submit_plan`, and through
+    `SpokeSnapshotBuilder` → `WorkerPlanRow` → `worker_plans` → `FleetService` projection
+    (round-trip tested).
+  - **R2:** `feature_writeups.plan_id` + `how_to_view` (SQLite `0014_FeatureWriteupLinks`, PG
+    `0012_FeatureWriteupLinks`), store/interface fields and list-by-plan/unlinked/link-if-empty
+    methods. `POST /api/feature-writeups` and MCP `feature_writeup_record` accept optional
+    `planId` (validated against hub plans AND spoke projections; unknown → 422/`ok:false`) and
+    `howToView` (≤400 chars); `GET /api/feature-writeups/{id}`, `/unseen`, `/api/feature-writeups/plan/{planId}`
+    and MCP `feature_writeup_list_unseen` return both; `GET /plans/{id}` returns `writeups`
+    and MCP `read_plan` carries them. Drawer has an **Evidence** tab (for
+    implemented/verifying/verified/done): linked write-ups with title/body/How-to-view +
+    video/write-up/What's-new links, checked-steps summary, status-history timeline;
+    non-terminal plans show a one-line "Not finished yet". Topbar **What's new** links
+    `/summary`; Recently finished header carries the evidence hint.
+  - **R2 backfill decisions (preview against live hub read-only on 2026-12-26; 18 existing
+    write-ups, 404 plans):** 9 unambiguous matches (`plan-ledger-reconcile`,
+    `agent-hq-phone-layout`, `qa-manage-users-flag`, `activity-dashboard`,
+    `settings-keyword-search`, `qa-chat-attachment-upload`, `in-app-problem-guides`,
+    `calendar-plugin`, `feature-summary-page`). **Unresolved, left unlinked (not guessed): 9** —
+    ambiguous: "Agent HQ's board is readable and the Build panel tells the truth", "Recordings
+    can be stopped or cancelled from the list", "Live and Music links stay on NASTV", "Metadata
+    settings now shows every field on one page", "Finished recordings play from the Recordings
+    page", "Music Play follows the current speaker", "Decode mode moves to Known Devices",
+    "Recordings list only items that still have a file"; unmatched: "Search waits for three
+    characters". `FeatureWriteupService.BackfillPlanLinksAsync` runs idempotently at hub
+    startup after migrations and logs `scanned/linked/ambiguous/unmatched` plus each unresolved
+    title/candidate list; re-running changes nothing. (Preview used the final matcher; live
+    counts may shift if new write-ups/plans arrive before deploy.)
+  - **R3:** `#filter-status` select replaced by an accessible button + checkbox popover
+    (`#status-filter-btn`/`#status-filter-menu`), lifecycle order (all `PlanStatusCodes`
+    codes + unknown statuses under Other), All/Active shortcuts, empty selection = All, Active
+    = all except done/abandoned/deferred/cancelled (case-insensitive), persisted as a JSON
+    array in `localStorage` under `agenthq.statusFilter`, click-outside/Escape close, focus
+    preserved while toggling, composes AND with Ready/Blocked/Now/repo/search in the Table and
+    filters Board lanes + Attention strip with counts/label matching the filter. Pure helper
+    functions are marked `STATUS_FILTER_HELPERS_BEGIN/END` in `app.js` and asserted in Node by
+    `WebUiContractTests` (plus source/defaults/persistence contract checks).
+  - **R4:** `PlanBoard.DefaultFinishedMinutes = 30` (min 1, max 10080), `Build` takes
+    `finishedMinutes` with inclusive cutoff `now.AddMinutes(-finishedMinutes)` (29:59 in, 30:00
+    in, 30:01 out), legacy `windowDays` only feeds `FinishedInWindow` count; `GET /dashboard`
+    takes `finishedMinutes` default 30 clamped 1..10080 plus deprecated `windowDays` (valid
+    1..365 → 400 out of range) for `finishedInWindow`; MCP `get_dashboard` gains optional
+    `finishedMinutes` default 30 and keeps `windowDays` deprecated, both optional to avoid
+    breaking existing callers; Table stays full history; Board lane/header/summary use
+    `last 30 min` and count.
+  - **Tests:** new `DashboardEvidenceAndFiltersTests` (4 pure + 5 host) and PG coverage
+    `ActivityDashboardPgTests.Description_And_Writeup_Links_Persist_On_Postgres`; updated
+    `PlanBoardTests`, `ActivityDashboardTests`, `WebUiContractTests`,
+    `ActivityDashboardPgTests`. `node --check src/AgentHQ.Api/wwwroot/app.js` clean.
+    `scripts/test.sh` full suite: **444 passed, 1 failed, 4 skipped of 449** (all three runs);
+    each run's sole failure was one of the known pre-existing timing flakes under parallel load
+    — `SpokeE2eTests.Routed_command_claims_on_sse_even_when_heartbeat_is_long` (~5.0 s cap) on
+    the pre-rebase runs and `RegistrationGapTests.WatcherAdoptsFileUnderDoneDirectoryAsDone`
+    (15 s) on the post-rebase run — and isolated re-runs of both classes passed **16/16**. Web
+    UI contract + phone scroll classes after the final focus tweak: 18/18 passed. No new
+    skips (only the 4 env-gated LiveSmokeTests).
+  - **Not done by implementation worker (by instruction):** no push/merge/deploy; live browser
+    DOM+screenshot proof (R3 Active filter persistence/composition, drawer Evidence with live
+    linked write-up/video, 30-minute lane, MCP `finishedMinutes` probe) and the post-landing
+    feature write-up + short recording remain lead-owned after landing. Hub row status left
+    unchanged. No known feature-specific open problems; live backfill unresolved titles are
+    listed above for the lead's review.
