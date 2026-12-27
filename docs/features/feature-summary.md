@@ -24,12 +24,17 @@ House words match the NASTV plan `feature-summary-page`: **recorded**, **publish
 | `POST /api/feature-writeups/{id}/video` | Stream the demo onto disk. Cap **512 MiB**. |
 | `POST /api/feature-writeups/{id}/publish` | Requires title, body, and a stored video. Also notifies. |
 | `POST /api/feature-writeups/{id}/notify` | Stamps `notified_at` and returns the generated link. Mail is optional and is not required. |
+| `PATCH /api/feature-writeups/{id}/link` | Admin: link an existing write-up (`planId`, `howToView`; same auth as POST). Empty/omitted `planId` leaves an existing link untouched; unknown plan `422`; `howToView=""` clears; idempotent; logs the change; returns the updated row. |
 | `GET /api/feature-writeups/unseen` | Unseen published items. Listing does **not** mark seen. Items include `planId` + `howToView`. |
 | `GET /api/feature-writeups/plan/{planId}` | Write-ups linked to one plan — completion evidence for its drawer Evidence tab. |
 
-MCP twins: `feature_writeup_record`, `feature_writeup_publish`, `feature_writeup_list_unseen`.
+MCP twins: `feature_writeup_record`, `feature_writeup_publish`, `feature_writeup_list_unseen`,
+`feature_writeup_link`.
 Pass `""` for unused string arguments; `feature_writeup_record` accepts optional `planId` and
 `howToView` (omitted/`null` means not supplied) and `feature_writeup_list_unseen` returns both.
+`feature_writeup_link` takes `id`, `planId`, `howToView`: `planId=""` keeps an existing link (never
+clears it), `howToView=""` clears the line, and both are validated like record (unknown plan or
+over-long howToView refused).
 
 Completion evidence: a write-up linked to a plan (via `planId`) appears in that plan's
 **Evidence** drawer tab (title, body, How to view, video/summary links, checked steps and status

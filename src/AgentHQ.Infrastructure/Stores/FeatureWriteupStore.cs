@@ -145,4 +145,12 @@ public sealed class FeatureWriteupStore : IFeatureWriteupStore
             new { id, planId });
         return updated > 0;
     }
+
+    public async Task UpdateLinkAsync(string id, string? planId, string? howToView)
+    {
+        await using var conn = _db.Open();
+        await conn.ExecuteAsync(
+            "UPDATE feature_writeups SET plan_id = @planId, how_to_view = @howToView WHERE id = @id",
+            new { id, planId, howToView });
+    }
 }

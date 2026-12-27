@@ -88,6 +88,7 @@ Obtain `<token>` from `POST /auth/login`. Anonymous MCP off loopback is `401`. S
 | `feature_writeup_record` | Record a short user-perspective write-up. Does not publish. Pass `""` for unused `createdBy`; optional `planId` links the write-up to its completion-evidence plan (an unknown planId is refused) and optional `howToView` is the operator's how-to-view line (≤ 400 chars). Omitted/`null` means not supplied |
 | `feature_writeup_publish` | Publish a recorded write-up (video required). Notifies and returns the generated `/summary` link |
 | `feature_writeup_list_unseen` | Unseen published write-ups for an HQ username. Pass `""` for the signed-in account. Listing does not mark seen. Items include `planId` and `howToView` |
+| `feature_writeup_link` | Admin: link an existing write-up to its completion-evidence plan and/or set its how-to-view line (`id`, `planId`, `howToView`; pass `""` for unused). Non-empty `planId` must match a known hub or spoke plan; `""` leaves an existing link untouched (never clears it). `howToView` ≤ 400 chars; `""` clears the line. Idempotent, logs the change, returns the updated row |
 
 `list_plans` and `list_lessons` are on the tool list; prefer `get_overview` plus `read_plan` when
 you need a reliable picture.
@@ -145,7 +146,8 @@ the handler runs: `list_plans` `ready`/`blocked` (JSON booleans or `"true"`/`"fa
 means the default; `long.MinValue` is also the documented default sentinel), `submit_plan`
 `description` (string; omitted/`null`/`""` derives the fallback), and `feature_writeup_record`
 `planId`/`howToView` (string; omitted/`null`/`""` means not supplied). Invalid types/values return
-the tool's error object without throwing. All other arguments stay required with empty-string /
+the tool's error object without throwing. `feature_writeup_link` takes all three strings required
+with `""` sentinels: `planId=""` keeps the existing link; `howToView=""` clears the line. All other arguments stay required with empty-string /
 `long.MinValue` sentinels.
 
 ## The orientation rhythm

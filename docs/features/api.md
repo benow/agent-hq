@@ -405,7 +405,10 @@ Andy's digest lives at `GET /summary` (own HTML, not the plan board). REST twins
 /api/feature-writeups` and `feature_writeup_record` accept optional `planId` (must match a known
 hub or spoke-projected plan; `422` otherwise) and `howToView` (≤ 400 chars); list responses
 carry both fields, and `GET /api/feature-writeups/plan/{planId}` returns the write-ups linked to
-one plan for its Evidence tab. Full contract: [Feature summary](feature-summary.md).
+one plan for its Evidence tab. `PATCH /api/feature-writeups/{id}/link` (same auth as POST; MCP
+`feature_writeup_link`) links an existing write-up and/or sets `howToView` — empty/omitted `planId`
+keeps an existing link, `howToView=""` clears it, unknown plan `422`, missing id `404`. Full
+contract: [Feature summary](feature-summary.md).
 
 ## Web UI
 

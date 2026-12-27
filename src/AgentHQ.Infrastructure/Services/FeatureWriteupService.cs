@@ -80,6 +80,45 @@ public sealed class FeatureWriteupService
         return row;
     }
 
+    /// <summary>Admin link: set/update an existing write-up's plan id and/or how-to-view line.
+    /// An empty/null planId leaves any existing link untouched (never clears it); a non-empty
+    /// planId must match a known hub or spoke plan. A null howToView leaves the line untouched;
+    /// an empty/whitespace howToView clears it to null; otherwise it is trimmed and ≤ 400 chars.
+    /// Repeating the same values is a no-op (no write). Logs the actor and change.</summary>
+    public async Task<FeatureWriteupRow> LinkAsync(string id, string? planId, string? howToView,
+        string? actor = null)
+    {
+        var row = await RequireAsync(id);
+        var proposedPlanId = row.PlanId;
+        if (!string.IsNullOrWhiteSpace(planId))
+        {
+            proposedPlanId = planId.Trim();
+            if (!await PlanExistsAsync(proposedPlanId))
+                throw new ArgumentException($"planId '{proposedPlanId}' does not match a known plan");
+        }
+        var proposedHowToView = row.HowToView;
+        if (howToView is not null)
+        {
+            proposedHowToView = string.IsNullOrWhiteSpace(howToView) ? null : howToView.Trim();
+            if (proposedHowToView is not null && proposedHowToView.Length > MaxHowToViewChars)
+                throw new ArgumentException($"howToView must be at most {MaxHowToViewChars} characters");
+        }
+        if (string.Equals(row.PlanId, proposedPlanId, StringComparison.Ordinal) &&
+            string.Equals(row.HowToView, proposedHowToView, StringComparison.Ordinal))
+        {
+            _logger.Information(
+                "feature write-up link unchanged id={Id} planId={PlanId} howToView={HasHowToView} by={Actor} (idempotent)",
+                row.Id, row.PlanId, row.HowToView is not null, actor);
+            return row;
+        }
+        await _store.UpdateLinkAsync(row.Id, proposedPlanId, proposedHowToView);
+        var updated = (await _store.GetAsync(row.Id))!;
+        _logger.Information(
+            "feature write-up link updated id={Id} oldPlanId={OldPlanId} newPlanId={NewPlanId} oldHowToView={OldHasHowToView} newHowToView={NewHasHowToView} by={Actor}",
+            row.Id, row.PlanId, updated.PlanId, row.HowToView is not null, updated.HowToView is not null, actor);
+        return updated;
+    }
+
     private async Task<bool> PlanExistsAsync(string planId)
     {
         if (await _plans.GetAsync(planId) is not null) return true;

@@ -18,6 +18,7 @@ public static class FeatureWriteupEndpoints
         app.MapGet("/api/feature-writeups/plan/{planId}", ListForPlanAsync);
         app.MapGet("/api/feature-writeups/{id}", GetOneAsync);
         app.MapPost("/api/feature-writeups", RecordAsync);
+        app.MapPatch("/api/feature-writeups/{id}/link", LinkAsync);
         app.MapPost("/api/feature-writeups/{id}/video", UploadVideoAsync);
         app.MapPost("/api/feature-writeups/{id}/publish", PublishAsync);
         app.MapPost("/api/feature-writeups/{id}/notify", NotifyAsync);
@@ -106,6 +107,47 @@ public static class FeatureWriteupEndpoints
                 ok = true, id = row.Id, recordedAt = row.RecordedAt,
                 planId = row.PlanId, howToView = row.HowToView
             });
+        }
+        catch (ArgumentException ex)
+        {
+            return Results.Json(new { ok = false, error = ex.Message }, statusCode: 422);
+        }
+    }
+
+    private static async Task<IResult> LinkAsync(HttpContext ctx, FeatureWriteupService svc, string id)
+    {
+        if (!CanPublish(ctx)) return Results.Json(new { ok = false, error = "forbidden" }, statusCode: 403);
+        LinkRequest? body;
+        try
+        {
+            body = await ctx.Request.ReadFromJsonAsync<LinkRequest>();
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return Results.Json(new { ok = false, error = "invalid JSON body" }, statusCode: 400);
+        }
+        try
+        {
+            // Absent planId (null) or "" leaves any existing link untouched; non-empty must exist.
+            // Absent/null howToView leaves the line untouched; "" clears it.
+            var row = await svc.LinkAsync(id, body?.PlanId, body?.HowToView, Username(ctx));
+            return Results.Json(new
+            {
+                ok = true,
+                id = row.Id,
+                title = row.Title,
+                body = row.Body,
+                recordedAt = row.RecordedAt,
+                publishedAt = row.PublishedAt,
+                notifiedAt = row.NotifiedAt,
+                createdBy = row.CreatedBy,
+                planId = row.PlanId,
+                howToView = row.HowToView
+            });
+        }
+        catch (KeyNotFoundException)
+        {
+            return Results.Json(new { ok = false, error = "not found" }, statusCode: 404);
         }
         catch (ArgumentException ex)
         {
@@ -294,4 +336,5 @@ public static class FeatureWriteupEndpoints
     }
 
     private sealed record RecordRequest(string? Title, string? Body, string? PlanId, string? HowToView);
+    private sealed record LinkRequest(string? PlanId, string? HowToView);
 }

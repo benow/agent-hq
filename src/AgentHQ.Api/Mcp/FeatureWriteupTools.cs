@@ -35,6 +35,38 @@ public static class FeatureWriteupTools
         }
     }
 
+    [McpServerTool, Description("Admin: link an existing feature write-up to its completion-evidence plan and/or set its how-to-view line (≤400 chars). Pass \"\" for planId to leave any existing link untouched (never clears it); a non-empty planId must match a known plan. Pass \"\" for howToView to clear the line. Idempotent; logs the change and returns the updated row.")]
+    public static async Task<object> FeatureWriteupLink(string id, string planId, string howToView,
+        FeatureWriteupService svc, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
+    {
+        try
+        {
+            var row = await svc.LinkAsync(id, string.IsNullOrWhiteSpace(planId) ? null : planId,
+                howToView ?? "", Username(accessor));
+            return new
+            {
+                ok = true,
+                id = row.Id,
+                title = row.Title,
+                body = row.Body,
+                recordedAt = row.RecordedAt,
+                publishedAt = row.PublishedAt,
+                notifiedAt = row.NotifiedAt,
+                createdBy = row.CreatedBy,
+                planId = row.PlanId,
+                howToView = row.HowToView
+            };
+        }
+        catch (KeyNotFoundException)
+        {
+            return new { ok = false, error = "not found" };
+        }
+        catch (ArgumentException ex)
+        {
+            return new { ok = false, error = ex.Message };
+        }
+    }
+
     [McpServerTool, Description("Publish a recorded write-up onto Andy's summary page. Requires a stored video. Also notifies: stamps notified_at and returns the generated date-range link. Mail is optional and is not sent here.")]
     public static async Task<object> FeatureWriteupPublish(string id, FeatureWriteupService svc)
     {

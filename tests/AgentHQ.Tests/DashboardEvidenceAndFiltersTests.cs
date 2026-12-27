@@ -438,6 +438,129 @@ public class DashboardEvidenceAndFiltersTests(EvidenceApp app) : IClassFixture<E
     }
 
     [Fact]
+    public async Task Writeup_Link_Admin_Path_Validates_Updates_Idempotently_And_RoundTrips_Rest_Mcp()
+    {
+        var repoId = await NewQuietRepoAsync();
+        var planA = (await SubmitAsync(repoId, "link target alpha")).GetProperty("id").GetString()!;
+        var planB = (await SubmitAsync(repoId, "link target beta")).GetProperty("id").GetString()!;
+
+        var recorded = await app.Client.PostAsJsonAsync("/api/feature-writeups", new
+        {
+            title = "Unlinked write-up", body = "Recorded before its plan link is known."
+        });
+        recorded.EnsureSuccessStatusCode();
+        var writeupId = (await recorded.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+
+        // Link to plan A with a howToView line.
+        var linked = await app.Client.PatchAsJsonAsync($"/api/feature-writeups/{writeupId}/link", new
+        {
+            planId = planA, howToView = "  First how-to line.  "
+        });
+        Assert.Equal(HttpStatusCode.OK, linked.StatusCode);
+        var linkedBody = await linked.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(linkedBody.GetProperty("ok").GetBoolean());
+        Assert.Equal(writeupId, linkedBody.GetProperty("id").GetString());
+        Assert.Equal(planA, linkedBody.GetProperty("planId").GetString());
+        Assert.Equal("First how-to line.", linkedBody.GetProperty("howToView").GetString());
+        Assert.Equal("Unlinked write-up", linkedBody.GetProperty("title").GetString());
+
+        // GET round-trip and plan detail exposure.
+        var one = await app.Client.GetFromJsonAsync<JsonElement>($"/api/feature-writeups/{writeupId}");
+        Assert.Equal(planA, one.GetProperty("planId").GetString());
+        Assert.Equal("First how-to line.", one.GetProperty("howToView").GetString());
+        var detailA = await app.GetPlanAsync(planA);
+        Assert.Contains(detailA.GetProperty("writeups").EnumerateArray(),
+            w => w.GetProperty("id").GetString() == writeupId);
+
+        // Idempotent re-link of identical values returns the same row (no change).
+        var again = await app.Client.PatchAsJsonAsync($"/api/feature-writeups/{writeupId}/link", new
+        {
+            planId = planA, howToView = "First how-to line."
+        });
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        var againBody = await again.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(planA, againBody.GetProperty("planId").GetString());
+        Assert.Equal("First how-to line.", againBody.GetProperty("howToView").GetString());
+
+        // Omitted/empty planId leaves the existing link untouched; "" howToView clears the line.
+        var cleared = await app.Client.PatchAsJsonAsync($"/api/feature-writeups/{writeupId}/link", new
+        {
+            planId = "", howToView = ""
+        });
+        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
+        var clearedBody = await cleared.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(planA, clearedBody.GetProperty("planId").GetString());
+        Assert.False(clearedBody.TryGetProperty("howToView", out var clearedHow) &&
+                     clearedHow.ValueKind != JsonValueKind.Null);
+
+        // Re-link to plan B with a new line: moves off plan A onto plan B.
+        var moved = await app.Client.PatchAsJsonAsync($"/api/feature-writeups/{writeupId}/link", new
+        {
+            planId = planB, howToView = "Second line."
+        });
+        Assert.Equal(HttpStatusCode.OK, moved.StatusCode);
+        var movedBody = await moved.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(planB, movedBody.GetProperty("planId").GetString());
+        Assert.Equal("Second line.", movedBody.GetProperty("howToView").GetString());
+        Assert.DoesNotContain((await app.GetPlanAsync(planA)).GetProperty("writeups").EnumerateArray(),
+            w => w.GetProperty("id").GetString() == writeupId);
+        Assert.Contains((await app.GetPlanAsync(planB)).GetProperty("writeups").EnumerateArray(),
+            w => w.GetProperty("id").GetString() == writeupId);
+
+        // Validation: unknown plan 422 with a clear error, over-long howToView 422, unknown id 404.
+        var badPlan = await app.Client.PatchAsJsonAsync($"/api/feature-writeups/{writeupId}/link", new
+        {
+            planId = "no-such-plan", howToView = "x"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, badPlan.StatusCode);
+        var badPlanBody = await badPlan.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("does not match a known plan", badPlanBody.GetProperty("error").GetString());
+        var badHow = await app.Client.PatchAsJsonAsync($"/api/feature-writeups/{writeupId}/link", new
+        {
+            planId = planB, howToView = new string('z', FeatureWriteupService.MaxHowToViewChars + 1)
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, badHow.StatusCode);
+        Assert.Contains("400", (await badHow.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        var missing = await app.Client.PatchAsJsonAsync($"/api/feature-writeups/{Guid.NewGuid():D}/link", new
+        {
+            planId = planB, howToView = "x"
+        });
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+
+        // MCP surface: feature_writeup_link links, refuses unknown plans, enforces length.
+        var mcpWriteup = await app.Client.PostAsJsonAsync("/api/feature-writeups", new
+        {
+            title = "MCP link target", body = "Linked via feature_writeup_link."
+        });
+        mcpWriteup.EnsureSuccessStatusCode();
+        var mcpId = (await mcpWriteup.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+        await using var client = await ConnectMcpAsync();
+        var mcpLinked = await client.CallToolAsync("feature_writeup_link", new Dictionary<string, object?>
+        {
+            ["id"] = mcpId, ["planId"] = planA, ["howToView"] = "From MCP"
+        });
+        using var mdoc = JsonDocument.Parse(McpText(mcpLinked));
+        Assert.True(mdoc.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Equal(planA, mdoc.RootElement.GetProperty("planId").GetString());
+        Assert.Equal("From MCP", mdoc.RootElement.GetProperty("howToView").GetString());
+        var mcpBad = await client.CallToolAsync("feature_writeup_link", new Dictionary<string, object?>
+        {
+            ["id"] = mcpId, ["planId"] = "nope", ["howToView"] = ""
+        });
+        using var mbad = JsonDocument.Parse(McpText(mcpBad));
+        Assert.False(mbad.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Contains("does not match a known plan", mbad.RootElement.GetProperty("error").GetString());
+        var mcpTooLong = await client.CallToolAsync("feature_writeup_link", new Dictionary<string, object?>
+        {
+            ["id"] = mcpId, ["planId"] = planA,
+            ["howToView"] = new string('z', FeatureWriteupService.MaxHowToViewChars + 1)
+        });
+        using var mlong = JsonDocument.Parse(McpText(mcpTooLong));
+        Assert.False(mlong.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Contains("400", mlong.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
     public async Task Writeup_Backfill_Links_Unambiguous_And_Is_Idempotent()
     {
         var repoId = await NewQuietRepoAsync();

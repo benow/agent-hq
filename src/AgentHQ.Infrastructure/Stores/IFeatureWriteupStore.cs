@@ -37,4 +37,6 @@ public interface IFeatureWriteupStore
     Task<IReadOnlyList<FeatureWriteupRow>> ListUnlinkedAsync();
     /// <summary>Backfill link: sets plan_id only while it is empty/null (idempotent).</summary>
     Task<bool> SetPlanLinkIfEmptyAsync(string id, string planId);
+    /// <summary>Admin link: sets plan_id and how_to_view to the supplied values (null clears how_to_view, never plan_id).</summary>
+    Task UpdateLinkAsync(string id, string? planId, string? howToView);
 }
