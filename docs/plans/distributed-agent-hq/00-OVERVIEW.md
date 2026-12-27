@@ -101,7 +101,7 @@ topology; it is the rollback.
 | Part | File | Gate | Depends on |
 |---|---|---|---|
 | 1 — Hub runtime: container + Postgres | [01-hub-runtime.md](../done/01-hub-runtime.md) | hub serves identically from a container on builds (loopback) | — |
-| 2 — Auth: identities and access points | [02-auth.md](02-auth.md) | headless MCP round trip; anonymous LAN request refused | 1 (parallel build; lands before any non-loopback bind) |
+| 2 — Auth: identities and access points | [02-auth.md](../done/02-auth.md) | headless MCP round trip; anonymous LAN request refused | 1 (parallel build; lands before any non-loopback bind) |
 | 3 — Wire contract + `AgentHQ.Client` | [03-contract.md](03-contract.md) | contract conformance round-trip incl. no-loss/no-dup | 1 |
 | 4 — The spoke (ZCode first) | [04-spoke.md](04-spoke.md) | replication + offline drain + local-first commands green in E2E | 3 |
 | 5 — Build spoke (build integration) | [05-build-spoke.md](05-build-spoke.md) | CI events flow via the spoke; health + runs visible at the hub | 4 (spoke host, not its ZCode module) |
