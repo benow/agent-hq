@@ -231,3 +231,17 @@ name…", "recording of the implementation… how to view/demonstrate", "a filte
     proposed short lines for the 16 older write-ups grounded in their bodies/routes); note on
     source and uncertain entries at `~/.nastv/feature-captures/backfill-note.md`. No calls were
     run against the live hub.
+
+### 2026-12-27 — landing follow-up: CI timing-flake bound (lead)
+
+- Push `59f26c3` triggered agent-hq deploy run **52036348479**; both attempts failed only
+  `SpokeE2eTests.Routed_command_claims_on_sse_even_when_heartbeat_is_long` (claim executed in
+  7096 ms then 5242 ms vs the test's 5000 ms cap; 445 passed / 1 failed / 4 skipped; the same
+  test passed isolated locally in 4 s). The builds host was at load ~17 (QA holding three UAT
+  stacks); the regression this test guards is waiting for the **10-minute** heartbeat, so a 20 s
+  bound still proves SSE reactivity. Widened the cap to 20 s (wait 30 s) and the done-directory
+  watcher adoption wait from 15 s to 30 s (it flaked once locally under parallel load). This is
+  the known timing-flake class (SpokeE2e / RegistrationGap), not a product regression; recorded
+  here so the landing evidence is honest. Hub deploy did not run on the red run; the laptop
+  spoke had already switched to `59f26c3` and is healthy (new code).
+

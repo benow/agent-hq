@@ -174,7 +174,7 @@ public class RegistrationGapTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         {
             var row = await PlanBySlugAsync("finished-elsewhere");
             return row is not null && row.Status == "done";
-        }, 15000), "the done/ file to adopt with status done");
+        }, 30000), "the done/ file to adopt with status done");
     }
 
     [Fact]

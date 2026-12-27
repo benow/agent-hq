@@ -297,9 +297,12 @@ public class SpokeE2eTests : IClassFixture<SpokeE2eFixture>
                 }, Json));
 
             var plans = spoke.Get<IPlanStore>();
+            // The regression this guards is waiting for the heartbeat (10 minutes here). A loaded
+            // CI host can push the SSE round-trip past 5 s (observed 5.2-7.1 s at load ~17 while UAT
+            // stacks run), so the bound is 20 s — still two orders of magnitude below the heartbeat.
             await WaitForAsync(async () => (await plans.GetAsync(spokePlan.Id))!.Status == "refining",
-                "the routed command to execute on the long-heartbeat spoke", seconds: 8);
-            Assert.True(clock.ElapsedMilliseconds < 5000,
+                "the routed command to execute on the long-heartbeat spoke", seconds: 30);
+            Assert.True(clock.ElapsedMilliseconds < 20000,
                 $"command executed in {clock.ElapsedMilliseconds} ms — SSE claim still waits on the heartbeat");
         }
         finally { await CleanupAsync(pair); }
