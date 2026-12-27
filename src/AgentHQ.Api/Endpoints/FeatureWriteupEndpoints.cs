@@ -15,6 +15,7 @@ public static class FeatureWriteupEndpoints
         app.MapGet("/summary/{id}", RenderItemAsync);
         app.MapGet("/api/feature-writeups", ListRangeAsync);
         app.MapGet("/api/feature-writeups/unseen", ListUnseenAsync);
+        app.MapGet("/api/feature-writeups/plan/{planId}", ListForPlanAsync);
         app.MapGet("/api/feature-writeups/{id}", GetOneAsync);
         app.MapPost("/api/feature-writeups", RecordAsync);
         app.MapPost("/api/feature-writeups/{id}/video", UploadVideoAsync);
@@ -98,13 +99,25 @@ public static class FeatureWriteupEndpoints
         var body = await ctx.Request.ReadFromJsonAsync<RecordRequest>();
         try
         {
-            var row = await svc.RecordAsync(body?.Title ?? "", body?.Body ?? "", Username(ctx));
-            return Results.Json(new { ok = true, id = row.Id, recordedAt = row.RecordedAt });
+            var row = await svc.RecordAsync(body?.Title ?? "", body?.Body ?? "", Username(ctx),
+                body?.PlanId, body?.HowToView);
+            return Results.Json(new
+            {
+                ok = true, id = row.Id, recordedAt = row.RecordedAt,
+                planId = row.PlanId, howToView = row.HowToView
+            });
         }
         catch (ArgumentException ex)
         {
             return Results.Json(new { ok = false, error = ex.Message }, statusCode: 422);
         }
+    }
+
+    private static async Task<IResult> ListForPlanAsync(HttpContext ctx, FeatureWriteupService svc, string planId)
+    {
+        if (!CanReadDigest(ctx)) return Results.Json(new { ok = false, error = "forbidden" }, statusCode: 403);
+        var items = await svc.ListByPlanAsync(planId);
+        return Results.Json(new { planId, items });
     }
 
     private static async Task<IResult> UploadVideoAsync(HttpContext ctx, FeatureWriteupService svc, string id)
@@ -245,6 +258,8 @@ public static class FeatureWriteupEndpoints
                 .Append(WebUtility.HtmlEncode(item.Title)).Append("</a></h2>");
             sb.Append("<p class=\"date\">").Append(WebUtility.HtmlEncode(item.PublishedDate ?? "")).Append("</p>");
             sb.Append("<p class=\"body\">").Append(WebUtility.HtmlEncode(item.Body)).Append("</p>");
+            if (!string.IsNullOrEmpty(item.HowToView))
+                sb.Append("<p class=\"howto\">How to view: ").Append(WebUtility.HtmlEncode(item.HowToView)).Append("</p>");
             if (!string.IsNullOrEmpty(item.VideoUrl))
             {
                 sb.Append("<video playsinline controls preload=\"metadata\" src=\"")
@@ -267,6 +282,8 @@ public static class FeatureWriteupEndpoints
         sb.Append("<article class=\"item\"><h1>").Append(WebUtility.HtmlEncode(item.Title)).Append("</h1>");
         sb.Append("<p class=\"date\">").Append(WebUtility.HtmlEncode(item.PublishedDate ?? "")).Append("</p>");
         sb.Append("<p class=\"body\">").Append(WebUtility.HtmlEncode(item.Body)).Append("</p>");
+        if (!string.IsNullOrEmpty(item.HowToView))
+            sb.Append("<p class=\"howto\">How to view: ").Append(WebUtility.HtmlEncode(item.HowToView)).Append("</p>");
         if (!string.IsNullOrEmpty(item.VideoUrl))
         {
             sb.Append("<video playsinline controls preload=\"metadata\" src=\"")
@@ -276,5 +293,5 @@ public static class FeatureWriteupEndpoints
         return sb.ToString();
     }
 
-    private sealed record RecordRequest(string? Title, string? Body);
+    private sealed record RecordRequest(string? Title, string? Body, string? PlanId, string? HowToView);
 }

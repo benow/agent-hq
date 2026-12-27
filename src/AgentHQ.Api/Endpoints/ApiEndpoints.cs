@@ -28,16 +28,16 @@ public static class ApiEndpoints
             if (rows.Count == 0) continue;
             byStatus[status] = rows.Select(p => new
             {
-                p.Id, p.Slug, p.Name, priority = p.Priority,
+                p.Id, p.Slug, p.Name, description = p.Description ?? "", priority = p.Priority,
                 blocked = p.IsBlockedBool, blockedReason = p.BlockedReason,
                 progress = new { checkedCount = p.Checked, total = p.Total },
                 session = p.SessionExternalId
             }).ToList();
         }
         var blocked = (await plans.ListAsync()).Where(p => p.IsBlockedBool)
-            .Select(p => new { p.Id, p.Slug, reason = p.BlockedReason, status = p.Status }).ToList();
+            .Select(p => new { p.Id, p.Slug, description = p.Description ?? "", reason = p.BlockedReason, status = p.Status }).ToList();
         var verificationQueue = (await plans.ListAsync(status: "implemented"))
-            .Select(p => new { p.Id, p.Slug, implementedBy = p.ImplementedBySessionId }).ToList();
+            .Select(p => new { p.Id, p.Slug, description = p.Description ?? "", implementedBy = p.ImplementedBySessionId }).ToList();
         // The fleet's motion: spoke session projections joined with the hub's own, the
         // worker named so "who's working on what, since when" is one glance.
         var spokeSessions = new List<(string ExternalId, string Title, string Worker, string Repository,
@@ -76,7 +76,7 @@ public static class ApiEndpoints
                 workerId = w.Id, name = w.Name, online = WorkerService.IsOnline(w),
                 plans = wPlans.Select(p => new
                 {
-                    p.Id, p.Slug, p.Name, status = p.Status, priority = p.Priority,
+                    p.Id, p.Slug, p.Name, description = p.Description ?? "", status = p.Status, priority = p.Priority,
                     blocked = p.IsBlocked != 0, blockedReason = p.BlockedReason,
                     progress = new { checkedCount = p.Checked, total = p.Total },
                     repository = claims.FirstOrDefault(c =>
@@ -212,7 +212,8 @@ public static class ApiEndpoints
         {
             // One path for REST and MCP: hub-local write/adopt or downward routing to the
             // owning spoke (the tree lives there). Status-code semantics live in FleetService.
-            var outcome = await fleet.SubmitAsync(req.Repo ?? "", req.Name, req.Markdown, req.Slug, req.FilePath);
+            var outcome = await fleet.SubmitAsync(req.Repo ?? "", req.Name, req.Markdown, req.Slug,
+                req.FilePath, description: req.Description);
             if (!outcome.Ok)
                 return outcome.StatusCode == 422
                     ? Results.Json(new { ok = false, error = outcome.Error, detail = outcome.Detail }, statusCode: 422)
@@ -225,11 +226,13 @@ public static class ApiEndpoints
             var plan = outcome.Plan!;
             if (outcome.Adopted)
                 return Results.Json(
-                    new { plan.Id, plan.Slug, plan.Status, adopted = true, existing = outcome.Existing,
+                    new { plan.Id, plan.Slug, plan.Status, description = plan.Description ?? "",
+                        adopted = true, existing = outcome.Existing,
                         warnings = outcome.Warnings, file = plan.FilePath },
                     statusCode: outcome.StatusCode);
             return Results.Created($"/plans/{plan.Id}",
-                new { plan.Id, plan.Slug, plan.Status, warnings = outcome.Warnings, file = plan.FilePath });
+                new { plan.Id, plan.Slug, plan.Status, description = plan.Description ?? "",
+                    warnings = outcome.Warnings, file = plan.FilePath });
         });
 
         app.MapGet("/plans", async (string? repo, string? status, bool? ready, bool? blocked, bool? now,
@@ -238,7 +241,7 @@ public static class ApiEndpoints
             var rows = await fleet.ListPlansAsync(repo, status, ready, blocked, now);
             return Results.Json(rows.Select(p => new
             {
-                p.Id, p.Slug, p.Name, p.Status, priority = p.Priority,
+                p.Id, p.Slug, p.Name, p.Description, p.Status, priority = p.Priority,
                 blocked = p.IsBlocked, blockedReason = p.BlockedReason,
                 session = p.SessionExternalId, implementedBy = p.ImplementedBySessionId,
                 progress = new { checkedCount = p.Checked, total = p.Total },
@@ -246,17 +249,20 @@ public static class ApiEndpoints
             }));
         });
 
-        app.MapGet("/plans/{id}", async (string id, FleetService fleet) =>
+        app.MapGet("/plans/{id}", async (string id, FleetService fleet, FeatureWriteupService writeups) =>
         {
             var detail = await fleet.GetPlanAsync(id);
             if (detail is null)
                 return Results.NotFound(new { ok = false, error = "not_found", detail = $"no plan {id}" });
             var plan = detail.Plan;
+            // R2 completion evidence: write-ups linked to this plan (hub-side store, including
+            // spoke-projected plan ids) feed the drawer's Evidence tab.
+            var linkedWriteups = await writeups.ListByPlanAsync(plan.Id);
             // D12: a registration whose file is gone is reported, not thrown. The registration
             // itself is still readable — it names the missing path and the remedy.
             return Results.Json(new
             {
-                plan.Id, plan.Slug, plan.Name, plan.Status, priority = plan.Priority,
+                plan.Id, plan.Slug, plan.Name, plan.Description, plan.Status, priority = plan.Priority,
                 plan.RepositoryId, worker = plan.Worker,
                 blocked = plan.IsBlocked, blockedReason = plan.BlockedReason,
                 session = plan.SessionExternalId, implementedBy = plan.ImplementedBySessionId,
@@ -270,7 +276,8 @@ public static class ApiEndpoints
                     h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId, h.Command,
                     h.GitHead, h.Note, separationOfDutiesWarning = h.SeparationOfDutiesWarning,
                     viaShortcut = h.ViaShortcut, at = h.At
-                })
+                }),
+                writeups = linkedWriteups
             });
         });
 
@@ -608,7 +615,8 @@ public static class ApiEndpoints
     }
 
     public record RegisterRepoRequest(string? RootPath, bool? IsDefault);
-    public record SubmitPlanRequest(string? Repo, string? Name, string? Markdown, string? Slug, string? FilePath);
+    public record SubmitPlanRequest(string? Repo, string? Name, string? Markdown, string? Slug,
+        string? FilePath, string? Description = null);
     public record RepointRequest(string? Path, string? By);
     public record UpdateContentRequest(string? Markdown);
     public record PatchPlanRequest(long? Priority, string? SessionId);

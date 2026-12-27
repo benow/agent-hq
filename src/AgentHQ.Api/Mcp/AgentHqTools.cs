@@ -83,10 +83,13 @@ public static class AgentHqTools
             set.Contains("reasoning"), set.Contains("tool"), set.Contains("steps")));
     }
 
-    [McpServerTool, Description("Submit a plan (markdown shape: the hub writes docs/plans/<slug>.md; for a spoke-owned repository the submit is queued to the owning spoke, which writes and registers the file and returns routed=true + workerId/commandId). Convention sections: Goal, Context, Steps (markdown checkboxes = progress), Dependencies, Verification Criteria, Documentation, Status Log. Draft against list_lessons so past oversight classes are designed out. Returns slug + soft-validation warnings; repo accepts a repository id, root path, or spoke repo name from list_repositories. To register a plan file that already exists on disk (a drafted single file or a multi-file plan's overview), use the hub UI or POST /plans with filePath — the hub adopts it without writing; the MCP tool does not take filePath to keep this call's contract stable.")]
-    public static async Task<object> SubmitPlan(string repo, string name, string markdown, FleetService fleet)
+    [McpServerTool, Description("Submit a plan (markdown shape: the hub writes docs/plans/<slug>.md; for a spoke-owned repository the submit is queued to the owning spoke, which writes and registers the file and returns routed=true + workerId/commandId). Convention sections: Goal, Context, Steps (markdown checkboxes = progress), Dependencies, Verification Criteria, Documentation, Status Log. Draft against list_lessons so past oversight classes are designed out. Optional description = terse one-line plan summary (≤240 chars); pass \"\" or omit to derive it deterministically from the plan's Summary/Decision/Goal section, and a longer value is refused (422-style error). Returns slug, description + soft-validation warnings; repo accepts a repository id, root path, or spoke repo name from list_repositories. To register a plan file that already exists on disk (a drafted single file or a multi-file plan's overview), use the hub UI or POST /plans with filePath — the hub adopts it without writing; the MCP tool does not take filePath to keep this call's contract stable.")]
+    public static async Task<object> SubmitPlan(string repo, string name, string markdown,
+        FleetService fleet, JsonElement? description = null)
     {
-        var outcome = await fleet.SubmitAsync(repo, name, markdown);
+        if (!TryParseOptionalString(description, out var descriptionText))
+            return new { error = "description must be a string" };
+        var outcome = await fleet.SubmitAsync(repo, name, markdown, description: descriptionText);
         if (!outcome.Ok)
             return outcome.Detail is null
                 ? new { error = outcome.Error }
@@ -100,7 +103,7 @@ public static class AgentHqTools
             };
         // Plain names: MCP tool results are serialized by the SDK, not the host's JSON options.
         return new { Id = outcome.Plan!.Id, Slug = outcome.Plan.Slug, Status = outcome.Plan.Status,
-            Warnings = outcome.Warnings };
+            Description = outcome.Plan.Description ?? "", Warnings = outcome.Warnings };
     }
 
     [McpServerTool, Description("List plans across the hub AND its spokes. Filters: repo = repository id, root path, or spoke repo name (pass \"\" for all); status = exact status code or \"\"; ready = true for in_review + not blocked + dependencies verified/done (off when omitted/null or \"\"); blocked = true for the needs-attention queue (off when omitted/null or \"\"). Both filters accept JSON booleans (true/false) and the strings \"true\"/\"false\"/\"\" (\"\" is the sentinel for off); any other value returns an error object.")]
@@ -117,15 +120,15 @@ public static class AgentHqTools
         return rows.Select(PlanRowJson).ToList();
     }
 
-    [McpServerTool, Description("Read a plan (hub-local or spoke-projected): metadata, progress, content, transition history (actors, commands, git heads), dependencies.")]
-    public static async Task<object> ReadPlan(string planId, FleetService fleet)
+    [McpServerTool, Description("Read a plan (hub-local or spoke-projected): metadata (including terse description), progress, content, transition history (actors, commands, git heads), dependencies, and linked feature write-ups (completion evidence: title, body, howToView, videoUrl).")]
+    public static async Task<object> ReadPlan(string planId, FleetService fleet, FeatureWriteupService writeups)
     {
         var detail = await fleet.GetPlanAsync(planId);
         if (detail is null) return new { error = "not found" };
         var plan = detail.Plan;
         return new
         {
-            plan.Id, plan.Slug, plan.Name, plan.Status, priority = plan.Priority,
+            plan.Id, plan.Slug, plan.Name, description = plan.Description, plan.Status, priority = plan.Priority,
             repositoryId = plan.RepositoryId,
             blocked = plan.IsBlocked, blockedReason = plan.BlockedReason,
             session = plan.SessionExternalId, implementedBy = plan.ImplementedBySessionId,
@@ -139,7 +142,8 @@ public static class AgentHqTools
                 h.Note, separationOfDutiesWarning = h.SeparationOfDutiesWarning,
                 viaShortcut = h.ViaShortcut, at = h.At
             }),
-            dependencies = detail.Dependencies.Select(d => new { d.Id, d.Slug, d.Status })
+            dependencies = detail.Dependencies.Select(d => new { d.Id, d.Slug, d.Status }),
+            writeups = await writeups.ListByPlanAsync(plan.Id)
         };
     }
 
@@ -313,7 +317,8 @@ public static class AgentHqTools
     /// existing MCP consumers keep reading the same keys.</summary>
     private static object PlanRowJson(PlanView p) => new
     {
-        id = p.Id, slug = p.Slug, name = p.Name, repositoryId = p.RepositoryId,
+        id = p.Id, slug = p.Slug, name = p.Name, description = p.Description,
+        repositoryId = p.RepositoryId,
         filePath = p.FilePath, status = p.Status, priority = p.Priority,
         isBlocked = p.IsBlocked, isBlockedBool = p.IsBlocked, blocked = p.IsBlocked,
         blockedReason = p.BlockedReason,
@@ -330,6 +335,26 @@ public static class AgentHqTools
     /// JSON true/false, the string spellings "true"/"false"/"" (sentinel = off), and
     /// omitted/null (off); anything else is rejected so the tool returns its error object.
     /// </summary>
+    /// <summary>Optional string argument binding: omitted/null means not supplied; a JSON string
+    /// is trimmed; anything else is refused so the tool returns an error object.</summary>
+    private static bool TryParseOptionalString(JsonElement? raw, out string? value)
+    {
+        value = null;
+        if (raw is null) return true;
+        switch (raw.Value.ValueKind)
+        {
+            case JsonValueKind.Undefined:
+            case JsonValueKind.Null:
+                return true;
+            case JsonValueKind.String:
+                var text = raw.Value.GetString() ?? "";
+                value = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+                return true;
+            default:
+                return false;
+        }
+    }
+
     private static bool TryParseFlag(JsonElement? raw, out bool? flag)
     {
         flag = null;

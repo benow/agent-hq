@@ -20,7 +20,8 @@ internal static class Columns
         """;
 
     public const string Plan = """
-        id AS Id, slug AS Slug, name AS Name, repository_id AS RepositoryId, file_path AS FilePath,
+        id AS Id, slug AS Slug, name AS Name, description AS Description,
+        repository_id AS RepositoryId, file_path AS FilePath,
         status AS Status, priority AS Priority, is_blocked AS IsBlocked, blocked_reason AS BlockedReason,
         session_external_id AS SessionExternalId, implemented_by_session_id AS ImplementedBySessionId,
         content_hash AS ContentHash, checked AS Checked, total AS Total, version AS Version,
@@ -89,8 +90,8 @@ internal static class Columns
         """;
 
     public const string WorkerPlan = """
-        worker_id AS WorkerId, id AS Id, slug AS Slug, name AS Name, repository_id AS RepositoryId,
-        file_path AS FilePath, status AS Status, priority AS Priority, is_blocked AS IsBlocked,
+        worker_id AS WorkerId, id AS Id, slug AS Slug, name AS Name, description AS Description,
+        repository_id AS RepositoryId, file_path AS FilePath, status AS Status, priority AS Priority, is_blocked AS IsBlocked,
         blocked_reason AS BlockedReason, session_external_id AS SessionExternalId,
         implemented_by_session_id AS ImplementedBySessionId, content_hash AS ContentHash,
         checked AS Checked, total AS Total, version AS Version, created_at AS CreatedAt,

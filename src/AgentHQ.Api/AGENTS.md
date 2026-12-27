@@ -52,7 +52,17 @@ Behaviour is documented in [docs/features/api.md](../../docs/features/api.md),
 - **`GET /dashboard` and MCP `get_dashboard` share `DashboardService.BuildAsync`** and must be
   passed the same inputs (including `IBuildStore` for build-step session liveness — the build
   rows are what make Cursor/DSH/external sessions live without a registry row). A new snapshot
-  input is added to both registrations, never to one.
+  input is added to both registrations, never to one. `finishedMinutes` (default 30, REST clamps
+  1..10080; MCP clamps) is the recently-finished window; legacy `windowDays` (default 7, 1..365)
+  is accepted for the `finishedInWindow` compatibility count only. Snapshot fields:
+  `finishedMinutes`, `windowDays`, `finishedInWindow` alongside the existing buckets.
+- **POST /plans** accepts optional `description` (≤240; 422 otherwise) and returns it; GET
+  /plans + /plans/{id} expose `description`; /plans/{id} also returns `writeups` (the plan's
+  linked completion evidence). `/api/feature-writeups` accepts optional `planId`/`howToView` with
+  validation; `GET /api/feature-writeups/plan/{planId}` lists a plan's write-ups. MCP
+  `submit_plan`/`get_dashboard`/`feature_writeup_record` expose these as optional `JsonElement?`
+  parameters parsed in the body (the boolean-filter binding pattern extended for
+  backward-compatible optional inputs; see MCP section / docs/features/mcp.md).
 - **The `/events` route is special-cased** (`MapEvents` streams SSE; `?sinceSeq=` switches to JSON)
   — do not add `MapGet("/events", …)` elsewhere; minimal APIs reject a duplicate route at startup.
 - **JSON policy** is set once in `BuildAsync` (camelCase, nulls omitted). Event payloads use
@@ -105,12 +115,14 @@ is diagnosed. A new failure mode added here must record one too.
 ## MCP
 
 - Tools live in `Mcp/AgentHqTools.cs`; `WithToolsFromAssembly()` discovers them.
-- **No optional parameters, except boolean flags.** Required parameters with empty-string
-  sentinels (and `long.MinValue` for numbers) are converted in the body — the SDK's binding fails
-  on missing optional arguments. The sentinel is documented in the description. Boolean filters
-  (`ready`, `blocked`) are declared as `JsonElement? ready = null, JsonElement? blocked = null`
-  and parsed in the tool body: JSON `true`/`false`, strings `"true"`/`"false"`/`""`, and
-  omitted/`null` mean off; anything else returns the error object. A `string` parameter fails in
+- **Required parameters use sentinels; backward-compatible optional inputs use `JsonElement?`.**
+  Required string/number parameters keep empty-string / `long.MinValue` sentinels converted in
+  the body — the SDK's binding fails on a missing optional argument. Boolean filters (`ready`,
+  `blocked`) and backward-compatible optional inputs — `get_dashboard`'s `windowDays` /
+  `finishedMinutes`, `submit_plan`'s `description`, `feature_writeup_record`'s `planId` /
+  `howToView` — are declared `JsonElement? ... = null` and parsed in the body: omitted/`null`
+  means not supplied/default; wrong types return the tool's error object. Update
+  docs/features/mcp.md when adding one. A `string` parameter fails in
   the SDK marshaller when clients send JSON booleans (the live `list_plans` failure), and a
   non-nullable `JsonElement` default breaks tool-schema generation.
 - **Fleet reads go through `FleetService`** (`Infrastructure/Services/FleetService.cs`): it

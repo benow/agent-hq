@@ -15,7 +15,8 @@ public static class DashboardService
 {
     public static async Task<DashboardSnapshot> BuildAsync(
         FleetService fleet, IPlanStore plans, ISessionStore sessions, IWorkerStore workers,
-        int windowDays, DateTimeOffset now, Serilog.ILogger? logger = null, IBuildStore? buildStore = null)
+        int finishedMinutes, int windowDays, DateTimeOffset now,
+        Serilog.ILogger? logger = null, IBuildStore? buildStore = null)
     {
         var log = logger ?? Serilog.Log.ForContext("Subsystem", "dashboard");
 
@@ -70,17 +71,18 @@ public static class DashboardService
             }
         }
 
-        var snapshot = PlanBoard.Build(boardPlans, edges, boardSessions, windowDays, now);
+        var snapshot = PlanBoard.Build(boardPlans, edges, boardSessions, finishedMinutes, now, windowDays);
         log.Debug(
-            "dashboard: snapshot windowDays={WindowDays} plans={Plans} inProgress={InProgress} queued={Queued} verification={Verification} finished={Finished} blocked={Blocked} stalled={Stalled}",
-            snapshot.WindowDays, boardPlans.Count, snapshot.Counts.InProgress, snapshot.Counts.Queued,
-            snapshot.Counts.VerificationQueue, snapshot.Counts.RecentlyFinished,
-            snapshot.Counts.Blocked, snapshot.Counts.Stalled);
+            "dashboard: snapshot finishedMinutes={FinishedMinutes} windowDays={WindowDays} plans={Plans} inProgress={InProgress} queued={Queued} verification={Verification} finished={Finished} finishedInWindow={FinishedInWindow} blocked={Blocked} stalled={Stalled}",
+            snapshot.FinishedMinutes, snapshot.WindowDays, boardPlans.Count, snapshot.Counts.InProgress,
+            snapshot.Counts.Queued, snapshot.Counts.VerificationQueue, snapshot.Counts.RecentlyFinished,
+            snapshot.FinishedInWindow, snapshot.Counts.Blocked, snapshot.Counts.Stalled);
         return snapshot;
     }
 
     private static BoardPlan ToBoardPlan(PlanView p) => new(
         p.Id, p.Slug, p.Name, p.RepositoryId, p.Status, p.Priority,
         p.IsBlocked, p.BlockedReason, p.SessionExternalId, p.ImplementedBySessionId,
-        p.Checked, p.Total, p.Version, p.CreatedAt, p.Updated, p.FinishedAt, p.Worker);
+        p.Checked, p.Total, p.Version, p.CreatedAt, p.Updated, p.FinishedAt, p.Worker,
+        p.Description ?? "");
 }

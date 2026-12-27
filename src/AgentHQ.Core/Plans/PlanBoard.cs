@@ -11,7 +11,8 @@ public sealed record BoardPlan(
     string Id, string Slug, string Name, string RepositoryId, string Status, long Priority,
     bool IsBlocked, string? BlockedReason, string? SessionExternalId, string? ImplementedBySessionId,
     long Checked, long Total, long Version,
-    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, DateTimeOffset? FinishedAt, string? Worker);
+    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, DateTimeOffset? FinishedAt, string? Worker,
+    string? Description = null);
 
 /// <summary>A direct dependency edge: <see cref="PlanId"/> requires <see cref="RequiresPlanId"/>.</summary>
 public sealed record BoardDependency(string PlanId, string RequiresPlanId);
@@ -47,7 +48,7 @@ public sealed record BoardItem(
     string? ImplementedBy, BoardProgress Progress, long Version,
     DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, DateTimeOffset? FinishedAt, string? Worker,
     int? Rank, IReadOnlyList<BoardDependencyState> Dependencies,
-    IReadOnlyList<BoardDependencyState> UnmetDependencies);
+    IReadOnlyList<BoardDependencyState> UnmetDependencies, string Description = "");
 
 /// <summary>The attention strip: blocked plans, in-progress plans with no live session, and
 /// the verification queue repeated here so it is flagged separately from the lane.</summary>
@@ -79,7 +80,9 @@ public sealed record DashboardSnapshot(
     IReadOnlyList<BoardItem> VerificationQueue,
     IReadOnlyList<BoardItem> RecentlyFinished,
     BoardAttention Attention,
-    IReadOnlyList<BoardActiveSession> ActiveSessions);
+    IReadOnlyList<BoardActiveSession> ActiveSessions,
+    int FinishedMinutes = PlanBoard.DefaultFinishedMinutes,
+    int FinishedInWindow = 0);
 
 /// <summary>
 /// The activity dashboard's pure rules (activity-dashboard plan, V1). Bucket predicates,
@@ -93,7 +96,7 @@ public sealed record DashboardSnapshot(
 ///   queued            ready: in_review, not blocked, every dependency verified/done
 ///                     (ordered priority DESC, then created_at ASC; rank 1 = next up)
 ///   verificationQueue implemented
-///   recentlyFinished  verified/done with finishedAt inside the window
+///   recentlyFinished  verified/done with finishedAt inside the finishedMinutes window (30 min default)
 ///   attention         blocked (a flag, any status); stalled in-progress (not blocked, no live
 ///                     session); the verification queue repeated
 /// A plan may appear in more than one bucket (e.g. an implemented plan is in the verification
@@ -103,6 +106,12 @@ public sealed record DashboardSnapshot(
 /// </summary>
 public static class PlanBoard
 {
+    /// <summary>The board's "Recently finished" lane is the last half hour (R4); the
+    /// legacy windowDays input is kept only for the finished-in-N-days compatibility count.</summary>
+    public const int DefaultFinishedMinutes = 30;
+    public const int MinFinishedMinutes = 1;
+    public const int MaxFinishedMinutes = 10080; // 7 days
+
     public const int DefaultWindowDays = 7;
     public const int MinWindowDays = 1;
     public const int MaxWindowDays = 365;
@@ -169,15 +178,22 @@ public static class PlanBoard
     public static bool IsValidWindowDays(int windowDays) =>
         windowDays >= MinWindowDays && windowDays <= MaxWindowDays;
 
+    /// <summary>GET /dashboard clamps finishedMinutes into 1..10080 rather than refusing, so a
+    /// caller always gets a usable window; the legacy windowDays still validates 1..365.</summary>
+    public static int ClampFinishedMinutes(int finishedMinutes) =>
+        Math.Clamp(finishedMinutes, MinFinishedMinutes, MaxFinishedMinutes);
+
     public static DashboardSnapshot Build(
         IReadOnlyList<BoardPlan> plans,
         IReadOnlyList<BoardDependency> dependencies,
         IReadOnlyList<BoardSession> sessions,
-        int windowDays,
-        DateTimeOffset now)
+        int finishedMinutes,
+        DateTimeOffset now,
+        int legacyWindowDays = DefaultWindowDays)
     {
-        if (!IsValidWindowDays(windowDays))
-            throw new ArgumentOutOfRangeException(nameof(windowDays), windowDays,
+        finishedMinutes = ClampFinishedMinutes(finishedMinutes);
+        if (!IsValidWindowDays(legacyWindowDays))
+            throw new ArgumentOutOfRangeException(nameof(legacyWindowDays), legacyWindowDays,
                 $"windowDays must be between {MinWindowDays} and {MaxWindowDays}.");
 
         var byId = new Dictionary<string, BoardPlan>(StringComparer.Ordinal);
@@ -246,7 +262,7 @@ public static class PlanBoard
                 sessionState, sessionLive, stalled,
                 p.ImplementedBySessionId, new BoardProgress((int)p.Checked, (int)p.Total), p.Version,
                 p.CreatedAt, p.UpdatedAt, p.FinishedAt, p.Worker,
-                rank, deps, unmet);
+                rank, deps, unmet, p.Description ?? "");
         }
 
         // Blocked in-progress rows are parked, not current activity: the lane and its count
@@ -260,10 +276,15 @@ public static class PlanBoard
         var queuedPlans = plans.Where(p => IsQueued(p, byId, dependencyLookup))
             .OrderByDescending(p => p.Priority).ThenBy(p => p.CreatedAt)
             .ThenBy(p => p.Id, StringComparer.Ordinal).ToList();
-        var finishedCutoff = now.AddDays(-windowDays);
+        var finishedCutoff = now.AddMinutes(-finishedMinutes);
         var finishedPlans = plans
             .Where(p => IsTerminal(p.Status) && p.FinishedAt is { } at && at >= finishedCutoff)
             .OrderByDescending(p => p.FinishedAt).ThenBy(p => p.Id, StringComparer.Ordinal).ToList();
+        // Legacy compatibility (R4): the old windowDays input still answers a finished-in-N-days
+        // count; recentlyFinished itself is now the finishedMinutes window.
+        var legacyCutoff = now.AddDays(-legacyWindowDays);
+        var finishedInWindow = plans.Count(p =>
+            IsTerminal(p.Status) && p.FinishedAt is { } at && at >= legacyCutoff);
         var blockedPlans = plans.Where(p => p.IsBlocked)
             .OrderByDescending(p => p.Priority).ThenByDescending(p => p.UpdatedAt)
             .ThenBy(p => p.Id, StringComparer.Ordinal).ToList();
@@ -323,7 +344,7 @@ public static class PlanBoard
             .ToList();
 
         return new DashboardSnapshot(
-            windowDays,
+            legacyWindowDays,
             new BoardCounts(
                 inProgressPlans.Count, queuedPlans.Count, verificationPlans.Count,
                 finishedPlans.Count, blockedPlans.Count, stalledPlans.Count, attentionIds.Count),
@@ -332,6 +353,8 @@ public static class PlanBoard
             verificationQueue,
             recentlyFinished,
             new BoardAttention(attentionBlocked, attentionStalled, attentionVerification),
-            activeSessions);
+            activeSessions,
+            finishedMinutes,
+            finishedInWindow);
     }
 }

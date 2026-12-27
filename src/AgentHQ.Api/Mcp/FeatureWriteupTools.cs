@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json;
 using AgentHQ.Api.Auth;
 using AgentHQ.Infrastructure.Services;
 using ModelContextProtocol.Server;
@@ -9,15 +10,24 @@ namespace AgentHQ.Api.Mcp;
 [McpServerToolType]
 public static class FeatureWriteupTools
 {
-    [McpServerTool, Description("Record a feature write-up (title + short user-perspective body, max 800 characters). Recording does not publish it onto the summary page. Pass \"\" for unused createdBy to use the signed-in account.")]
+    [McpServerTool, Description("Record a feature write-up (title + short user-perspective body, max 800 characters). Recording does not publish it onto the summary page. Pass \"\" for unused createdBy to use the signed-in account. Optional planId links the write-up to the plan it is completion evidence for (unknown planId is refused); optional howToView is the operator's how-to-view line (≤400 chars). Omitted/null planId or howToView means not supplied.")]
     public static async Task<object> FeatureWriteupRecord(string title, string body, string createdBy,
-        FeatureWriteupService svc, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
+        FeatureWriteupService svc, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor,
+        JsonElement? planId = null, JsonElement? howToView = null)
     {
+        if (!TryParseOptionalString(planId, out var planIdText))
+            return new { ok = false, error = "planId must be a string" };
+        if (!TryParseOptionalString(howToView, out var howToViewText))
+            return new { ok = false, error = "howToView must be a string" };
         try
         {
             var by = string.IsNullOrWhiteSpace(createdBy) ? Username(accessor) : createdBy.Trim();
-            var row = await svc.RecordAsync(title, body, by);
-            return new { ok = true, id = row.Id, recordedAt = row.RecordedAt };
+            var row = await svc.RecordAsync(title, body, by, planIdText, howToViewText);
+            return new
+            {
+                ok = true, id = row.Id, recordedAt = row.RecordedAt,
+                planId = row.PlanId, howToView = row.HowToView
+            };
         }
         catch (ArgumentException ex)
         {
@@ -59,8 +69,30 @@ public static class FeatureWriteupTools
             username = user,
             link = svc.GeneratedLink(from, to),
             unseenCount = items.Count,
-            items = items.Select(i => new { i.Id, i.Title, i.Body, i.PublishedDate, i.VideoUrl, i.Unseen })
+            items = items.Select(i => new
+            {
+                i.Id, i.Title, i.Body, i.PublishedDate, i.VideoUrl, i.Unseen,
+                i.PlanId, i.HowToView
+            })
         };
+    }
+
+    private static bool TryParseOptionalString(JsonElement? raw, out string? value)
+    {
+        value = null;
+        if (raw is null) return true;
+        switch (raw.Value.ValueKind)
+        {
+            case JsonValueKind.Undefined:
+            case JsonValueKind.Null:
+                return true;
+            case JsonValueKind.String:
+                var text = raw.Value.GetString() ?? "";
+                value = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+                return true;
+            default:
+                return false;
+        }
     }
 
     private static string Username(Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)

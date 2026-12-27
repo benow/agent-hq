@@ -286,7 +286,9 @@ public static class AgentHqHost
             sp.GetRequiredService<IFeatureWriteupStore>(),
             sp.GetRequiredService<AgentHQ.Infrastructure.FeatureWriteups.FeatureVideoStore>(),
             featureOptions,
-            logger.ForContext("Subsystem", "feature-writeups")));
+            sp.GetRequiredService<IPlanStore>(),
+            sp.GetRequiredService<IWorkerStore>(),
+            logger: logger.ForContext("Subsystem", "feature-writeups")));
         builder.Services.AddSingleton(sp => new ExchangeService(
             sp.GetRequiredService<IAgentHqConnectionFactory>(),
             sp.GetRequiredService<IExchangeStore>(),
@@ -405,6 +407,9 @@ public static class AgentHqHost
         app.Services.GetRequiredService<IAgentHqConnectionFactory>()
             .Migrate(Path.Combine(options.DataDir ?? Program.DataDir, "logs", "migrations.log"));
         await sync.FullSyncAsync();
+        // R1 idempotent backfill: rows created before the description column existed get their
+        // deterministic fallback from the plan file; explicit descriptions are never touched.
+        await plans.BackfillDescriptionsAsync();
         // First-start admin bootstrap: idempotent by username; later starts warn and ignore.
         // Spoke mode has no auth surface — identities live at the hub.
         if (spoke is null)
@@ -470,6 +475,9 @@ public static class AgentHqHost
         {
             var writeups = app.Services.GetRequiredService<FeatureWriteupService>();
             await writeups.EnsureReadyAsync();
+            // R2 idempotent backfill: link existing write-ups to the one plan their title/body
+            // clearly names; ambiguous/unmatched rows are logged and left unlinked.
+            await writeups.BackfillPlanLinksAsync();
             _ = Task.Run(async () =>
             {
                 using var timer = new PeriodicTimer(TimeSpan.FromHours(24));

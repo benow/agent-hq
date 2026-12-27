@@ -105,10 +105,32 @@ hold (documented in [docs/features/plan-lifecycle.md](../../docs/features/plan-l
 - Front matter is strict: BOM ok, first trimmed line must be `---`, first key wins, inline `#`
   only after whitespace, one quote pair stripped, `closed` skipped, invalid status/priority
   warned and skipped. `slug` replaces `/` with `-` — do **not** use `PlanSlug.Normalize` there.
+## Terse plan description (PlanDescription)
+
+- `PlanDescription.ValidateExplicit` trims and refuses >240 chars (never truncates);
+  `Describe`/`Derive` deterministically takes the first sentence of `## Summary`, the
+  `What this changes` paragraph of `## Decision` (else the section), or `## Goal`, with a
+  non-heading body fallback; markdown emphasis/code ticks are stripped; result ≤240 chars.
+- Fallback is filled only while the stored description is empty (`SetDescriptionIfEmptyAsync`);
+  an explicit description is never overwritten on re-index. Startup backfill and watcher/
+  re-index paths share this rule. No AI summarisation.
+
+## Completion-evidence matcher (FeatureWriteupMatcher)
+
+- Backfill links a write-up to a plan only on unambiguous evidence: normalized exact plan
+  slug/name phrase first (more than one phrase match = ambiguous), else a plan token (≥4 chars,
+  not a stopword) that occurs in the text and belongs to exactly one candidate plan; two
+  candidate plans = ambiguous, never guessed. Pure Core so both providers share it.
+
 ## Activity dashboard rules (PlanBoard)
 
 - **Buckets are pure rules here**, not UI state: `GET /dashboard`, MCP `get_dashboard` and the
   browser all read one `DashboardSnapshot`.
+- **Recently finished is a minutes window**: `PlanBoard.Build(..., finishedMinutes, now,
+  legacyWindowDays)` uses `cutoff = now.AddMinutes(-finishedMinutes)` (default 30, clamp 1..10080).
+  `windowDays` is legacy-only and only feeds `DashboardSnapshot.FinishedInWindow` (count of
+  terminal plans inside the old days window); `counts.recentlyFinished`/`recentlyFinished` are
+  always the minutes window. `BoardItem.Description` carries the terse plan line.
 - `inProgress` = `implementing`/`verifying`/`fixing` **and not blocked**; a blocked row is parked
   in `attention.blocked` with its reason, not "current activity". `stalled` = in-progress (so
   already non-blocked) with no live linked session; blocked rows are never stalled.

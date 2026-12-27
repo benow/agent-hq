@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using AgentHQ.Infrastructure;
+using AgentHQ.Infrastructure.Services;
 using AgentHQ.Infrastructure.Stores;
 using Dapper;
 using DbUp;
@@ -139,6 +140,56 @@ public class ActivityDashboardPgTests(PostgresFixture pg) : IClassFixture<Postgr
             var doneRow = (await store.GetAsync(secondId))!;
             Assert.Equal("done", doneRow.Status);
             Assert.NotNull(doneRow.FinishedAt);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [SkippableFact]
+    public async Task Description_And_Writeup_Links_Persist_On_Postgres()
+    {
+        var connStr = await pg.NewDatabaseAsync();
+        var app = new AgentHQApp { DbProvider = "postgres", PgConnStr = connStr, StartWatchers = false };
+        await app.InitializeAsync();
+        try
+        {
+            var repo = await app.Get<IRepositoryStore>().RegisterAsync(app.RepoRoot, "zcode", null);
+            var created = await (await app.Client.PostAsJsonAsync("/plans", new
+            {
+                repo = repo.Id, name = "pg-evidence-plan", markdown = AgentHQApp.PlanMarkdown(),
+                description = "PG explicit description"
+            })).Content.ReadFromJsonAsync<JsonElement>();
+            var id = created.GetProperty("id").GetString()!;
+            var detail = await app.GetPlanAsync(id);
+            Assert.Equal("PG explicit description", detail.GetProperty("description").GetString());
+
+            var recorded = await app.Client.PostAsJsonAsync("/api/feature-writeups", new
+            {
+                title = "PG write-up", body = "Linked on PostgreSQL.", planId = id,
+                howToView = "Open the plan's Evidence tab."
+            });
+            recorded.EnsureSuccessStatusCode();
+            var rec = await recorded.Content.ReadFromJsonAsync<JsonElement>();
+            var writeupId = rec.GetProperty("id").GetString()!;
+            var detailAfter = await app.GetPlanAsync(id);
+            var linked = detailAfter.GetProperty("writeups").EnumerateArray()
+                .Single(w => w.GetProperty("id").GetString() == writeupId);
+            Assert.Equal("Open the plan's Evidence tab.", linked.GetProperty("howToView").GetString());
+
+            // Backfill matcher path on the PostgreSQL store: only empty plan_id rows change.
+            var store = app.Get<IFeatureWriteupStore>();
+            var unlinked = new FeatureWriteupRow
+            {
+                Id = Guid.NewGuid().ToString("D"), Title = "pg-evidence-plan shipped",
+                Body = "The pg-evidence-plan feature is complete.", Audience = "andy",
+                RecordedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            };
+            await store.InsertAsync(unlinked);
+            var report = await app.Get<FeatureWriteupService>().BackfillPlanLinksAsync();
+            Assert.Contains(report.Linked, l => l.WriteupId == unlinked.Id && l.PlanId == id);
+            Assert.Equal(id, (await store.GetAsync(unlinked.Id))!.PlanId);
         }
         finally
         {

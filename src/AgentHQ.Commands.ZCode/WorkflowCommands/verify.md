@@ -103,7 +103,7 @@ write-up; this command is the wait.
 
 **User-visible path.** Write a title plus 2–6 user-perspective sentences, max
 800 characters, and record a demo video of the proved surface. Then:
-1. `feature_writeup_record`
+1. `feature_writeup_record` (pass this plan's `planId` and a `howToView` line)
 2. `POST /api/feature-writeups/{id}/video`
 3. `feature_writeup_publish` and use the `link` it returns
 Publish stamps `notifiedAt` and returns the URL to this session. That stamp is

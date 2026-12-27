@@ -70,11 +70,11 @@ Obtain `<token>` from `POST /auth/login`. Anonymous MCP off loopback is `401`. S
 | `pause_build` / `resume_build` / `cancel_build` | Authenticated pause, resume, or cancel of a job, plan, or fleet. Required: `requestId`, `scope`, `actor`, `reason`, `expectedEpoch`. HQ records a receipt (`routed=true`, `applied=false`) and **never grants a slot**. A queued response is not completion; re-read coordinator/HQ state. Readers are refused. |
 | `get_build_status` | Live build-system picture: named lease resource ids including both UAT slots (empty holders allowed), each slot's up/down and `buildSha`, waiters from live `lease-wait` starts, current step or `idle`, recent step durations vs norm, open build-system problems, and `diagnosis` (stale/unknown, paused, quarantined, already pushed / deployment outstanding, pending delivery, leftover testdb owners, retained demo age, heartbeat X/Y and ETA or unknown). **Reads are side-effect-free**: status/polling never evaluates slow steps, appends events, opens problems or bumps `seen` — evaluation runs on ingest (`POST /build/events`, `POST /build/snapshot`) only. A repeated evaluation of an open problem emits one `build.problem` event (newly opened/re-opened or title change) while `seen` still increments. Pairing uses `operationId` when present; otherwise FIFO on step+session+resource. Legacy events stay `incomplete`. A wait younger than 5400 s stays listed even with no holder. Unmatched starts older than 5400 s drop. A holder closes a leftover `lease-acquire` for that session and resource without requiring `pidAlive`; the latest snapshot closes a leftover `lease-release` when it shows that session no longer holds the resource (empty or held by another). `lease-refresh` is an ordinary step id; `lease-release` is ordinary except for the snapshot close above. `currentStep` is the newest live open start. Each `recentSteps` row includes `resource` (empty string when the event has none) and start/end when known. `get_events` `build.step` includes start as well as end/fail. In-progress slow rows resolve when that open start is gone. `build.problem` event rows are retained 48 h and at most 50 per fingerprint. |
 | `list_build_problems` | Open build-system problems (`build/<step>/slow`, `/failed`, `build/<resource>/stale-holder`, `build/nastv-it/stack-down`, `build/nastv-it-2/stack-down`, `build/compose-down/reuse-skipped`). Pass `""` when unused |
-| `get_dashboard` | Activity dashboard snapshot — the same one `GET /dashboard` serves: `inProgress`, `queued` (ranked ready queue, priority desc then created_at asc, with direct dependencies/unmet), `verificationQueue`, `recentlyFinished` (finishedAt inside `windowDays`, default 7; pass `-9223372036854775808` for the default), `attention` (blocked, stalled in-progress, verification queue), `counts` and `activeSessions` (source `registry` or `build`). `inProgress` excludes blocked rows; a session with a `build.step` in the last 15 minutes counts as live even without a registry row (Cursor/DSH/external agents). Read this to see what is in flight, what is next, and what needs attention in one call |
+| `get_dashboard` | Activity dashboard snapshot — the same one `GET /dashboard` serves: `inProgress`, `queued` (ranked ready queue, priority desc then created_at asc, with direct dependencies/unmet), `verificationQueue`, `recentlyFinished` (finishedAt inside the rolling `finishedMinutes` window, default **30 minutes**; pass `-9223372036854775808` or omit for the default; clamped 1..10080), `attention` (blocked, stalled in-progress, verification queue), `counts`, `activeSessions` (source `registry` or `build`), `finishedMinutes`, `windowDays` and `finishedInWindow`. `windowDays` is accepted as a deprecated legacy input (default 7, valid 1..365) only for the finished-in-N-days compatibility count `finishedInWindow`; `recentlyFinished`/`counts.recentlyFinished` are always the `finishedMinutes` window. `inProgress` excludes blocked rows; a session with a `build.step` in the last 15 minutes counts as live even without a registry row (Cursor/DSH/external agents). Read this to see what is in flight, what is next, and what needs attention in one call |
 | `get_events` | Catch-up poll: events after a sequence number. Required `sinceSeq` and `types`; `types=""` means every type. Returns `lastSeq` for the next call |
-| `submit_plan` | Submit a plan (repository, name, markdown). Hub-local writes the file; a spoke-owned repository is queued to its spoke (`routed=true`, `workerId`, `commandId`). Returns the slug, status and soft-validation warnings |
-| `list_plans` | Plans from the hub and spokes, filtered by repository (id, root path, or spoke repo name), status, `ready`, `blocked`. Both flag filters accept JSON booleans (`true`/`false`) or the strings `"true"`/`"false"`/`""`; omitted/`null` means off; invalid values return an error object |
-| `read_plan` | One plan (hub-local or spoke-projected): metadata, progress, content, transition history, dependencies |
+| `submit_plan` | Submit a plan (repository, name, markdown, optional `description` — terse one-line summary ≤ 240 chars; omitted/`""` derives it deterministically from the plan's Summary/Decision/Goal, and an over-long value is refused). Hub-local writes the file; a spoke-owned repository is queued to its spoke (`routed=true`, `workerId`, `commandId`). Returns the slug, description, status and soft-validation warnings |
+| `list_plans` | Plans from the hub and spokes, filtered by repository (id, root path, or spoke repo name), status, `ready`, `blocked`. Rows include the terse `description`. Both flag filters accept JSON booleans (`true`/`false`) or the strings `"true"`/`"false"`/`""`; omitted/`null` means off; invalid values return an error object |
+| `read_plan` | One plan (hub-local or spoke-projected): metadata including the terse `description`, progress, content, transition history, dependencies, and linked completion write-ups (`writeups`: id, title, body, howToView, videoUrl) |
 | `update_plan_status` | Manual/fallback transition (the same lifecycle rules as `/plan` commands); spoke-projected plans route the equivalent `/plan` command to the owning spoke |
 | `close_archived_plan` | Close a plan whose file is already in `docs/plans/done/` or `docs/plans/archive/`: re-point the registration and mark `done`. Refuses a live file, active work, and abandoned rows. `update_plan_status` cannot jump `submitted → done`. Spoke-projected plans route to the owning spoke |
 | `retire_duplicate_holder` | Delete a watcher-created duplicate row (`{slug}-N`), keeping the file. An archive-path holder unblocks `close_archived_plan`. A live-path holder is retired only when the canonical row still owns that same path; the canonical status is left unchanged. Refuses a genuine plan. Spoke-projected plans route to the owning spoke |
@@ -85,9 +85,9 @@ Obtain `<token>` from `POST /auth/login`. Anonymous MCP off loopback is `401`. S
 | `get_session_digest` | Deterministic markdown digest of one session |
 | `get_session_messages` | Filtered message delta for one session |
 | `get_guide` | The full playbook as text |
-| `feature_writeup_record` | Record a short user-perspective write-up. Does not publish. Pass `""` for unused `createdBy` |
+| `feature_writeup_record` | Record a short user-perspective write-up. Does not publish. Pass `""` for unused `createdBy`; optional `planId` links the write-up to its completion-evidence plan (an unknown planId is refused) and optional `howToView` is the operator's how-to-view line (≤ 400 chars). Omitted/`null` means not supplied |
 | `feature_writeup_publish` | Publish a recorded write-up (video required). Notifies and returns the generated `/summary` link |
-| `feature_writeup_list_unseen` | Unseen published write-ups for an HQ username. Pass `""` for the signed-in account. Listing does not mark seen |
+| `feature_writeup_list_unseen` | Unseen published write-ups for an HQ username. Pass `""` for the signed-in account. Listing does not mark seen. Items include `planId` and `howToView` |
 
 `list_plans` and `list_lessons` are on the tool list; prefer `get_overview` plus `read_plan` when
 you need a reliable picture.
@@ -137,13 +137,16 @@ deliberate constraint of the implementation, not an API preference. It is docume
 tool's description. A missing required caller key returns the tool result text
 `missing required argument '<name>'` with `IsError` true, not the generic invoke-error.
 
-**Boolean filters are the exception.** `list_plans` declares `ready` and `blocked` as optional
-`JsonElement?` (default `null`) and parses them in the tool body: JSON `true`/`false`, the
-strings `"true"`/`"false"`/`""` (`""` is the sentinel for off), and an omitted key or JSON
-`null` all mean off; anything else returns an error object (`ready must be a boolean, 'true',
-'false', or ""`) without throwing. This exists because MCP clients naturally send JSON booleans
-for flag arguments, and a string-typed parameter fails inside the SDK marshaller before the
-tool handler runs. REST `GET /plans?ready=true` keeps its `bool?` binding unchanged.
+**Optional arguments use `JsonElement?` (the boolean-filter exception, extended).**
+Backward-compatible optional inputs are declared `JsonElement? ... = null` and parsed in the
+tool body, because a missing non-sentinel optional parameter fails in the SDK marshaller before
+the handler runs: `list_plans` `ready`/`blocked` (JSON booleans or `"true"`/`"false"`/`""`),
+`get_dashboard` `windowDays`/`finishedMinutes` (integer number or numeric string; omitted/`null`/`""`
+means the default; `long.MinValue` is also the documented default sentinel), `submit_plan`
+`description` (string; omitted/`null`/`""` derives the fallback), and `feature_writeup_record`
+`planId`/`howToView` (string; omitted/`null`/`""` means not supplied). Invalid types/values return
+the tool's error object without throwing. All other arguments stay required with empty-string /
+`long.MinValue` sentinels.
 
 ## The orientation rhythm
 

@@ -15,13 +15,14 @@ public sealed class PlanStorePg(AgentHqPgDb db) : IPlanStore
     {
         await using var conn = await db.OpenAsync();
         await conn.ExecuteAsync(
-            @"INSERT INTO plans (id, slug, name, repository_id, file_path, status, priority, is_blocked,
+            @"INSERT INTO plans (id, slug, name, description, repository_id, file_path, status, priority, is_blocked,
                   content_hash, checked, total, version, created_at, updated_at, finished_at)
-              VALUES (@Id, @Slug, @Name, @RepositoryId, @FilePath, @Status, @Priority, @IsBlocked,
+              VALUES (@Id, @Slug, @Name, @Description, @RepositoryId, @FilePath, @Status, @Priority, @IsBlocked,
                   @ContentHash, @Checked, @Total, @Version, @CreatedAt, @UpdatedAt, @FinishedAt)",
             new
             {
-                plan.Id, plan.Slug, plan.Name, plan.RepositoryId, plan.FilePath, plan.Status,
+                plan.Id, plan.Slug, plan.Name, Description = plan.Description ?? "",
+                plan.RepositoryId, plan.FilePath, plan.Status,
                 plan.Priority, plan.IsBlocked, plan.ContentHash, plan.Checked, plan.Total,
                 plan.Version, plan.CreatedAt, plan.UpdatedAt, plan.FinishedAt
             });
@@ -228,6 +229,19 @@ public sealed class PlanStorePg(AgentHqPgDb db) : IPlanStore
                   updated_at = @now
               WHERE id = @id",
             new { id, priority, sessionExternalId, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+    }
+
+    public async Task<PlanRow?> SetDescriptionIfEmptyAsync(string id, string description)
+    {
+        if (string.IsNullOrWhiteSpace(description)) return null;
+        await using var conn = await db.OpenAsync();
+        var updated = await conn.ExecuteAsync(
+            @"UPDATE plans SET description = @description
+              WHERE id = @id AND (description IS NULL OR description = '')",
+            new { id, description });
+        if (updated == 0) return null;
+        return await conn.QuerySingleOrDefaultAsync<PlanRow>(
+            "SELECT " + Columns.Plan + " FROM plans WHERE id = @id", new { id });
     }
 
     public async Task SetStatusAsync(string id, string status)

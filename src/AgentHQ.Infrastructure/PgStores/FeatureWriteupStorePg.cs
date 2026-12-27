@@ -14,8 +14,8 @@ public sealed class FeatureWriteupStorePg : IFeatureWriteupStore
         await using var conn = await _db.OpenAsync();
         await conn.ExecuteAsync(
             """
-            INSERT INTO feature_writeups (id, title, body, audience, recorded_at, created_by)
-            VALUES (@Id, @Title, @Body, @Audience, @RecordedAt, @CreatedBy)
+            INSERT INTO feature_writeups (id, title, body, audience, recorded_at, created_by, plan_id, how_to_view)
+            VALUES (@Id, @Title, @Body, @Audience, @RecordedAt, @CreatedBy, @PlanId, @HowToView)
             """, row);
     }
 
@@ -113,5 +113,30 @@ public sealed class FeatureWriteupStorePg : IFeatureWriteupStore
         await conn.ExecuteAsync(
             "UPDATE feature_writeups SET video_key = NULL, video_bytes = NULL, video_content_type = NULL WHERE id = @id",
             new { id });
+    }
+    public async Task<IReadOnlyList<FeatureWriteupRow>> ListByPlanAsync(string planId)
+    {
+        await using var conn = await _db.OpenAsync();
+        var rows = await conn.QueryAsync<FeatureWriteupRow>(
+            "SELECT " + FeatureWriteupStore.Cols + " FROM feature_writeups WHERE plan_id = @planId ORDER BY recorded_at DESC",
+            new { planId });
+        return rows.ToList();
+    }
+
+    public async Task<IReadOnlyList<FeatureWriteupRow>> ListUnlinkedAsync()
+    {
+        await using var conn = await _db.OpenAsync();
+        var rows = await conn.QueryAsync<FeatureWriteupRow>(
+            "SELECT " + FeatureWriteupStore.Cols + " FROM feature_writeups WHERE plan_id IS NULL OR plan_id = '' ORDER BY recorded_at");
+        return rows.ToList();
+    }
+
+    public async Task<bool> SetPlanLinkIfEmptyAsync(string id, string planId)
+    {
+        await using var conn = await _db.OpenAsync();
+        var updated = await conn.ExecuteAsync(
+            "UPDATE feature_writeups SET plan_id = @planId WHERE id = @id AND (plan_id IS NULL OR plan_id = '')",
+            new { id, planId });
+        return updated > 0;
     }
 }

@@ -11,7 +11,8 @@ public sealed class FeatureWriteupStore : IFeatureWriteupStore
     internal const string Cols = """
         id AS Id, title AS Title, body AS Body, audience AS Audience, video_key AS VideoKey,
         video_bytes AS VideoBytes, video_content_type AS VideoContentType, recorded_at AS RecordedAt,
-        published_at AS PublishedAt, notified_at AS NotifiedAt, created_by AS CreatedBy
+        published_at AS PublishedAt, notified_at AS NotifiedAt, created_by AS CreatedBy,
+        plan_id AS PlanId, how_to_view AS HowToView
         """;
 
     public async Task InsertAsync(FeatureWriteupRow row)
@@ -19,8 +20,8 @@ public sealed class FeatureWriteupStore : IFeatureWriteupStore
         await using var conn = _db.Open();
         await conn.ExecuteAsync(
             """
-            INSERT INTO feature_writeups (id, title, body, audience, recorded_at, created_by)
-            VALUES (@Id, @Title, @Body, @Audience, @RecordedAt, @CreatedBy)
+            INSERT INTO feature_writeups (id, title, body, audience, recorded_at, created_by, plan_id, how_to_view)
+            VALUES (@Id, @Title, @Body, @Audience, @RecordedAt, @CreatedBy, @PlanId, @HowToView)
             """, row);
     }
 
@@ -118,5 +119,30 @@ public sealed class FeatureWriteupStore : IFeatureWriteupStore
         await conn.ExecuteAsync(
             "UPDATE feature_writeups SET video_key = NULL, video_bytes = NULL, video_content_type = NULL WHERE id = @id",
             new { id });
+    }
+    public async Task<IReadOnlyList<FeatureWriteupRow>> ListByPlanAsync(string planId)
+    {
+        await using var conn = _db.Open();
+        var rows = await conn.QueryAsync<FeatureWriteupRow>(
+            "SELECT " + Cols + " FROM feature_writeups WHERE plan_id = @planId ORDER BY recorded_at DESC",
+            new { planId });
+        return rows.ToList();
+    }
+
+    public async Task<IReadOnlyList<FeatureWriteupRow>> ListUnlinkedAsync()
+    {
+        await using var conn = _db.Open();
+        var rows = await conn.QueryAsync<FeatureWriteupRow>(
+            "SELECT " + Cols + " FROM feature_writeups WHERE plan_id IS NULL OR plan_id = '' ORDER BY recorded_at");
+        return rows.ToList();
+    }
+
+    public async Task<bool> SetPlanLinkIfEmptyAsync(string id, string planId)
+    {
+        await using var conn = _db.Open();
+        var updated = await conn.ExecuteAsync(
+            "UPDATE feature_writeups SET plan_id = @planId WHERE id = @id AND (plan_id IS NULL OR plan_id = '')",
+            new { id, planId });
+        return updated > 0;
     }
 }

@@ -378,6 +378,7 @@ public sealed class SpokeForwarder
     /// passthrough — the original session id or identity, never the worker.</summary>
     private sealed record PlanCommandPayload(string Prompt, string RepoName, string Actor, string ActorType,
         bool Submit = false, string? Name = null, string? Slug = null, string? Markdown = null,
+        string? Description = null,
         bool Meta = false, long? Priority = null, string? SessionId = null,
         bool CloseArchived = false, string? ArchivedPath = null, string? Note = null,
         bool RetireDuplicate = false, string? CanonicalSlug = null);
@@ -463,7 +464,8 @@ public sealed class SpokeForwarder
                         var (created, _) = await _plans.SubmitAsync(repo,
                             payload.Name ?? throw new InvalidOperationException("submit payload without a name"),
                             payload.Markdown ?? throw new InvalidOperationException("submit payload without markdown"),
-                            string.IsNullOrWhiteSpace(payload.Slug) ? null : payload.Slug);
+                            string.IsNullOrWhiteSpace(payload.Slug) ? null : payload.Slug,
+                            string.IsNullOrWhiteSpace(payload.Description) ? null : payload.Description);
                         _log.Information("spoke: routed submit created plan {Slug} at {File}",
                             created.Slug, created.FilePath);
                     }

@@ -7,9 +7,10 @@ namespace AgentHQ.Api.Endpoints;
 /// <summary>
 /// GET /dashboard — the fleet-wide activity snapshot (activity-dashboard plan). The endpoint
 /// is a thin wrapper over <see cref="DashboardService.BuildAsync"/>; auth is the same global
-/// perimeter as every other route (no endpoint-level check). Window default 7 days; values
-/// outside 1..365 are refused with 400 rather than silently clamped, so a caller asking for a
-/// window and getting a different one can never happen.
+/// perimeter as every other route (no endpoint-level check). recentlyFinished is the rolling
+/// finishedMinutes window (default 30, clamped 1..10080). The legacy windowDays (default 7,
+/// 1..365) is still accepted for the old finished-in-N-days count (finishedInWindow) and is
+/// refused 400 out of range.
 /// </summary>
 public static class DashboardEndpoints
 {
@@ -17,9 +18,15 @@ public static class DashboardEndpoints
 
     public static WebApplication MapDashboard(this WebApplication app)
     {
-        app.MapGet("/dashboard", async (int? windowDays, FleetService fleet, IPlanStore plans,
-            ISessionStore sessions, IWorkerStore workers, IBuildStore buildStore) =>
+        app.MapGet("/dashboard", async (int? finishedMinutes, int? windowDays, FleetService fleet,
+            IPlanStore plans, ISessionStore sessions, IWorkerStore workers, IBuildStore buildStore) =>
         {
+            var requestedMinutes = finishedMinutes ?? PlanBoard.DefaultFinishedMinutes;
+            var minutes = PlanBoard.ClampFinishedMinutes(requestedMinutes);
+            if (requestedMinutes != minutes)
+                Log.Warning(
+                    "dashboard: clamped finishedMinutes={Requested} to {Clamped}; allowed {Min}..{Max}",
+                    requestedMinutes, minutes, PlanBoard.MinFinishedMinutes, PlanBoard.MaxFinishedMinutes);
             var days = windowDays ?? PlanBoard.DefaultWindowDays;
             if (!PlanBoard.IsValidWindowDays(days))
             {
@@ -34,7 +41,7 @@ public static class DashboardEndpoints
             }
 
             var snapshot = await DashboardService.BuildAsync(fleet, plans, sessions, workers,
-                days, DateTimeOffset.UtcNow, Log, buildStore);
+                minutes, days, DateTimeOffset.UtcNow, Log, buildStore);
             return Results.Json(snapshot);
         });
         return app;

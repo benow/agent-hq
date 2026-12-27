@@ -34,12 +34,16 @@ result. The browser never re-derives a bucket, ordering or readiness rule.
   and cleared when it leaves. Spoke projections carry the same column through `worker_plans`
   (and the snapshot). Plans that were already terminal when the migration ran were backfilled
   from `updated_at`.
+- **Terse description**: `plans.description` / `worker_plans.description`, explicit or derived
+  deterministically at creation from Summary/Decision/Goal; cards carry it for the one-line
+  heading context.
 
 ## `GET /dashboard`
 
 | Parameter | Effect |
 |---|---|
-| `windowDays` | Recently-finished window in days. Default **7**; valid **1..365**. Out of range is `400 {"ok":false,"error":"…"}`, never a silent clamp |
+| `finishedMinutes` | Rolling recently-finished window in **minutes**. Default **30**; clamped **1..10080** (7 days); invalid values clamp rather than fail |
+| `windowDays` | **Deprecated** legacy window in days for the finished-in-N-days compatibility count. Default **7**; valid **1..365** (out of range `400 {"ok":false,"error":"…"}`). It never changes `recentlyFinished` — that is always the `finishedMinutes` window |
 
 Fleet-wide snapshot, camelCase JSON, null fields omitted (the host JSON policy). Auth is the
 global perimeter — the same rules as every other read route (loopback trusted; agent/admin
@@ -48,6 +52,8 @@ bearer or cookie elsewhere; worker tokens are refused like `/plans`).
 ```json
 {
   "windowDays": 7,
+  "finishedMinutes": 30,
+  "finishedInWindow": 54,
   "counts": {
     "inProgress": 2, "queued": 5, "verificationQueue": 1,
     "recentlyFinished": 4, "blocked": 1, "stalled": 1, "attention": 3
@@ -72,7 +78,7 @@ bearer or cookie elsewhere; worker tokens are refused like `/plans`).
 
 | Field | Meaning |
 |---|---|
-| `id`, `slug`, `name`, `repositoryId`, `worker` | Identity; `worker` is present only on spoke-projected plans |
+| `id`, `slug`, `name`, `description`, `repositoryId`, `worker` | Identity; `description` is the terse plan line; `worker` is present only on spoke-projected plans |
 | `status`, `priority` | Lifecycle status code and queue priority |
 | `blocked`, `blockedReason` | The orthogonal blocked flag and its reason |
 | `progress` | `{checkedCount, total}` from the plan's `## Steps` checkboxes |
@@ -90,7 +96,7 @@ bearer or cookie elsewhere; worker tokens are refused like `/plans`).
 | **inProgress** | Status `implementing`, `verifying` or `fixing`, **excluding blocked rows** (a parked lane is `attention.blocked`, not current activity) | priority desc, then `updatedAt` desc |
 | **queued** | **Ready**: `in_review`, not blocked, and **every** direct dependency `verified` or `done` (a missing dependency is unmet) | priority desc, then `createdAt` asc; rank 1 = next up |
 | **verificationQueue** | Status `implemented` (the verification queue) | priority desc, then `updatedAt` desc (most recently touched first) |
-| **recentlyFinished** | `verified` or `done` with `finishedAt` inside the window (inclusive boundary) | `finishedAt` desc |
+| **recentlyFinished** | `verified` or `done` with `finishedAt` inside the rolling `finishedMinutes` window (default 30; inclusive boundary at exactly 30:00, excluded at 30:01) | `finishedAt` desc |
 | **attention.blocked** | The blocked flag set, on any status | priority desc, then `updatedAt` desc |
 | **attention.stalledInProgress** | Non-blocked in-progress plans whose linked session is absent or not live (registry stale and no build step in 15 min) | same as `inProgress` |
 | **attention.verificationQueue** | The verification queue repeated so it is flagged separately from the lane | same as `verificationQueue` |
@@ -130,19 +136,25 @@ present where REST omits them).
 
 | Parameter | Effect |
 |---|---|
-| `windowDays` | Recently-finished window in days. Pass `-9223372036854775808` (`long.MinValue`) for the default 7; valid 1..365, out of range returns `{error: "…"}` |
+| `finishedMinutes` | Rolling recently-finished window in minutes. Default **30** (omit/`null`/`""` or `long.MinValue`); clamped **1..10080** |
+| `windowDays` | **Deprecated** legacy days input for the `finishedInWindow` count. Default **7** (omit/`null`/`""` or `long.MinValue`); valid 1..365, out of range returns `{error: "…"}`. `recentlyFinished`/`counts.recentlyFinished` are always the `finishedMinutes` window |
 
 The tool is self-describing for an orchestrator: read it to see in-flight work, the ordered
 next-up queue (with the priority lever and unmet blockers), the verification queue, recently
-finished work and the attention strip in one call; use `get_events(sinceSeq)` afterwards to
-stay current.
+finished work (last 30 minutes by default) and the attention strip in one call; use
+`get_events(sinceSeq)` afterwards to stay current. Existing callers that passed `windowDays=7`
+keep working: `recentlyFinished` is the half-hour lane and `finishedInWindow` carries the
+finished-in-7-days count.
 
 ## Board view and live updates
 
 The web shell has a **Table / Board** toggle in the filter bar. Board mode switches to four
 lanes — In progress, Queued, Verification, Recently finished — with the Attention strip above
-them. Clicking a card opens the existing plan fly-out (content, history, messages, actions,
-priority, dependencies). The Board is described in [Web UI](web-ui.md#the-board-view).
+them. The Recently finished lane header names the rolling 30-minute window and count and hints
+that finished work has evidence under its plan. Each card shows the plan's terse description.
+The multi-select status filter applies to both Board and Table. Clicking a card opens the
+existing plan fly-out (content, history, messages, evidence, actions, priority, dependencies).
+The Board is described in [Web UI](web-ui.md#the-board-view).
 
 The board follows the same `/events` stream the table does, with two update paths:
 

@@ -76,7 +76,7 @@ public class PlanBoardTests
             new BoardSession("other-sess", "Unlinked live", Now.AddMinutes(-1), "spoke-a"),
         };
 
-        var snap = PlanBoard.Build(plans, deps, sessions, windowDays: 7, now: Now);
+        var snap = PlanBoard.Build(plans, deps, sessions, finishedMinutes: 7 * 24 * 60, now: Now);
 
         // -- inProgress: priority desc, then updated desc; liveness/stalled on each card
         Assert.Equal(new[] { "ip2", "ip3", "ip1" }, snap.InProgress.Select(i => i.Id));
@@ -156,7 +156,7 @@ public class PlanBoardTests
             new BoardSession("s-reg", "build activity", Now.AddMinutes(-1), null, "build"),
         };
 
-        var snap = PlanBoard.Build(new[] { buildLive, buildStale, both, blocked }, NoDeps, sessions, 7, Now);
+        var snap = PlanBoard.Build(new[] { buildLive, buildStale, both, blocked }, NoDeps, sessions, 7 * 24 * 60, Now);
 
         // Blocked in-progress row: not in inProgress, not stalled, still in attention.blocked.
         Assert.DoesNotContain(snap.InProgress, i => i.Id == "blocked-ip");
@@ -202,7 +202,7 @@ public class PlanBoardTests
             Plan("d", "in_review", priority: 5, created: Now.AddDays(-6), updated: Now),
         };
 
-        var snap = PlanBoard.Build(plans, NoDeps, Array.Empty<BoardSession>(), 7, Now);
+        var snap = PlanBoard.Build(plans, NoDeps, Array.Empty<BoardSession>(), 7 * 24 * 60, Now);
 
         Assert.Equal(new[] { "b", "c", "d", "a" }, snap.Queued.Select(i => i.Id));
         Assert.Equal(new[] { 1, 2, 3, 4 }, snap.Queued.Select(i => i.Rank!.Value));
@@ -229,7 +229,7 @@ public class PlanBoardTests
             new BoardDependency("checks2", "done"),
         };
 
-        var snap = PlanBoard.Build(plans, deps, Array.Empty<BoardSession>(), 7, Now);
+        var snap = PlanBoard.Build(plans, deps, Array.Empty<BoardSession>(), 7 * 24 * 60, Now);
 
         Assert.Equal(new[] { "checks", "checks2" }, snap.Queued.Select(i => i.Id));
         Assert.DoesNotContain(snap.Queued, i => i.Id == "candidate");
@@ -240,24 +240,40 @@ public class PlanBoardTests
     }
 
     [Fact]
-    public void WindowDays_Applies_To_RecentlyFinished_With_Inclusive_Boundary()
+    public void FinishedMinutes_Applies_To_RecentlyFinished_With_Inclusive_Boundary()
     {
+        // dashboard-evidence-and-filters R4: 29:59 in, exactly 30:00 in, 30:01 out.
         var plans = new[]
         {
-            Plan("edge", "verified", finished: Now - TimeSpan.FromDays(7)),
-            Plan("inside", "done", finished: Now.AddDays(-2)),
-            Plan("outside", "done", finished: Now - TimeSpan.FromDays(7) - TimeSpan.FromMilliseconds(1)),
+            Plan("in2999", "verified", finished: Now - TimeSpan.FromMinutes(29) - TimeSpan.FromSeconds(59)),
+            Plan("edge", "done", finished: Now - TimeSpan.FromMinutes(30)),
+            Plan("out3001", "done", finished: Now - TimeSpan.FromMinutes(30) - TimeSpan.FromSeconds(1)),
+            Plan("old2d", "done", finished: Now.AddDays(-2)),
             Plan("nofinish", "verified"),
         };
 
-        var seven = PlanBoard.Build(plans, NoDeps, Array.Empty<BoardSession>(), 7, Now);
-        Assert.Equal(new[] { "inside", "edge" }, seven.RecentlyFinished.Select(i => i.Id));
-        Assert.Equal(7, seven.WindowDays);
+        var def = PlanBoard.Build(plans, NoDeps, Array.Empty<BoardSession>(), PlanBoard.DefaultFinishedMinutes, Now);
+        Assert.Equal(PlanBoard.DefaultFinishedMinutes, def.FinishedMinutes);
+        Assert.Equal(new[] { "in2999", "edge" }, def.RecentlyFinished.Select(i => i.Id));
+        Assert.Equal(2, def.Counts.RecentlyFinished);
+        Assert.Equal(PlanBoard.DefaultWindowDays, def.WindowDays);
+        Assert.Equal(4, def.FinishedInWindow); // legacy 7-day count includes the 2-day-old finish
 
-        var three = PlanBoard.Build(plans, NoDeps, Array.Empty<BoardSession>(), 3, Now);
-        Assert.Equal(new[] { "inside" }, three.RecentlyFinished.Select(i => i.Id));
-        Assert.Equal(3, three.WindowDays);
+        // override in minutes
+        var ten = PlanBoard.Build(plans, NoDeps, Array.Empty<BoardSession>(), 10, Now);
+        Assert.Empty(ten.RecentlyFinished);
+        Assert.Equal(10, ten.FinishedMinutes);
+        var threeDays = PlanBoard.Build(plans, NoDeps, Array.Empty<BoardSession>(), 3 * 24 * 60, Now);
+        Assert.Equal(new[] { "in2999", "edge", "out3001", "old2d" }, threeDays.RecentlyFinished.Select(i => i.Id));
 
+        // 7-day compatibility count only looks at legacyWindowDays, never changes the lane.
+        var legacy = PlanBoard.Build(plans, NoDeps, Array.Empty<BoardSession>(), 30, Now, legacyWindowDays: 1);
+        Assert.Equal(new[] { "in2999", "edge" }, legacy.RecentlyFinished.Select(i => i.Id));
+        Assert.Equal(3, legacy.FinishedInWindow); // now-2d excluded from 1 day
+
+        // clamp: 1..10080
+        Assert.Equal(1, PlanBoard.ClampFinishedMinutes(0));
+        Assert.Equal(10080, PlanBoard.ClampFinishedMinutes(100000));
         Assert.False(PlanBoard.IsValidWindowDays(0));
         Assert.False(PlanBoard.IsValidWindowDays(366));
         Assert.True(PlanBoard.IsValidWindowDays(1));
@@ -275,7 +291,7 @@ public class PlanBoardTests
             new BoardSession("s-idle", "Idle", Now - PlanBoard.SessionLiveWindow - TimeSpan.FromMilliseconds(1), null),
         };
 
-        var snap = PlanBoard.Build(new[] { live, idle }, NoDeps, sessions, 7, Now);
+        var snap = PlanBoard.Build(new[] { live, idle }, NoDeps, sessions, 7 * 24 * 60, Now);
 
         Assert.False(snap.InProgress.Single(i => i.Id == "live").Stalled);
         Assert.True(snap.InProgress.Single(i => i.Id == "idle").Stalled);
@@ -293,7 +309,7 @@ public class PlanBoardTests
             .Select(i => new BoardSession($"s{i:00}", "T", Now.AddMinutes(-i), null))
             .ToList();
 
-        var snap = PlanBoard.Build(plans, NoDeps, sessions, 7, Now);
+        var snap = PlanBoard.Build(plans, NoDeps, sessions, 7 * 24 * 60, Now);
 
         Assert.Equal(PlanBoard.MaxQueued + 5, snap.Counts.Queued);
         Assert.Equal(PlanBoard.MaxQueued, snap.Queued.Count);
@@ -359,9 +375,12 @@ public class ActivityDashboardTests(DashboardApp app) : IClassFixture<DashboardA
         resp.EnsureSuccessStatusCode();
     }
 
-    private async Task<JsonElement> DashboardAsync(int? windowDays = null)
+    private async Task<JsonElement> DashboardAsync(int? windowDays = null, int? finishedMinutes = null)
     {
-        var url = windowDays is null ? "/dashboard" : $"/dashboard?windowDays={windowDays}";
+        var query = new List<string>();
+        if (windowDays is not null) query.Add($"windowDays={windowDays}");
+        if (finishedMinutes is not null) query.Add($"finishedMinutes={finishedMinutes}");
+        var url = query.Count == 0 ? "/dashboard" : "/dashboard?" + string.Join("&", query);
         var resp = await app.Client.GetAsync(url);
         Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
         return await resp.Content.ReadFromJsonAsync<JsonElement>();
@@ -383,7 +402,7 @@ public class ActivityDashboardTests(DashboardApp app) : IClassFixture<DashboardA
         await using (var conn = app.Get<AgentHqDb>().Open())
         {
             await conn.ExecuteAsync("UPDATE plans SET finished_at = @at WHERE id = @id",
-                new { at = DateTimeOffset.UtcNow.AddDays(-10).ToUnixTimeMilliseconds(), id = oldId });
+                new { at = DateTimeOffset.UtcNow.AddDays(-2).ToUnixTimeMilliseconds(), id = oldId });
         }
 
         // In progress (no linked session => stalled).
@@ -417,6 +436,7 @@ public class ActivityDashboardTests(DashboardApp app) : IClassFixture<DashboardA
         await MoveAsync(verId, "start", "review", "implement", "implemented");
 
         var dash = await DashboardAsync();
+        Assert.Equal(30, dash.GetProperty("finishedMinutes").GetInt32());
         Assert.Equal(7, dash.GetProperty("windowDays").GetInt32());
 
         var inProgress = dash.GetProperty("inProgress").EnumerateArray().ToList();
@@ -453,12 +473,25 @@ public class ActivityDashboardTests(DashboardApp app) : IClassFixture<DashboardA
         Assert.True(verifiedRow.TryGetProperty("finishedAt", out var finishedAt));
         Assert.True(finishedAt.GetDateTimeOffset() > DateTimeOffset.UtcNow.AddHours(-1));
         Assert.DoesNotContain(finished, i => i.GetProperty("id").GetString() == oldId);
+        // legacy 7-day compatibility count includes the 2-day-old done plan
+        Assert.True(dash.GetProperty("finishedInWindow").GetInt32() >= 2);
 
-        var thirty = await DashboardAsync(30);
-        Assert.Equal(30, thirty.GetProperty("windowDays").GetInt32());
-        var thirtyFinished = thirty.GetProperty("recentlyFinished").EnumerateArray().ToList();
-        Assert.Contains(thirtyFinished, i => i.GetProperty("id").GetString() == oldId);
-        Assert.Contains(thirtyFinished, i => i.GetProperty("id").GetString() == verifiedId);
+        // finishedMinutes override widens the lane; legacy windowDays never changes the lane.
+        var wide = await DashboardAsync(finishedMinutes: 3 * 24 * 60);
+        Assert.Equal(3 * 24 * 60, wide.GetProperty("finishedMinutes").GetInt32());
+        var wideFinished = wide.GetProperty("recentlyFinished").EnumerateArray().ToList();
+        Assert.Contains(wideFinished, i => i.GetProperty("id").GetString() == oldId);
+        Assert.Contains(wideFinished, i => i.GetProperty("id").GetString() == verifiedId);
+        var legacy30 = await DashboardAsync(windowDays: 30);
+        Assert.Equal(30, legacy30.GetProperty("windowDays").GetInt32());
+        Assert.Equal(30, legacy30.GetProperty("finishedMinutes").GetInt32());
+        Assert.DoesNotContain(legacy30.GetProperty("recentlyFinished").EnumerateArray(),
+            i => i.GetProperty("id").GetString() == oldId);
+        // clamp 1..10080
+        var clampedLow = await DashboardAsync(finishedMinutes: 0);
+        Assert.Equal(1, clampedLow.GetProperty("finishedMinutes").GetInt32());
+        var clampedHigh = await DashboardAsync(finishedMinutes: 999999);
+        Assert.Equal(10080, clampedHigh.GetProperty("finishedMinutes").GetInt32());
 
         var attention = dash.GetProperty("attention");
         var attBlocked = attention.GetProperty("blocked").EnumerateArray().ToList();
@@ -522,8 +555,8 @@ public class ActivityDashboardTests(DashboardApp app) : IClassFixture<DashboardA
         {
             WorkerId = worker.Id, Id = Guid.NewGuid().ToString(), Slug = "spoke-finished-" + suffix,
             Name = "Spoke finished", RepositoryId = repoId, FilePath = repoPath + "/docs/plans/spoke-finished.md",
-            Status = "done", Priority = 0, CreatedAt = nowMs - 3 * 86_400_000, UpdatedAt = nowMs - 7_200_000,
-            FinishedAt = nowMs - 7_200_000, Checked = 2, Total = 2, Version = 3,
+            Status = "done", Priority = 0, CreatedAt = nowMs - 3 * 86_400_000, UpdatedAt = nowMs - 600_000,
+            FinishedAt = nowMs - 600_000, Checked = 2, Total = 2, Version = 3,
             ContentHash = "h2", Markdown = "# Spoke finished"
         };
         var session = new WorkerSessionRow
@@ -551,7 +584,7 @@ public class ActivityDashboardTests(DashboardApp app) : IClassFixture<DashboardA
         var finished = dash.GetProperty("recentlyFinished").EnumerateArray()
             .Single(i => i.GetProperty("id").GetString() == finishedPlan.Id);
         Assert.Equal("dash-spoke-" + suffix, finished.GetProperty("worker").GetString());
-        Assert.Equal(nowMs - 7_200_000, finished.GetProperty("finishedAt").GetDateTimeOffset().ToUnixTimeMilliseconds());
+        Assert.Equal(nowMs - 600_000, finished.GetProperty("finishedAt").GetDateTimeOffset().ToUnixTimeMilliseconds());
 
         var active = dash.GetProperty("activeSessions").EnumerateArray()
             .Single(s => s.GetProperty("id").GetString() == "spoke-sess-" + suffix);
@@ -697,6 +730,7 @@ public class ActivityDashboardTests(DashboardApp app) : IClassFixture<DashboardA
         var mcp = doc.RootElement;
 
         Assert.Equal(7, mcp.GetProperty("windowDays").GetInt32());
+        Assert.Equal(30, mcp.GetProperty("finishedMinutes").GetInt32());
         Assert.Equal(Keys(rest), Keys(mcp));
         Assert.Equal(Keys(rest.GetProperty("counts")), Keys(mcp.GetProperty("counts")));
         Assert.Equal(Keys(rest.GetProperty("attention")), Keys(mcp.GetProperty("attention")));
@@ -715,11 +749,22 @@ public class ActivityDashboardTests(DashboardApp app) : IClassFixture<DashboardA
         Assert.Equal(JsonValueKind.Array, unmet.ValueKind);
         Assert.True(mcpItem.TryGetProperty("rank", out _));
 
-        // windowDays argument is honoured, and an out-of-range value is an error object.
+        // windowDays (legacy) and finishedMinutes are honoured; out-of-range legacy errors,
+        // while finishedMinutes clamps 1..10080. Both may be omitted for defaults.
         var thirty = await client.CallToolAsync("get_dashboard",
             new Dictionary<string, object?> { ["windowDays"] = 30L });
         using var thirtyDoc = JsonDocument.Parse(McpText(thirty));
         Assert.Equal(30, thirtyDoc.RootElement.GetProperty("windowDays").GetInt32());
+        Assert.Equal(30, thirtyDoc.RootElement.GetProperty("finishedMinutes").GetInt32());
+        var minutes = await client.CallToolAsync("get_dashboard",
+            new Dictionary<string, object?> { ["finishedMinutes"] = 90L });
+        using var minutesDoc = JsonDocument.Parse(McpText(minutes));
+        Assert.Equal(90, minutesDoc.RootElement.GetProperty("finishedMinutes").GetInt32());
+        Assert.Equal(7, minutesDoc.RootElement.GetProperty("windowDays").GetInt32());
+        var omitted = await client.CallToolAsync("get_dashboard",
+            new Dictionary<string, object?>());
+        using var omittedDoc = JsonDocument.Parse(McpText(omitted));
+        Assert.Equal(30, omittedDoc.RootElement.GetProperty("finishedMinutes").GetInt32());
         var bad = await client.CallToolAsync("get_dashboard",
             new Dictionary<string, object?> { ["windowDays"] = 0L });
         using var badDoc = JsonDocument.Parse(McpText(bad));

@@ -77,6 +77,10 @@ Since part 1 of [docs/plans/distributed-agent-hq](../../docs/plans/distributed-a
   to the `.Migrations.Pg.` prefix — the SQLite scripts are embedded in the same assembly.
   Feature write-ups landed as SQLite `0010_FeatureWriteups.sql` and PG `0008_FeatureWriteups.sql`
   together. Videos live on disk under `feature-videos/`, not in those tables.
+  dashboard-evidence-and-filters added SQLite `0013_PlanDescription.sql` (plans + worker_plans
+  `description`), `0014_FeatureWriteupLinks.sql` (feature_writeups `plan_id`, `how_to_view`) and
+  PG twins `0011_PlanDescription.sql`, `0012_FeatureWriteupLinks.sql`. Plan description and the
+  write-up link fields are in `Columns.Plan`/`Columns.WorkerPlan`/FeatureWriteup `Cols`/stores.
 - **`AgentHQ.Client` is a PackageReference in `AgentHQ.Api` and `AgentHQ.Infrastructure`, not a
   ProjectReference.** The Dockerfile builds the hub from a trimmed source tree, so a project
   reference fails there even though it builds locally — and a package reference needs
@@ -185,6 +189,19 @@ a duplicate event (missed NoteSelfWrite) or a lost external edit (skipped hash u
 A plan file that lives inside a *watched* ZCode database directory, or a repository registered at
 `$HOME` (which contains `~/.zcode`), can make the two watchers observe each other's output. Register
 specific project roots, not a home directory.
+
+## Terse description and completion evidence stores
+
+- `IPlanStore.SetDescriptionIfEmptyAsync` is compare-and-set on an empty description; creation,
+  watcher/re-index fallback and `PlanService.BackfillDescriptionsAsync` (run at every startup
+  after migrations) call it. Explicit descriptions are never overwritten.
+- `FeatureWriteupStore`/`FeatureWriteupStorePg` carry `PlanId`/`HowToView`; `FeatureWriteupService`
+  validates `planId` against hub plans AND spoke projections, checks `howToView` ≤400 chars, and
+  `BackfillPlanLinksAsync` (hub startup, idempotent) links empty `plan_id` rows via
+  `FeatureWriteupMatcher`; ambiguous/unmatched rows are logged and left unlinked.
+- Projection: `worker_plans.description` is written by `ApplySnapshotAsync` in both stores and
+  surfaced through `FleetService.PlanView.Description`; `SpokeForwarder.PlanCommandPayload`
+  carries `description` on routed submits.
 
 ## PlanService
 

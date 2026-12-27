@@ -20,14 +20,23 @@ House words match the NASTV plan `feature-summary-page`: **recorded**, **publish
 | `GET /summary?from=&to=` | Mobile-first HTML digest. Inclusive America/Regina dates. Opening the list does **not** mark items seen. |
 | `GET /summary/{id}` | One item. Opening it marks the item seen for the signed-in username. |
 | `GET /feature-videos/{id}` | Authenticated same-origin playback. `Range` is honoured (`206`). Cookie is sent; no token in the query string. |
-| `POST /api/feature-writeups` | Record. May exist without a video. |
+| `POST /api/feature-writeups` | Record (`title`, `body`, optional `planId` + `howToView`). May exist without a video. `planId` must match a known plan (`422` otherwise); `howToView` ≤ 400 chars. |
 | `POST /api/feature-writeups/{id}/video` | Stream the demo onto disk. Cap **512 MiB**. |
 | `POST /api/feature-writeups/{id}/publish` | Requires title, body, and a stored video. Also notifies. |
 | `POST /api/feature-writeups/{id}/notify` | Stamps `notified_at` and returns the generated link. Mail is optional and is not required. |
-| `GET /api/feature-writeups/unseen` | Unseen published items. Listing does **not** mark seen. |
+| `GET /api/feature-writeups/unseen` | Unseen published items. Listing does **not** mark seen. Items include `planId` + `howToView`. |
+| `GET /api/feature-writeups/plan/{planId}` | Write-ups linked to one plan — completion evidence for its drawer Evidence tab. |
 
 MCP twins: `feature_writeup_record`, `feature_writeup_publish`, `feature_writeup_list_unseen`.
-Pass `""` for unused string arguments.
+Pass `""` for unused string arguments; `feature_writeup_record` accepts optional `planId` and
+`howToView` (omitted/`null` means not supplied) and `feature_writeup_list_unseen` returns both.
+
+Completion evidence: a write-up linked to a plan (via `planId`) appears in that plan's
+**Evidence** drawer tab (title, body, How to view, video/summary links, checked steps and status
+timeline). Existing write-ups are backfilled to a plan at hub startup only when the title/body
+clearly names exactly one plan (exact slug/name, or a keyword unique among plans); ambiguous or
+unmatched write-ups are logged and left unlinked. The `/summary` page also renders the
+How-to-view line when present.
 
 Anonymous HTML `/summary` redirects to `/login`. Anonymous non-HTML stays **401**. A `worker`
 or `ci` identity cannot open the page. `admin` may open it. `agent` may call the unseen list

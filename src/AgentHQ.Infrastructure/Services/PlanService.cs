@@ -249,8 +249,13 @@ public sealed class PlanService
     // ---- submit / read / update ----
 
     public async Task<(PlanRow Plan, IReadOnlyList<string> Warnings)> SubmitAsync(
-        RepositoryRow repo, string name, string markdown, string? slug = null)
+        RepositoryRow repo, string name, string markdown, string? slug = null,
+        string? description = null)
     {
+        var explicitDescription = PlanDescription.ValidateExplicit(description);
+        var planDescription = explicitDescription.Length > 0
+            ? explicitDescription
+            : PlanDescription.Derive(markdown);
         var (chosen, slugWarning) = await ChooseSlugAsync(repo, name, slug);
         var dir = Path.Combine(repo.RootPath, repo.PlansDir);
         Directory.CreateDirectory(dir);
@@ -265,6 +270,7 @@ public sealed class PlanService
             Id = Guid.NewGuid().ToString(),
             Slug = chosen,
             Name = name,
+            Description = planDescription,
             RepositoryId = repo.Id,
             FilePath = filePath,
             Status = PlanStatus.Submitted.Code(),
@@ -340,10 +346,11 @@ public sealed class PlanService
     /// registered, and sibling directory plans are refreshed (their exclusion set changed).
     /// </summary>
     public async Task<(PlanRow Plan, IReadOnlyList<string> Warnings, bool Existing)> RegisterExistingAsync(
-        RepositoryRow repo, string path, string name, string? slug = null)
+        RepositoryRow repo, string path, string name, string? slug = null, string? description = null)
     {
         if (string.IsNullOrWhiteSpace(name))
             throw new ArgumentException("name is required", nameof(name));
+        var explicitDescription = PlanDescription.ValidateExplicit(description);
         var root = Path.GetFullPath(repo.RootPath).TrimEnd('/');
         var plansDir = Path.GetFullPath(Path.Combine(root, repo.PlansDir)).TrimEnd('/');
         string target;
@@ -397,6 +404,9 @@ public sealed class PlanService
             }
 
             var markdown = await File.ReadAllTextAsync(target);
+            var planDescription = explicitDescription.Length > 0
+                ? explicitDescription
+                : PlanDescription.Derive(markdown);
             var all = await _plans.ListAsync(repoId: repo.Id);
             var targetDir = Path.GetDirectoryName(target)!;
             // The aggregator rule, evaluated with this file virtually included: a file in a plan
@@ -422,6 +432,7 @@ public sealed class PlanService
                 Id = Guid.NewGuid().ToString(),
                 Slug = chosen,
                 Name = name,
+                Description = planDescription,
                 RepositoryId = repo.Id,
                 FilePath = target,
                 Status = PlanStatus.Submitted.Code(),
@@ -534,13 +545,17 @@ public sealed class PlanService
             {
                 var reindexed = await _plans.ReindexContentAsync(sibling.Id, hash, progress);
                 if (reindexed is not null)
+                {
                     _log.Information(
                         "plan sibling reindex slug={Slug} hash={Hash} version={Version} reason=sibling-registered (progress unchanged: no updated_at bump, no plan.updated)",
                         reindexed.Slug, hash, reindexed.Version);
+                    await FillDerivedDescriptionIfEmptyAsync(reindexed);
+                }
                 continue;
             }
             var updated = await _plans.UpdateContentAsync(sibling.Id, hash, progress, externalEdit: true);
             if (updated is null) continue;
+            await FillDerivedDescriptionIfEmptyAsync(updated);
             await _events.AppendAsync(EventTypes.PlanUpdated, new
             {
                 planId = updated.Id, slug = updated.Slug, repositoryId = updated.RepositoryId,
@@ -1012,8 +1027,91 @@ public sealed class PlanService
             hash = PlanDirWatcher.ContentHash(markdown);
             progress = PlanDocument.Progress(markdown);
         }
-        return await _plans.UpdateContentAsync(plan.Id, hash, progress, externalEdit: false)
+        var updated = await _plans.UpdateContentAsync(plan.Id, hash, progress, externalEdit: false)
                ?? (await _plans.GetAsync(plan.Id))!;
+        if (string.IsNullOrEmpty(updated.Description))
+        {
+            var derived = PlanDescription.Derive(markdown);
+            if (derived.Length > 0)
+                updated = await _plans.SetDescriptionIfEmptyAsync(updated.Id, derived) ?? updated;
+        }
+        return updated;
+    }
+
+    /// <summary>R1 fallback fill: derives a deterministic description from the plan file only
+    /// when the row's description is still empty. An explicit description is never overwritten;
+    /// a missing file is logged and skipped (not an error — the watcher/adopt path owns it).</summary>
+    private async Task FillDerivedDescriptionIfEmptyAsync(PlanRow plan)
+    {
+        if (!string.IsNullOrEmpty(plan.Description)) return;
+        if (!File.Exists(plan.FilePath)) return;
+        string markdown;
+        try
+        {
+            markdown = await File.ReadAllTextAsync(plan.FilePath);
+        }
+        catch (IOException ex)
+        {
+            _log.Warning(ex, "plan description fill skipped for {Slug}: could not read {File}", plan.Slug, plan.FilePath);
+            return;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            _log.Warning(ex, "plan description fill skipped for {Slug}: cannot read {File}", plan.Slug, plan.FilePath);
+            return;
+        }
+        await FillDerivedDescriptionFromMarkdownAsync(plan, markdown);
+    }
+
+    private async Task FillDerivedDescriptionFromMarkdownAsync(PlanRow plan, string markdown)
+    {
+        if (!string.IsNullOrEmpty(plan.Description)) return;
+        var derived = PlanDescription.Derive(markdown);
+        if (derived.Length == 0) return;
+        var filled = await _plans.SetDescriptionIfEmptyAsync(plan.Id, derived);
+        if (filled is not null)
+            _log.Information("plan description derived slug={Slug} description={Description}", filled.Slug, derived);
+    }
+
+    /// <summary>Idempotent startup backfill for rows created before the description column
+    /// existed: fills only empty descriptions from the plan file; explicit values stay.</summary>
+    public async Task<int> BackfillDescriptionsAsync(CancellationToken ct = default)
+    {
+        var rows = await _plans.ListAsync();
+        var filled = 0;
+        foreach (var plan in rows)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!string.IsNullOrEmpty(plan.Description)) continue;
+            if (!File.Exists(plan.FilePath))
+            {
+                _log.Debug("plan description backfill skipped slug={Slug}: file missing at {File}",
+                    plan.Slug, plan.FilePath);
+                continue;
+            }
+            string markdown;
+            try
+            {
+                markdown = await File.ReadAllTextAsync(plan.FilePath, ct);
+            }
+            catch (IOException ex)
+            {
+                _log.Warning(ex, "plan description backfill skipped slug={Slug}: could not read {File}",
+                    plan.Slug, plan.FilePath);
+                continue;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                _log.Warning(ex, "plan description backfill skipped slug={Slug}: cannot read {File}",
+                    plan.Slug, plan.FilePath);
+                continue;
+            }
+            var derived = PlanDescription.Derive(markdown);
+            if (derived.Length == 0) continue;
+            if (await _plans.SetDescriptionIfEmptyAsync(plan.Id, derived) is not null) filled++;
+        }
+        _log.Information("plan description backfill complete filled={Filled} scanned={Scanned}", filled, rows.Count);
+        return filled;
     }
 
     // ---- transitions ----

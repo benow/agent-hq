@@ -137,9 +137,12 @@ public sealed class PlanDirWatcher : IDisposable
                 {
                     var indexed = await _plans.IndexContentAsync(plan.Id, hash, progress);
                     if (indexed is not null)
+                    {
                         _log.Information(
                             "plan first-index row={Id} slug={Slug} hash={Hash} version={Version} (no updated_at bump, no plan.updated)",
                             indexed.Id, indexed.Slug, hash, indexed.Version);
+                        await FillDescriptionIfEmptyAsync(indexed);
+                    }
                     continue;
                 }
 
@@ -147,13 +150,45 @@ public sealed class PlanDirWatcher : IDisposable
                 // edit produced) come back from the same statement that wrote them, so a newer
                 // row cannot be read back in their place by a concurrent writer.
                 var updated = await _plans.UpdateContentAsync(plan.Id, hash, progress, externalEdit: true);
-                if (updated is not null) await _onExternalChange(updated);
+                if (updated is not null)
+                {
+                    await FillDescriptionIfEmptyAsync(updated);
+                    await _onExternalChange(updated);
+                }
             }
         }
         catch (Exception ex)
         {
             _log.Debug(ex, "plan watcher change handling failed for {Path}", fullPath);
         }
+    }
+
+    /// <summary>R1: derive a fallback description only while the row's description is empty.
+    /// An explicit description is never overwritten.</summary>
+    private async Task FillDescriptionIfEmptyAsync(PlanRow plan)
+    {
+        if (!string.IsNullOrEmpty(plan.Description)) return;
+        if (!File.Exists(plan.FilePath)) return;
+        string content;
+        try
+        {
+            content = await File.ReadAllTextAsync(plan.FilePath);
+        }
+        catch (IOException ex)
+        {
+            _log.Warning(ex, "plan description fill skipped slug={Slug}: could not read {File}", plan.Slug, plan.FilePath);
+            return;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            _log.Warning(ex, "plan description fill skipped slug={Slug}: cannot read {File}", plan.Slug, plan.FilePath);
+            return;
+        }
+        var derived = PlanDescription.Derive(content);
+        if (derived.Length == 0) return;
+        var filled = await _plans.SetDescriptionIfEmptyAsync(plan.Id, derived);
+        if (filled is not null)
+            _log.Information("plan description derived slug={Slug} description={Description}", filled.Slug, derived);
     }
 
     /// <summary>

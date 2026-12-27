@@ -21,7 +21,8 @@ public sealed record PlanView(
     string Id, string Slug, string Name, string RepositoryId, string FilePath, string Status,
     long Priority, bool IsBlocked, string? BlockedReason, string? SessionExternalId,
     string? ImplementedBySessionId, long Checked, long Total, long Version,
-    DateTimeOffset CreatedAt, DateTimeOffset Updated, DateTimeOffset? FinishedAt, string? Worker);
+    DateTimeOffset CreatedAt, DateTimeOffset Updated, DateTimeOffset? FinishedAt, string? Worker,
+    string Description = "");
 
 public sealed record PlanDependencyView(string Id, string Slug, string Status);
 
@@ -234,12 +235,12 @@ public sealed class FleetService
     /// <summary>Enqueues a markdown submit to the spoke that owns <paramref name="claim"/>:
     /// the spoke writes the plan file and registers it (the tree lives there).</summary>
     public Task<string> RouteSubmitAsync(SpokeRepoClaim claim, string name, string markdown,
-        string? slug, string actor) =>
+        string? slug, string actor, string? description = null) =>
         _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
             JsonSerializer.SerializeToElement(new
             {
                 submit = true, repoName = claim.RepoName, name, slug, markdown,
-                actor, actorType = "submittal"
+                description, actor, actorType = "submittal"
             }, Dtos.Json));
 
     /// <summary>Enqueues a `/plan` command to a spoke-owned repository, preserving the
@@ -385,10 +386,20 @@ public sealed class FleetService
         IReadOnlyList<string> Warnings);
 
     public async Task<SubmitOutcome> SubmitAsync(string repoRef, string? name, string? markdown,
-        string? slug = null, string? filePath = null, string actor = "submittal")
+        string? slug = null, string? filePath = null, string actor = "submittal",
+        string? description = null)
     {
         if (string.IsNullOrWhiteSpace(name))
             return new(false, 400, "name is required", null, false, null, null, null, false, false, []);
+        string? explicitDescription;
+        try
+        {
+            explicitDescription = PlanDescription.ValidateExplicit(description);
+        }
+        catch (ArgumentException ex)
+        {
+            return new(false, 422, ex.Message, null, false, null, null, null, false, false, []);
+        }
         var hubRepo = await _repos.GetAsync(repoRef);
         SpokeRepoClaim? spokeClaim = null;
         if (hubRepo is not null)
@@ -413,7 +424,8 @@ public sealed class FleetService
                     false, spokeClaim.WorkerId, null, null, false, false, []);
             if (string.IsNullOrWhiteSpace(markdown))
                 return new(false, 400, "markdown is required", null, false, null, null, null, false, false, []);
-            var commandId = await RouteSubmitAsync(spokeClaim, name, markdown, slug, actor);
+            var commandId = await RouteSubmitAsync(spokeClaim, name, markdown, slug, actor,
+                explicitDescription is { Length: > 0 } ? explicitDescription : null);
             return new(true, 202, null, null, true, spokeClaim.WorkerId, commandId, null, false, false, []);
         }
         if (hubRepo is null)
@@ -427,7 +439,8 @@ public sealed class FleetService
                 if (!string.IsNullOrWhiteSpace(markdown))
                     warnings.Add("markdown ignored: an existing file was adopted (filePath)");
                 var (plan, adoptWarnings, existing) =
-                    await _planService.RegisterExistingAsync(hubRepo, filePath.Trim(), name, slug);
+                    await _planService.RegisterExistingAsync(hubRepo, filePath.Trim(), name, slug,
+                        explicitDescription is { Length: > 0 } ? explicitDescription : null);
                 warnings.AddRange(adoptWarnings);
                 return new(true, existing ? 200 : 201, null, null, false, null, null, plan,
                     Adopted: true, existing, warnings);
@@ -435,7 +448,8 @@ public sealed class FleetService
             if (string.IsNullOrWhiteSpace(markdown))
                 return new(false, 400, "markdown is required when filePath is not supplied",
                     null, false, null, null, null, false, false, []);
-            var (created, createWarnings) = await _planService.SubmitAsync(hubRepo, name, markdown, slug);
+            var (created, createWarnings) = await _planService.SubmitAsync(hubRepo, name, markdown, slug,
+                explicitDescription is { Length: > 0 } ? explicitDescription : null);
             return new(true, 201, null, null, false, null, null, created, false, false, createWarnings);
         }
         catch (PlanService.SlugTakenException ex)
@@ -456,7 +470,7 @@ public sealed class FleetService
     private static PlanView ToView(PlanRow p) => new(
         p.Id, p.Slug, p.Name, p.RepositoryId, p.FilePath, p.Status, p.Priority, p.IsBlockedBool,
         p.BlockedReason, p.SessionExternalId, p.ImplementedBySessionId, p.Checked, p.Total,
-        p.Version, p.Created, p.Updated, p.Finished, Worker: null);
+        p.Version, p.Created, p.Updated, p.Finished, Worker: null, Description: p.Description ?? "");
 
     private static PlanView ToView(WorkerPlanRow p, string worker) => new(
         p.Id, p.Slug, p.Name, p.RepositoryId, p.FilePath, p.Status, p.Priority, p.IsBlocked != 0,
@@ -464,7 +478,7 @@ public sealed class FleetService
         p.Version, DateTimeOffset.FromUnixTimeMilliseconds(p.CreatedAt),
         DateTimeOffset.FromUnixTimeMilliseconds(p.UpdatedAt),
         p.FinishedAt is { } finished ? DateTimeOffset.FromUnixTimeMilliseconds(finished) : null,
-        worker);
+        worker, Description: p.Description ?? "");
 
     private static LessonView ToView(LessonRow l) => new(
         l.RepositoryId, l.EntryId, l.Title, l.Category, l.SourcePlanId, l.ContentHash, l.FirstSeenAt);

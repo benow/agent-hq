@@ -35,6 +35,10 @@ public interface IPlanStore
     /// </summary>
     Task<PlanRow?> ReindexContentAsync(string id, string contentHash, PlanProgress progress);
     Task UpdateMetaAsync(string id, long? priority = null, string? sessionExternalId = null);
+    /// <summary>Fills a plan's terse description only while it is empty/null (dashboard-evidence-
+    /// and-filters R1): creation and re-index may derive a fallback, but an explicit description
+    /// is never overwritten. Compare-and-set on emptiness; returns the row when it wrote.</summary>
+    Task<PlanRow?> SetDescriptionIfEmptyAsync(string id, string description);
     Task SetStatusAsync(string id, string status);
     /// <summary>Adoption bootstrap: backdate a freshly registered row to its file's mtime
     /// (created_at keeps the earlier value; no history row — adoption is not a transition).</summary>

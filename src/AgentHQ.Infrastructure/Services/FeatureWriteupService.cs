@@ -1,3 +1,4 @@
+using AgentHQ.Core.Plans;
 using AgentHQ.Infrastructure.FeatureWriteups;
 using AgentHQ.Infrastructure.Stores;
 
@@ -10,21 +11,27 @@ namespace AgentHQ.Infrastructure.Services;
 public sealed class FeatureWriteupService
 {
     public const int MaxBodyChars = 800;
+    public const int MaxHowToViewChars = 400;
     public const string AudienceAndy = "andy";
     private static readonly TimeZoneInfo Regina = ResolveRegina();
 
     private readonly IFeatureWriteupStore _store;
     private readonly FeatureVideoStore _videos;
     private readonly FeatureWriteupOptions _options;
+    private readonly IPlanStore _plans;
+    private readonly IWorkerStore _workers;
     private readonly Serilog.ILogger _logger;
     private readonly TimeProvider _time;
 
     public FeatureWriteupService(IFeatureWriteupStore store, FeatureVideoStore videos,
-        FeatureWriteupOptions options, Serilog.ILogger? logger = null, TimeProvider? time = null)
+        FeatureWriteupOptions options, IPlanStore plans, IWorkerStore workers,
+        Serilog.ILogger? logger = null, TimeProvider? time = null)
     {
         _store = store;
         _videos = videos;
         _options = options;
+        _plans = plans;
+        _workers = workers;
         _logger = logger ?? Serilog.Log.ForContext<FeatureWriteupService>();
         _time = time ?? TimeProvider.System;
     }
@@ -40,7 +47,8 @@ public sealed class FeatureWriteupService
         await SweepIfDueAsync(ct);
     }
 
-    public async Task<FeatureWriteupRow> RecordAsync(string title, string body, string? createdBy)
+    public async Task<FeatureWriteupRow> RecordAsync(string title, string body, string? createdBy,
+        string? planId = null, string? howToView = null)
     {
         title = (title ?? "").Trim();
         body = (body ?? "").Trim();
@@ -48,6 +56,12 @@ public sealed class FeatureWriteupService
         if (body.Length == 0) throw new ArgumentException("body is required");
         if (body.Length > MaxBodyChars)
             throw new ArgumentException($"body must be at most {MaxBodyChars} characters");
+        var linkedPlanId = string.IsNullOrWhiteSpace(planId) ? null : planId.Trim();
+        if (linkedPlanId is not null && !await PlanExistsAsync(linkedPlanId))
+            throw new ArgumentException($"planId '{linkedPlanId}' does not match a known plan");
+        var how = string.IsNullOrWhiteSpace(howToView) ? null : howToView.Trim();
+        if (how is not null && how.Length > MaxHowToViewChars)
+            throw new ArgumentException($"howToView must be at most {MaxHowToViewChars} characters");
         var row = new FeatureWriteupRow
         {
             Id = Guid.NewGuid().ToString("D"),
@@ -55,11 +69,75 @@ public sealed class FeatureWriteupService
             Body = body,
             Audience = AudienceAndy,
             RecordedAt = NowMs(),
-            CreatedBy = createdBy
+            CreatedBy = createdBy,
+            PlanId = linkedPlanId,
+            HowToView = how
         };
         await _store.InsertAsync(row);
-        _logger.Information("feature write-up recorded id={Id} title={Title} by={By}", row.Id, row.Title, createdBy);
+        _logger.Information(
+            "feature write-up recorded id={Id} title={Title} by={By} planId={PlanId} howToView={HasHowToView}",
+            row.Id, row.Title, createdBy, row.PlanId, row.HowToView is not null);
         return row;
+    }
+
+    private async Task<bool> PlanExistsAsync(string planId)
+    {
+        if (await _plans.GetAsync(planId) is not null) return true;
+        return (await _workers.ListPlansAsync()).Any(p => string.Equals(p.Id, planId, StringComparison.Ordinal));
+    }
+
+    public async Task<IReadOnlyList<FeatureWriteupView>> ListByPlanAsync(string planId)
+    {
+        var rows = await _store.ListByPlanAsync(planId);
+        var list = rows.Select(r => ToView(r, seen: false)).ToList();
+        _logger.Information("feature write-up list for plan={PlanId} count={Count}", planId, list.Count);
+        return list;
+    }
+
+    /// <summary>R2 idempotent backfill: links existing write-ups to a plan when the title/body
+    /// clearly names exactly one plan (exact slug/name or a keyword unique among plans). Never
+    /// guesses on ambiguity; unresolved rows are returned and logged for the operator. Only
+    /// rows whose plan_id is empty are considered, so a re-run is a no-op.</summary>
+    public async Task<WriteupBackfillReport> BackfillPlanLinksAsync(CancellationToken ct = default)
+    {
+        var unlinked = await _store.ListUnlinkedAsync();
+        var candidates = new Dictionary<string, WriteupPlanCandidate>(StringComparer.Ordinal);
+        foreach (var p in await _plans.ListAsync())
+            candidates.TryAdd(p.Id, new WriteupPlanCandidate(p.Id, p.Slug, p.Name));
+        foreach (var p in await _workers.ListPlansAsync())
+            candidates.TryAdd(p.Id, new WriteupPlanCandidate(p.Id, p.Slug, p.Name));
+        var plans = candidates.Values.ToList();
+        var report = new WriteupBackfillReport { Scanned = unlinked.Count };
+        foreach (var row in unlinked)
+        {
+            ct.ThrowIfCancellationRequested();
+            var match = FeatureWriteupMatcher.Match(row.Title, row.Body, plans);
+            if (match.PlanId is not null && await _store.SetPlanLinkIfEmptyAsync(row.Id, match.PlanId))
+            {
+                report.Linked.Add(new WriteupBackfillLink(row.Id, row.Title, match.PlanId));
+                _logger.Information(
+                    "write-up backfill linked id={Id} title={Title} planId={PlanId} status={Status}",
+                    row.Id, row.Title, match.PlanId, match.Status);
+            }
+            else if (match.Status == FeatureWriteupMatchStatus.Ambiguous)
+            {
+                report.Ambiguous.Add(new WriteupBackfillUnresolved(row.Id, row.Title, match.CandidatePlanIds));
+                _logger.Information(
+                    "write-up backfill unresolved id={Id} title={Title} reason=ambiguous candidates={Candidates} — left unlinked",
+                    row.Id, row.Title, string.Join(",", match.CandidatePlanIds));
+            }
+            else
+            {
+                report.Unmatched.Add(new WriteupBackfillUnresolved(row.Id, row.Title, match.CandidatePlanIds));
+                _logger.Information(
+                    "write-up backfill unresolved id={Id} title={Title} reason=no-plan-named — left unlinked",
+                    row.Id, row.Title);
+            }
+        }
+        _logger.Information(
+            "write-up backfill complete scanned={Scanned} linked={Linked} ambiguous={Ambiguous} unmatched={Unmatched}",
+            report.Scanned, report.Linked.Count, report.Ambiguous.Count, report.Unmatched.Count);
+        return report;
     }
 
     public async Task<FeatureWriteupRow> AttachVideoAsync(string id, Stream body, string? contentType, CancellationToken ct = default)
@@ -256,7 +334,9 @@ public sealed class FeatureWriteupService
         VideoUrl = string.IsNullOrEmpty(row.VideoKey) ? null : MediaUrl(row.Id),
         Unseen = !seen,
         RecordedAt = row.RecordedAt,
-        NotifiedAt = row.NotifiedAt
+        NotifiedAt = row.NotifiedAt,
+        PlanId = row.PlanId,
+        HowToView = row.HowToView
     };
 
     private long NowMs() => _time.GetUtcNow().ToUnixTimeMilliseconds();
@@ -306,4 +386,18 @@ public sealed class FeatureWriteupView
     public long? NotifiedAt { get; set; }
     public string? VideoUrl { get; set; }
     public bool Unseen { get; set; }
+    public string? PlanId { get; set; }
+    public string? HowToView { get; set; }
+}
+
+public sealed record WriteupBackfillLink(string WriteupId, string Title, string PlanId);
+public sealed record WriteupBackfillUnresolved(string WriteupId, string Title,
+    IReadOnlyList<string> CandidatePlanIds);
+
+public sealed class WriteupBackfillReport
+{
+    public int Scanned { get; set; }
+    public List<WriteupBackfillLink> Linked { get; } = new();
+    public List<WriteupBackfillUnresolved> Ambiguous { get; } = new();
+    public List<WriteupBackfillUnresolved> Unmatched { get; } = new();
 }

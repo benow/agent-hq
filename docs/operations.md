@@ -293,6 +293,24 @@ Spoke SQLite (laptop: `~/.local/share/agent-hq/agent-hq.sqlite`; backup with
 `repo_name`/`repository_id` names the demo repo), using the same repository-name match. Then run
 `GET /dashboard` and `list_repositories` to confirm the demo rows are gone and the counts dropped.
 
+## Startup backfills (idempotent)
+
+Two deterministic, idempotent backfills run on every hub/spoke start after migrations:
+
+- **Plan descriptions** — every `plans` row whose `description` is null/empty is filled from its
+  plan file (first Summary / Decision "What this changes" / Goal sentence, markdown stripped,
+  ≤240 chars). Explicit descriptions are never overwritten; a missing file is logged and skipped.
+- **Feature write-up plan links** — every `feature_writeups` row whose `plan_id` is empty is
+  matched against the hub and spoke-projected plans: an exact plan slug/name phrase wins, else a
+  plan keyword unique among plans. Two matching plans is ambiguous and is left unlinked. The
+  startup log prints `write-up backfill complete scanned=… linked=… ambiguous=… unmatched=…`
+  with each unresolved title/candidate list; re-running finds no empty links to change.
+
+Migrations `0013_PlanDescription` / `0014_FeatureWriteupLinks` (SQLite) and
+`0011_PlanDescription` / `0012_FeatureWriteupLinks` (PostgreSQL) add the columns both providers
+use. The dashboard's rolling "Recently finished" window is `finishedMinutes` (default 30,
+clamped 1..10080); `windowDays` remains a deprecated input for the `finishedInWindow` count.
+
 ## First-index and re-index semantics
 
 Indexing a plan file is not an edit:

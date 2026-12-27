@@ -137,10 +137,11 @@ every other read route.
 
 | Parameter | Effect |
 |---|---|
-| `windowDays` | Recently-finished window in days. Default `7`; valid `1..365`. Out of range is `400 {"ok":false,"error":"…"}` |
+| `finishedMinutes` | Rolling recently-finished window in minutes. Default `30`; clamped `1..10080` |
+| `windowDays` | Deprecated legacy days input (default `7`, valid `1..365`; out of range `400 {"ok":false,"error":"…"}`) used only for the `finishedInWindow` count; `recentlyFinished` is always the `finishedMinutes` window |
 
-Response: `{ windowDays, counts, inProgress, queued, verificationQueue, recentlyFinished,
-attention, activeSessions }`.
+Response: `{ windowDays, finishedMinutes, finishedInWindow, counts, inProgress, queued,
+verificationQueue, recentlyFinished, attention, activeSessions }`.
 
 - `counts`: `{ inProgress, queued, verificationQueue, recentlyFinished, blocked, stalled,
   attention }` — true bucket totals before list bounds; `attention` is the distinct plan count
@@ -152,7 +153,9 @@ attention, activeSessions }`.
   `priority` desc then `createdAt` asc; each card carries `rank` (1 = next up),
   `dependencies` and `unmetDependencies` as `{id, slug, status, met}`.
 - `verificationQueue`: `implemented`.
-- `recentlyFinished`: `verified`/`done` with `finishedAt` inside the window, newest first.
+- `recentlyFinished`: `verified`/`done` with `finishedAt` inside the rolling `finishedMinutes`
+  window (default 30 min), newest first; `finishedInWindow` is the deprecated
+  finished-in-`windowDays` count.
 - `attention`: `{ blocked, stalledInProgress, verificationQueue }` — blocked plans (with
   `blockedReason` and blockers), in-progress plans with no live session, and the verification
   queue repeated.
@@ -199,12 +202,16 @@ projection's attributed `worker_lessons` rows.
 ### `POST /plans`
 
 ```json
-{"repo": "workspace", "name": "Export CSV", "markdown": "# Export CSV\n\n## Goal\n…"}
+{"repo": "workspace", "name": "Export CSV", "markdown": "# Export CSV\n\n## Goal\n…",
+ "description": "Optional one-line summary"}
 ```
 
-Writes `docs/plans/<slug>.md`, indexes it at status `submitted`, emits `plan.created`. Returns
-`201` with `{id, slug, status, warnings, file}`. `warnings` lists convention sections that are
-missing (soft validation — the plan is still created). For a spoke-owned repository (by hub
+`description` is optional (trimmed, max 240 chars, `422` with a clear error when too long —
+never truncated). When omitted/empty it is derived deterministically from the plan's first
+Summary / Decision ("What this changes" paragraph) / Goal sentence, markdown stripped, capped at
+240 chars. Writes `docs/plans/<slug>.md`, indexes it at status `submitted`, emits `plan.created`.
+Returns `201` with `{id, slug, status, description, warnings, file}`. `warnings` lists convention
+sections that are missing (soft validation — the plan is still created). For a spoke-owned repository (by hub
 repo id/path or spoke claim name) a markdown submit is queued to the owning spoke and returns
 `202 {routed: true, workerId, commandId}`; `filePath` adopt is refused `422` for spoke-owned
 repositories (the file lives on the spoke).
@@ -221,16 +228,18 @@ repositories (the file lives on the spoke).
 
 Hub-local plans and spoke plan projections are merged into one list (spoke rows carry
 `worker` and their `repositoryId` is the spoke's repository id). Rows: `id`, `slug`, `name`,
-`status`, `priority`, `blocked`, `blockedReason`, `session`, `implementedBy`,
+`description`, `status`, `priority`, `blocked`, `blockedReason`, `session`, `implementedBy`,
 `progress {checkedCount, total}`, `version`, `updated`, `repositoryId`, `worker`.
 Ordered by priority desc, then last update desc. Projected plans have no replicated
 dependencies, so their `ready` check applies status + blocked only.
 
 ### `GET /plans/{id}`
 
-Metadata plus `dependencies {id, slug, status}` and `history` — one row per transition: `fromStatus`,
-`toStatus`, `actorType`, `actorSessionId`, `command`, `gitHead`, `note`, `separationOfDutiesWarning`,
-`at`. A spoke-projected plan answers too: `worker` names the spoke, the content and history come
+Metadata (including `description`) plus `dependencies {id, slug, status}`, `history` — one row
+per transition: `fromStatus`, `toStatus`, `actorType`, `actorSessionId`, `command`, `gitHead`,
+`note`, `separationOfDutiesWarning`, `at` — and `writeups`, the linked completion write-ups
+(title, body, `howToView`, `videoUrl`, published/recorded metadata) for the drawer's Evidence
+tab. A spoke-projected plan answers too: `worker` names the spoke, the content and history come
 from the projection (`dependencies` is empty). `PATCH /plans/{id}` (priority/session link) and
 `PATCH /plans/{id}/status` (status or blocked toggle) on a spoke-projected plan return `202`
 with `{routed: true, workerId, commandId}` — the spoke applies the change and the next snapshot
@@ -392,8 +401,11 @@ Streamable-HTTP MCP endpoint. The tools are documented in [MCP tools](mcp.md).
 ## Feature summary
 
 Andy's digest lives at `GET /summary` (own HTML, not the plan board). REST twins are under
-`/api/feature-writeups`. Playback is `GET /feature-videos/{id}` with Range. Full contract:
-[Feature summary](feature-summary.md).
+`/api/feature-writeups`. Playback is `GET /feature-videos/{id}` with Range. `POST
+/api/feature-writeups` and `feature_writeup_record` accept optional `planId` (must match a known
+hub or spoke-projected plan; `422` otherwise) and `howToView` (≤ 400 chars); list responses
+carry both fields, and `GET /api/feature-writeups/plan/{planId}` returns the write-ups linked to
+one plan for its Evidence tab. Full contract: [Feature summary](feature-summary.md).
 
 ## Web UI
 
