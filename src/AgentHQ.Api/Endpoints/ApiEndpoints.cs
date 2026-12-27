@@ -212,8 +212,9 @@ public static class ApiEndpoints
         {
             // One path for REST and MCP: hub-local write/adopt or downward routing to the
             // owning spoke (the tree lives there). Status-code semantics live in FleetService.
+            // An optional declared write scope (collision-guards R2) validates on both routes.
             var outcome = await fleet.SubmitAsync(req.Repo ?? "", req.Name, req.Markdown, req.Slug,
-                req.FilePath, description: req.Description);
+                req.FilePath, "submittal", description: req.Description, writeScope: req.WriteScope);
             if (!outcome.Ok)
                 return outcome.StatusCode == 422
                     ? Results.Json(new { ok = false, error = outcome.Error, detail = outcome.Detail }, statusCode: 422)
@@ -236,17 +237,10 @@ public static class ApiEndpoints
         });
 
         app.MapGet("/plans", async (string? repo, string? status, bool? ready, bool? blocked, bool? now,
-            FleetService fleet) =>
+            bool? includeClaimed, FleetService fleet) =>
         {
-            var rows = await fleet.ListPlansAsync(repo, status, ready, blocked, now);
-            return Results.Json(rows.Select(p => new
-            {
-                p.Id, p.Slug, p.Name, p.Description, p.Status, priority = p.Priority,
-                blocked = p.IsBlocked, blockedReason = p.BlockedReason,
-                session = p.SessionExternalId, implementedBy = p.ImplementedBySessionId,
-                progress = new { checkedCount = p.Checked, total = p.Total },
-                p.Version, updated = p.Updated, repositoryId = p.RepositoryId, worker = p.Worker
-            }));
+            var rows = await fleet.ListPlansAsync(repo, status, ready, blocked, now, includeClaimed);
+            return Results.Json(rows.Select(PlanListItemJson));
         });
 
         app.MapGet("/plans/{id}", async (string id, FleetService fleet, FeatureWriteupService writeups) =>
@@ -266,6 +260,10 @@ public static class ApiEndpoints
                 plan.RepositoryId, worker = plan.Worker,
                 blocked = plan.IsBlocked, blockedReason = plan.BlockedReason,
                 session = plan.SessionExternalId, implementedBy = plan.ImplementedBySessionId,
+                claimedBy = plan.ClaimedBy, claimedAt = plan.ClaimedAt,
+                claimWorktree = plan.ClaimWorktree, claimBranch = plan.ClaimBranch,
+                writeScope = plan.WriteScope,
+                clashes = plan.Clashes,
                 progress = new { checkedCount = plan.Checked, total = plan.Total },
                 plan.Version, updated = plan.Updated, file = plan.FilePath,
                 fileMissing = detail.FileMissing ? (bool?)true : null,
@@ -412,6 +410,64 @@ public static class ApiEndpoints
                 ok = true, slug = outcome.Plan!.Slug, file = outcome.Plan.FilePath, fileKept = true,
                 warnings = outcome.Warnings
             });
+        });
+
+        // Implement-claim (collision-guards R1): first writer wins. A foreign live claim is
+        // refused (422) naming the holder, claim time and release path; the holder's own
+        // re-claim refreshes; a stale claim may be taken over. Spoke-projected plans route.
+        app.MapPost("/plans/{id}/claim", async (string id, ClaimPlanRequest req, FleetService fleet,
+            Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+        {
+            var principal = accessor.HttpContext?.GetPrincipal();
+            var holder = !string.IsNullOrWhiteSpace(req.Holder)
+                ? req.Holder
+                : !string.IsNullOrWhiteSpace(req.SessionId)
+                    ? req.SessionId
+                    : principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
+                        ? name
+                        : "andy";
+            var outcome = await fleet.ClaimPlanAsync(id, holder,
+                string.IsNullOrWhiteSpace(req.Worktree) ? null : req.Worktree,
+                string.IsNullOrWhiteSpace(req.Branch) ? null : req.Branch,
+                string.IsNullOrWhiteSpace(req.Note) ? null : req.Note,
+                req.By ?? holder);
+            return OutcomeResult(outcome, routedNote:
+                "the owning spoke records the claim on its own row; the projection refreshes with it");
+        });
+
+        // Claim release (collision-guards R1): the holder always may; anyone may release a
+        // claim older than the TTL with a note. Spoke-projected plans route.
+        app.MapPost("/plans/{id}/release", async (string id, ReleasePlanRequest req, FleetService fleet,
+            Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+        {
+            var principal = accessor.HttpContext?.GetPrincipal();
+            var by = string.IsNullOrWhiteSpace(req.By)
+                ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
+                    ? name : "andy"
+                : req.By;
+            var outcome = await fleet.ReleasePlanAsync(id,
+                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId,
+                string.IsNullOrWhiteSpace(req.Note) ? null : req.Note,
+                by!);
+            return OutcomeResult(outcome, routedNote:
+                "the owning spoke releases the claim on its own row; the projection refreshes with it");
+        });
+
+        // Declared write scope (collision-guards R2): replaces the whole list (an empty list
+        // clears it). Validated in Core; only the live claimant may change a claimed plan's
+        // scope. Spoke-projected plans route.
+        app.MapPut("/plans/{id}/write-scope", async (string id, WriteScopeRequest req, FleetService fleet,
+            Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+        {
+            var principal = accessor.HttpContext?.GetPrincipal();
+            var by = string.IsNullOrWhiteSpace(req.By)
+                ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
+                    ? name : "andy"
+                : req.By;
+            var outcome = await fleet.SetWriteScopeAsync(id, req.WriteScope,
+                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId, by!);
+            return OutcomeResult(outcome, routedNote:
+                "the owning spoke applies the write scope to its own row; the projection refreshes with it");
         });
 
         app.MapPatch("/plans/{id}/status", async (string id, PatchStatusRequest req, IPlanStore store,
@@ -616,7 +672,7 @@ public static class ApiEndpoints
 
     public record RegisterRepoRequest(string? RootPath, bool? IsDefault);
     public record SubmitPlanRequest(string? Repo, string? Name, string? Markdown, string? Slug,
-        string? FilePath, string? Description = null);
+        string? FilePath, string? Description = null, IReadOnlyList<string>? WriteScope = null);
     public record RepointRequest(string? Path, string? By);
     public record UpdateContentRequest(string? Markdown);
     public record PatchPlanRequest(long? Priority, string? SessionId);
@@ -625,6 +681,56 @@ public static class ApiEndpoints
     public record RetireDuplicateRequest(string? CanonicalPlanId, string? SessionId, string? By, string? Note);
     public record PlanCommandRequest(string? Command, string? Note, string? By);
     public record MessageRequest(string Body, string? By);
+    public record ClaimPlanRequest(string? Holder, string? SessionId, string? Worktree, string? Branch,
+        string? Note, string? By);
+    public record ReleasePlanRequest(string? SessionId, string? Note, string? By);
+    public record WriteScopeRequest(IReadOnlyList<string>? WriteScope, string? SessionId, string? By);
 
     public record DependencyRequest(string? RequiresPlanId);
+
+    /// <summary>Shared mapping for GET /plans rows (and the MCP list_plans shape): the fields
+    /// the table and the filters read, plus the claim (collision-guards R1), the declared
+    /// write scope and the advisory clash list (R2). Nulls are omitted by the host's JSON
+    /// policy, so an unclaimed/undeclared plan serializes exactly as before.</summary>
+    public static object PlanListItemJson(PlanView p) => new
+    {
+        p.Id, p.Slug, p.Name, p.Description, p.Status, priority = p.Priority,
+        blocked = p.IsBlocked, blockedReason = p.BlockedReason,
+        session = p.SessionExternalId, implementedBy = p.ImplementedBySessionId,
+        claimedBy = p.ClaimedBy, claimedAt = p.ClaimedAt,
+        claimWorktree = p.ClaimWorktree, claimBranch = p.ClaimBranch,
+        writeScope = p.WriteScope, clashes = p.Clashes,
+        progress = new { checkedCount = p.Checked, total = p.Total },
+        p.Version, updated = p.Updated, repositoryId = p.RepositoryId, worker = p.Worker
+    };
+
+    /// <summary>One status mapping for the claim/release/write-scope routes: hub-local plans
+    /// answer 200 or the rule refusal; routed ones answer 202 naming the owning spoke.</summary>
+    private static IResult OutcomeResult(Infrastructure.Services.FleetService.PlanMutationOutcome outcome,
+        string routedNote) =>
+        outcome.StatusCode switch
+        {
+            200 => Results.Ok(new
+            {
+                ok = true,
+                plan = outcome.Plan is null
+                    ? null
+                    : PlanListItemJson(new PlanView(
+                        outcome.Plan.Id, outcome.Plan.Slug, outcome.Plan.Name, outcome.Plan.RepositoryId,
+                        outcome.Plan.FilePath, outcome.Plan.Status, outcome.Plan.Priority,
+                        outcome.Plan.IsBlockedBool, outcome.Plan.BlockedReason, outcome.Plan.SessionExternalId,
+                        outcome.Plan.ImplementedBySessionId, outcome.Plan.Checked, outcome.Plan.Total,
+                        outcome.Plan.Version, outcome.Plan.Created, outcome.Plan.Updated, outcome.Plan.Finished,
+                        Worker: null, outcome.Plan.ClaimedBy, outcome.Plan.Claimed, outcome.Plan.ClaimWorktree,
+                        outcome.Plan.ClaimBranch, WriteScope.Parse(outcome.Plan.WriteScope))),
+                warnings = outcome.Warnings
+            }),
+            202 => Results.Accepted(null, new
+            {
+                ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                note = routedNote
+            }),
+            404 => Results.NotFound(new { ok = false, error = "not_found", detail = outcome.Error }),
+            _ => Results.UnprocessableEntity(new { ok = false, error = outcome.Error })
+        };
 }

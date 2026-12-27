@@ -39,13 +39,18 @@ public sealed class PlanService
     private readonly Dictionary<string, PlanDirWatcher> _watchers = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _pathGates = new(StringComparer.Ordinal);
 
+    /// <summary>How long a plan claim stays live before another session may take it over or
+    /// release it (collision-guards R1; AGENTHQ_CLAIM_TTL_MINUTES, default 30).</summary>
+    public TimeSpan ClaimTtl { get; }
+
     public PlanService(IPlanStore plans, IRepositoryStore repositories, IEventStore events,
-        Serilog.ILogger? logger = null)
+        Serilog.ILogger? logger = null, TimeSpan? claimTtl = null)
     {
         _plans = plans;
         _repositories = repositories;
         _events = events;
         _log = (logger ?? Serilog.Log.ForContext<PlanService>()).ForContext("Subsystem", "plans");
+        ClaimTtl = claimTtl ?? TimeSpan.FromMinutes(Core.Plans.PlanClaim.DefaultTtlMinutes);
     }
 
     public IEnumerable<PlanDirWatcher> Watchers => _watchers.Values;
@@ -250,12 +255,18 @@ public sealed class PlanService
 
     public async Task<(PlanRow Plan, IReadOnlyList<string> Warnings)> SubmitAsync(
         RepositoryRow repo, string name, string markdown, string? slug = null,
-        string? description = null)
+        string? description = null, IReadOnlyList<string>? writeScope = null)
     {
         var explicitDescription = PlanDescription.ValidateExplicit(description);
         var planDescription = explicitDescription.Length > 0
             ? explicitDescription
             : PlanDescription.Derive(markdown);
+        // Declared write scope (collision-guards R2) validates at the door: an invalid entry
+        // refuses the submit rather than storing a scope the clash rule would silently ignore.
+        var (scope, scopeErrors) = WriteScope.Validate(writeScope);
+        if (scopeErrors.Count > 0)
+            throw new ArgumentException(
+                "writeScope refused: " + string.Join("; ", scopeErrors), nameof(writeScope));
         var (chosen, slugWarning) = await ChooseSlugAsync(repo, name, slug);
         var dir = Path.Combine(repo.RootPath, repo.PlansDir);
         Directory.CreateDirectory(dir);
@@ -277,6 +288,7 @@ public sealed class PlanService
             ContentHash = PlanDirWatcher.ContentHash(markdown),
             Checked = progress.Checked,
             Total = progress.Total,
+            WriteScope = WriteScope.Serialize(scope),
             CreatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
@@ -587,6 +599,240 @@ public sealed class PlanService
             ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
         await _plans.UpdateMetaAsync(plan.Id, priority, sessionExternalId);
     }
+
+    // ---- implement claim + write scope (agent-hq-collision-guards R1/R2) ----
+
+    private const string ReleaseHint = "release_plan (MCP) or POST /plans/{id}/release";
+
+    /// <summary>Explicit claim (MCP claim_plan / POST /plans/{id}/claim): first writer wins.
+    /// A foreign live claim is refused naming the holder, the claim time and the release
+    /// path; the holder's own re-claim refreshes it; a stale claim is taken over. The
+    /// worktree/branch default to the plan file's Worktree/Branch header.</summary>
+    public async Task<TransitionOutcome> ClaimPlanAsync(PlanRow plan, string holder,
+        string? worktree, string? branch, string? note, string actorType)
+    {
+        if (string.IsNullOrWhiteSpace(holder))
+            return Fail(plan, "claim requires a session or agent id (the holder of record)");
+        var now = DateTimeOffset.UtcNow;
+        var current = await _plans.GetAsync(plan.Id) ?? plan;
+        if (PlanClaim.IsLive(current.ClaimedBy, current.ClaimedAt, now, ClaimTtl)
+            && !string.Equals(current.ClaimedBy, holder, StringComparison.Ordinal))
+            return Fail(plan, PlanClaim.Refusal(current.ClaimedBy!, current.Claimed!.Value, ClaimTtl, ReleaseHint));
+
+        var (resolvedWorktree, resolvedBranch) = await ResolveClaimLocationAsync(plan, worktree, branch);
+        var taken = await _plans.ClaimAsync(plan.Id, holder.Trim(), now.ToUnixTimeMilliseconds(),
+            resolvedWorktree, resolvedBranch, (now - ClaimTtl).ToUnixTimeMilliseconds());
+        if (!taken)
+        {
+            // Lost a race: re-read and name the winner (the refusal must never guess).
+            var winner = await _plans.GetAsync(plan.Id) ?? plan;
+            if (winner.ClaimedBy is { } held && !string.Equals(held, holder, StringComparison.Ordinal))
+                return Fail(plan, PlanClaim.Refusal(held, winner.Claimed ?? now, ClaimTtl, ReleaseHint));
+            return Fail(plan, "claim was not written — the plan row changed during the claim; re-read and retry");
+        }
+
+        var updated = (await _plans.GetAsync(plan.Id))!;
+        await _events.AppendAsync(EventTypes.PlanClaimed, new
+        {
+            planId = plan.Id, slug = plan.Slug, repositoryId = plan.RepositoryId,
+            holder = holder.Trim(), worktree = resolvedWorktree, branch = resolvedBranch,
+            note, actor = holder.Trim(), actorType
+        });
+        await _plans.AddHistoryAsync(new HistoryRow
+        {
+            PlanId = plan.Id,
+            FromStatus = plan.Status,
+            ToStatus = plan.Status,
+            ActorType = actorType,
+            ActorSessionId = holder.Trim(),
+            Command = "claim",
+            Note = ClaimNote(resolvedWorktree, resolvedBranch, note)
+        });
+        _log.Information("plan claim {Slug} taken by {Holder} worktree={Worktree} branch={Branch}",
+            plan.Slug, holder.Trim(), resolvedWorktree, resolvedBranch);
+        return new TransitionOutcome(true, null, Array.Empty<string>(), updated);
+    }
+
+    /// <summary>Spoke-side claim addressed by slug — the hub routes the owning spoke the same
+    /// verb; the spoke's row is the truth.</summary>
+    public async Task<TransitionOutcome> ClaimBySlugAsync(string repositoryId, string slug,
+        string holder, string? worktree, string? branch, string? note, string actorType)
+    {
+        var plan = await _plans.GetBySlugAsync(repositoryId, slug)
+            ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
+        return await ClaimPlanAsync(plan, holder, worktree, branch, note, actorType);
+    }
+
+    /// <summary>Release: the holder always may; anyone may release a claim older than the
+    /// TTL (stale); an unclaimed plan is a no-op reported as a warning.</summary>
+    public async Task<TransitionOutcome> ReleasePlanAsync(PlanRow plan, string? sessionId,
+        string? note, string actorType)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var current = await _plans.GetAsync(plan.Id) ?? plan;
+        if (string.IsNullOrWhiteSpace(current.ClaimedBy))
+            return new TransitionOutcome(true, null,
+                new[] { "no live claim to release; nothing changed" }, current);
+        if (PlanClaim.IsLive(current.ClaimedBy, current.ClaimedAt, now, ClaimTtl)
+            && sessionId is not null
+            && !string.Equals(current.ClaimedBy, sessionId, StringComparison.Ordinal))
+            return Fail(plan,
+                PlanClaim.Refusal(current.ClaimedBy!, current.Claimed!.Value, ClaimTtl, ReleaseHint)
+                + " — a live claim is released by its holder; a stale one (older than "
+                + $"{ClaimTtl.TotalMinutes:0} minutes) may be released by anyone with a note");
+
+        var released = await _plans.ReleaseClaimAsync(plan.Id, sessionId,
+            (now - ClaimTtl).ToUnixTimeMilliseconds());
+        if (!released)
+        {
+            var winner = await _plans.GetAsync(plan.Id) ?? plan;
+            if (winner.ClaimedBy is { } held)
+                return Fail(plan, PlanClaim.Refusal(held, winner.Claimed ?? now, ClaimTtl, ReleaseHint));
+            return Fail(plan, "release was not written — the plan row changed during the release; re-read and retry");
+        }
+
+        var updated = (await _plans.GetAsync(plan.Id))!;
+        var actor = string.IsNullOrWhiteSpace(sessionId) ? actorType : sessionId!;
+        await _events.AppendAsync(EventTypes.PlanReleased, new
+        {
+            planId = plan.Id, slug = plan.Slug, repositoryId = plan.RepositoryId,
+            holder = current.ClaimedBy, actor, actorType, note,
+            stale = !string.Equals(current.ClaimedBy, actor, StringComparison.Ordinal)
+        });
+        await _plans.AddHistoryAsync(new HistoryRow
+        {
+            PlanId = plan.Id,
+            FromStatus = plan.Status,
+            ToStatus = plan.Status,
+            ActorType = actorType,
+            ActorSessionId = sessionId,
+            Command = "release",
+            Note = $"released from '{current.ClaimedBy}'" + (string.IsNullOrWhiteSpace(note) ? "" : $" — {note}")
+        });
+        _log.Information("plan claim {Slug} released by {Actor} (was {Holder})",
+            plan.Slug, actor, current.ClaimedBy);
+        return new TransitionOutcome(true, null, Array.Empty<string>(), updated);
+    }
+
+    /// <summary>Spoke-side release addressed by slug.</summary>
+    public async Task<TransitionOutcome> ReleaseBySlugAsync(string repositoryId, string slug,
+        string? sessionId, string? note, string actorType)
+    {
+        var plan = await _plans.GetBySlugAsync(repositoryId, slug)
+            ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
+        return await ReleasePlanAsync(plan, sessionId, note, actorType);
+    }
+
+    /// <summary>Sets the declared write scope (collision-guards R2): validated here, refused
+    /// for a plan another session holds a live claim on (the claimant curates its own scope),
+    /// stored canonically, and announced so the board's clash badge follows.</summary>
+    public async Task<TransitionOutcome> SetWriteScopeAsync(PlanRow plan,
+        IEnumerable<string>? writeScope, string? sessionId, string actorType)
+    {
+        var (scope, errors) = WriteScope.Validate(writeScope);
+        if (errors.Count > 0)
+            return Fail(plan, "writeScope refused: " + string.Join("; ", errors));
+        var now = DateTimeOffset.UtcNow;
+        var current = await _plans.GetAsync(plan.Id) ?? plan;
+        if (PlanClaim.IsLive(current.ClaimedBy, current.ClaimedAt, now, ClaimTtl)
+            && (sessionId is null
+                || !string.Equals(current.ClaimedBy, sessionId, StringComparison.Ordinal)))
+            return Fail(plan,
+                $"plan is claimed by '{current.ClaimedBy}'; only the claimant may change its write scope " +
+                $"(claim it first with claim_plan, or wait {ClaimTtl.TotalMinutes:0} minutes for the claim to go stale)");
+
+        var updated = await _plans.SetWriteScopeAsync(plan.Id, WriteScope.Serialize(scope))
+            ?? (await _plans.GetAsync(plan.Id))!;
+        await _events.AppendAsync(EventTypes.PlanWriteScopeChanged, new
+        {
+            planId = plan.Id, slug = plan.Slug, repositoryId = plan.RepositoryId,
+            writeScope = scope, actor = sessionId ?? actorType, actorType
+        });
+        _log.Information("plan {Slug} write scope set to [{Scope}] by {Actor}",
+            plan.Slug, string.Join(", ", scope), sessionId ?? actorType);
+        return new TransitionOutcome(true, null, Array.Empty<string>(), updated);
+    }
+
+    /// <summary>Spoke-side write-scope set addressed by slug.</summary>
+    public async Task<TransitionOutcome> SetWriteScopeBySlugAsync(string repositoryId, string slug,
+        IEnumerable<string>? writeScope, string? sessionId, string actorType)
+    {
+        var plan = await _plans.GetBySlugAsync(repositoryId, slug)
+            ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
+        return await SetWriteScopeAsync(plan, writeScope, sessionId, actorType);
+    }
+
+    /// <summary>Explicit inputs win; otherwise the claim location comes from the plan file's
+    /// Worktree/Branch header (the registry line the plan lifecycle stamps on every plan).</summary>
+    private async Task<(string? Worktree, string? Branch)> ResolveClaimLocationAsync(
+        PlanRow plan, string? worktree, string? branch)
+    {
+        if (!string.IsNullOrWhiteSpace(worktree) && !string.IsNullOrWhiteSpace(branch))
+            return (worktree.Trim(), branch.Trim());
+        var content = await TryReadContentAsync(plan);
+        var (headerWorktree, headerBranch) = content.IsFound
+            ? PlanDocument.WorktreeHeader(content.Markdown)
+            : (null, null);
+        return (
+            string.IsNullOrWhiteSpace(worktree) ? headerWorktree : worktree.Trim(),
+            string.IsNullOrWhiteSpace(branch) ? headerBranch : branch.Trim());
+    }
+
+    private static string ClaimNote(string? worktree, string? branch, string? note)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(worktree)) parts.Add($"worktree={worktree}");
+        if (!string.IsNullOrWhiteSpace(branch)) parts.Add($"branch={branch}");
+        if (!string.IsNullOrWhiteSpace(note)) parts.Add(note);
+        return parts.Count == 0 ? "claim taken" : string.Join(" · ", parts);
+    }
+
+    /// <summary>
+    /// The work-command claim gate (R1): a move into implementing is refused while another
+    /// session holds a live claim, and the winner's claim is written BEFORE the transition so
+    /// a refusal never leaves a half-moved plan. A claim the same session already holds
+    /// proceeds silently (the explicit claim_plan call is the refresh path).
+    /// </summary>
+    private async Task<TransitionOutcome?> ClaimForWorkAsync(PlanRow plan, string? actorSessionId,
+        string actorType)
+    {
+        var holder = string.IsNullOrWhiteSpace(actorSessionId) ? actorType : actorSessionId!;
+        var now = DateTimeOffset.UtcNow;
+        var current = await _plans.GetAsync(plan.Id) ?? plan;
+        if (string.Equals(current.ClaimedBy, holder, StringComparison.Ordinal)) return null;
+        if (PlanClaim.IsLive(current.ClaimedBy, current.ClaimedAt, now, ClaimTtl))
+            return Fail(plan, PlanClaim.Refusal(current.ClaimedBy!, current.Claimed!.Value, ClaimTtl, ReleaseHint));
+
+        var (worktree, branch) = await ResolveClaimLocationAsync(plan, null, null);
+        var taken = await _plans.ClaimAsync(plan.Id, holder, now.ToUnixTimeMilliseconds(),
+            worktree, branch, (now - ClaimTtl).ToUnixTimeMilliseconds());
+        if (!taken)
+        {
+            var winner = await _plans.GetAsync(plan.Id) ?? plan;
+            if (winner.ClaimedBy is { } held && !string.Equals(held, holder, StringComparison.Ordinal))
+                return Fail(plan, PlanClaim.Refusal(held, winner.Claimed ?? now, ClaimTtl, ReleaseHint));
+            return Fail(plan, "claim was not written — the plan row changed during the claim; re-read and retry");
+        }
+        await _events.AppendAsync(EventTypes.PlanClaimed, new
+        {
+            planId = plan.Id, slug = plan.Slug, repositoryId = plan.RepositoryId,
+            holder, worktree, branch, actor = holder, actorType
+        });
+        await _plans.AddHistoryAsync(new HistoryRow
+        {
+            PlanId = plan.Id,
+            FromStatus = plan.Status,
+            ToStatus = plan.Status,
+            ActorType = actorType,
+            ActorSessionId = holder,
+            Command = "claim",
+            Note = ClaimNote(worktree, branch, null)
+        });
+        _log.Information("plan {Slug} claimed for {Holder} via the implement path worktree={Worktree} branch={Branch}",
+            plan.Slug, holder, worktree, branch);
+        return null;
+    }
+
 
     /// <summary>
     /// Reads a plan's file, or answers that the registration outlived it (D12): a row whose file
@@ -1278,6 +1524,15 @@ public sealed class PlanService
             });
         }
 
+        // The implement claim gate (collision-guards R1): entering implementing records the
+        // implementer's claim (first writer wins) BEFORE the transition, so a refusal never
+        // leaves a half-moved plan.
+        if (target is PlanStatus.Implementing)
+        {
+            var gate = await ClaimForWorkAsync(plan, actorSessionId, actor.Type);
+            if (gate is not null) return gate;
+        }
+
         if (sub == "implement")
         {
             var unmet = (await _plans.DependenciesAsync(plan.Id))
@@ -1335,6 +1590,14 @@ public sealed class PlanService
         string? gitHead = null;
         if (target is PlanStatus.Implementing or PlanStatus.Implemented or PlanStatus.Verified)
             gitHead = GitHead(repo);
+
+        // The manual path enforces the same implement-claim gate as the command path — both
+        // arrive here through PlanService, and neither may bypass first-writer-wins.
+        if (target is PlanStatus.Implementing)
+        {
+            var gate = await ClaimForWorkAsync(plan, actorSessionId, actorType);
+            if (gate is not null) return gate;
+        }
 
         bool sodWarning = false;
         var warnings = result.Warnings.ToList();

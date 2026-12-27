@@ -378,10 +378,12 @@ public sealed class SpokeForwarder
     /// passthrough — the original session id or identity, never the worker.</summary>
     private sealed record PlanCommandPayload(string Prompt, string RepoName, string Actor, string ActorType,
         bool Submit = false, string? Name = null, string? Slug = null, string? Markdown = null,
-        string? Description = null,
+        string? Description = null, string[]? WriteScope = null,
         bool Meta = false, long? Priority = null, string? SessionId = null,
         bool CloseArchived = false, string? ArchivedPath = null, string? Note = null,
-        bool RetireDuplicate = false, string? CanonicalSlug = null);
+        bool RetireDuplicate = false, string? CanonicalSlug = null,
+        bool Claim = false, string? Holder = null, string? Worktree = null, string? Branch = null,
+        bool Release = false, bool SetWriteScope = false);
 
     /// <summary>Claim and execute queued commands. The SSE down-signal claims immediately
     /// even when the last heartbeat reported <c>commandsPending = 0</c> — that count is
@@ -435,6 +437,49 @@ public sealed class SpokeForwarder
                         _log.Information("spoke: routed retire_duplicate_holder removed {Slug}; file kept at {File}",
                             payload.Slug, outcome.Plan?.FilePath);
                     }
+                    else if (payload.Claim)
+                    {
+                        // Routed implement claim (collision-guards R1): the spoke's row is the
+                        // truth; the refusal (a foreign live claim) travels back as the
+                        // command result error, so the hub caller sees the same message the
+                        // spoke would have produced.
+                        var outcome = await _plans.ClaimBySlugAsync(repo.Id,
+                            payload.Slug ?? throw new InvalidOperationException("claim payload without a slug"),
+                            payload.Holder ?? throw new InvalidOperationException("claim payload without a holder"),
+                            string.IsNullOrWhiteSpace(payload.Worktree) ? null : payload.Worktree,
+                            string.IsNullOrWhiteSpace(payload.Branch) ? null : payload.Branch,
+                            string.IsNullOrWhiteSpace(payload.Note) ? null : payload.Note,
+                            payload.ActorType);
+                        if (!outcome.Ok)
+                            throw new InvalidOperationException(outcome.Error ?? "claim refused");
+                        _log.Information("spoke: routed claim applied to {Slug} for {Holder} worktree={Worktree} branch={Branch}",
+                            payload.Slug, payload.Holder, payload.Worktree, payload.Branch);
+                    }
+                    else if (payload.Release)
+                    {
+                        var outcome = await _plans.ReleaseBySlugAsync(repo.Id,
+                            payload.Slug ?? throw new InvalidOperationException("release payload without a slug"),
+                            string.IsNullOrWhiteSpace(payload.SessionId) ? null : payload.SessionId,
+                            string.IsNullOrWhiteSpace(payload.Note) ? null : payload.Note,
+                            payload.ActorType);
+                        if (!outcome.Ok)
+                            throw new InvalidOperationException(outcome.Error ?? "release refused");
+                        _log.Information("spoke: routed claim release applied to {Slug}", payload.Slug);
+                    }
+                    else if (payload.SetWriteScope)
+                    {
+                        // Routed write-scope replacement (collision-guards R2): an empty list
+                        // clears the scope.
+                        var outcome = await _plans.SetWriteScopeBySlugAsync(repo.Id,
+                            payload.Slug ?? throw new InvalidOperationException("write-scope payload without a slug"),
+                            payload.WriteScope,
+                            string.IsNullOrWhiteSpace(payload.SessionId) ? null : payload.SessionId,
+                            payload.ActorType);
+                        if (!outcome.Ok)
+                            throw new InvalidOperationException(outcome.Error ?? "write scope refused");
+                        _log.Information("spoke: routed write scope applied to {Slug} ({Count} entries)",
+                            payload.Slug, payload.WriteScope?.Length ?? 0);
+                    }
                     else if (payload.CloseArchived)
                     {
                         var outcome = await _plans.CloseArchivedBySlugAsync(repo.Id,
@@ -460,12 +505,14 @@ public sealed class SpokeForwarder
                     {
                         // Downward submit: the spoke writes the plan file (the tree is here)
                         // and registers it — the same SubmitAsync the hub endpoint would run
-                        // if the files lived on the hub.
+                        // if the files lived on the hub. A declared write scope travels with
+                        // it (collision-guards R2); the spoke validates again at its door.
                         var (created, _) = await _plans.SubmitAsync(repo,
                             payload.Name ?? throw new InvalidOperationException("submit payload without a name"),
                             payload.Markdown ?? throw new InvalidOperationException("submit payload without markdown"),
                             string.IsNullOrWhiteSpace(payload.Slug) ? null : payload.Slug,
-                            string.IsNullOrWhiteSpace(payload.Description) ? null : payload.Description);
+                            string.IsNullOrWhiteSpace(payload.Description) ? null : payload.Description,
+                            payload.WriteScope);
                         _log.Information("spoke: routed submit created plan {Slug} at {File}",
                             created.Slug, created.FilePath);
                     }

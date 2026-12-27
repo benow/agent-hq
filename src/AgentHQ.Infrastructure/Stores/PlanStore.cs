@@ -267,13 +267,70 @@ public sealed class PlanStore : IPlanStore
     {
         await using var conn = _db.Open();
         // finished_at is the activity dashboard's recently-finished clock: entering verified
-        // or done records now; leaving either status clears it. One SQL shape, every caller.
+        // or done records now; leaving either status clears it. The implement claim
+        // (collision-guards R1) clears when the plan reaches done or abandoned — the holder
+        // is finished or gone, so the ready queue must see the plan again without a stale
+        // owner. One SQL shape, every caller.
         await conn.ExecuteAsync(
             @"UPDATE plans SET status = @status,
                   finished_at = CASE WHEN @status IN ('verified', 'done') THEN @now ELSE NULL END,
+                  claimed_by = CASE WHEN @status IN ('done', 'abandoned') THEN NULL ELSE claimed_by END,
+                  claimed_at = CASE WHEN @status IN ('done', 'abandoned') THEN NULL ELSE claimed_at END,
+                  claim_worktree = CASE WHEN @status IN ('done', 'abandoned') THEN NULL ELSE claim_worktree END,
+                  claim_branch = CASE WHEN @status IN ('done', 'abandoned') THEN NULL ELSE claim_branch END,
                   updated_at = @now
               WHERE id = @id",
             new { id, status, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+    }
+
+    /// <summary>First-writer-wins claim (collision-guards R1). The conditional UPDATE is the
+    /// concurrency rule: two concurrent callers can both run the statement, but only the one
+    /// whose predicate holds (no live claim / own claim / stale claim) writes, so exactly one
+    /// of two racing sessions wins and the loser reads the holder from the row. Time params
+    /// carry unit suffixes (@AtMs/@StaleBeforeMs) per the keyword-column binding trap.</summary>
+    public async Task<bool> ClaimAsync(string id, string claimedBy, long claimedAtMs,
+        string? worktree, string? branch, long staleBeforeMs)
+    {
+        await using var conn = _db.Open();
+        var written = await conn.ExecuteAsync(
+            @"UPDATE plans SET claimed_by = @By, claimed_at = @AtMs, claim_worktree = @Worktree,
+                  claim_branch = @Branch, updated_at = @NowMs
+              WHERE id = @Id
+                AND (claimed_by IS NULL OR claimed_by = '' OR claimed_by = @By
+                     OR claimed_at IS NULL OR claimed_at <= @StaleBeforeMs)",
+            new
+            {
+                Id = id, By = claimedBy, AtMs = claimedAtMs, Worktree = worktree, Branch = branch,
+                NowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), StaleBeforeMs = staleBeforeMs
+            });
+        return written > 0;
+    }
+
+    public async Task<bool> ReleaseClaimAsync(string id, string? claimedBy, long staleBeforeMs)
+    {
+        await using var conn = _db.Open();
+        var written = await conn.ExecuteAsync(
+            @"UPDATE plans SET claimed_by = NULL, claimed_at = NULL, claim_worktree = NULL,
+                  claim_branch = NULL, updated_at = @NowMs
+              WHERE id = @Id
+                AND (claimed_by IS NULL OR claimed_by = @By
+                     OR claimed_at IS NULL OR claimed_at <= @StaleBeforeMs)",
+            new
+            {
+                Id = id, By = claimedBy,
+                NowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), StaleBeforeMs = staleBeforeMs
+            });
+        return written > 0;
+    }
+
+    public async Task<PlanRow?> SetWriteScopeAsync(string id, string? writeScopeJson)
+    {
+        await using var conn = _db.Open();
+        await conn.ExecuteAsync(
+            "UPDATE plans SET write_scope = @Scope, updated_at = @NowMs WHERE id = @Id",
+            new { Id = id, Scope = writeScopeJson, NowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+        return await conn.QuerySingleOrDefaultAsync<PlanRow>(
+            "SELECT " + Columns.Plan + " FROM plans WHERE id = @Id", new { Id = id });
     }
 
     /// <summary>The adopt CLI's mtime backdate, shared with the watcher adoption path

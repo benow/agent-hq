@@ -40,6 +40,23 @@ public interface IPlanStore
     /// is never overwritten. Compare-and-set on emptiness; returns the row when it wrote.</summary>
     Task<PlanRow?> SetDescriptionIfEmptyAsync(string id, string description);
     Task SetStatusAsync(string id, string status);
+    /// <summary>
+    /// Takes the implement claim (agent-hq-collision-guards R1), first writer wins: the
+    /// write lands only when there is no live claim, the claim is already this holder's
+    /// (re-entry refreshes it), or the existing claim is stale (claimed_at at or before
+    /// <paramref name="staleBeforeMs"/>). Returns false when another session holds a live
+    /// claim — the caller reads the row to name the holder in the refusal.
+    /// </summary>
+    Task<bool> ClaimAsync(string id, string claimedBy, long claimedAtMs, string? worktree,
+        string? branch, long staleBeforeMs);
+    /// <summary>
+    /// Releases the claim: allowed for the holder, when no claim exists, or when the claim
+    /// is stale (anyone may release it with a note). Returns false when a fresh claim is
+    /// held by someone else.
+    /// </summary>
+    Task<bool> ReleaseClaimAsync(string id, string? claimedBy, long staleBeforeMs);
+    /// <summary>Replaces the declared write scope (canonical JSON array or null = undeclared).</summary>
+    Task<PlanRow?> SetWriteScopeAsync(string id, string? writeScopeJson);
     /// <summary>Adoption bootstrap: backdate a freshly registered row to its file's mtime
     /// (created_at keeps the earlier value; no history row — adoption is not a transition).</summary>
     Task StampTimesAsync(string id, long mtimeMs);

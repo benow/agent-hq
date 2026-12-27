@@ -42,6 +42,13 @@ public static class EventTypes
     // Ledger reconciliation (plan-ledger-reconcile): a priority changed by the reconcile CLI.
     public const string PlanReconciled = "plan.reconciled";
 
+    // Plan claim + write scope (agent-hq-collision-guards): who is implementing, and which
+    // paths it declared. Claim/release carry the holder and the worktree/branch; the scope
+    // event carries the replaced list.
+    public const string PlanClaimed = "plan.claimed";
+    public const string PlanReleased = "plan.released";
+    public const string PlanWriteScopeChanged = "plan.write_scope_changed";
+
     // Exchange (D20). Payloads carry metadata only — id, kind, state, sender, recipient,
     // thread, hop — never bodies or bytes. Unknown types already render in the activity panel;
     // only the UI's describe() formatting reads these.

@@ -84,5 +84,7 @@ public static class DashboardService
         p.Id, p.Slug, p.Name, p.RepositoryId, p.Status, p.Priority,
         p.IsBlocked, p.BlockedReason, p.SessionExternalId, p.ImplementedBySessionId,
         p.Checked, p.Total, p.Version, p.CreatedAt, p.Updated, p.FinishedAt, p.Worker,
-        p.Description ?? "");
+        p.Description ?? "",
+        p.ClaimedBy, p.ClaimedAt, p.ClaimWorktree, p.ClaimBranch, p.WriteScope,
+        p.Clashes?.Select(c => new BoardClash(c.PlanId, c.Slug, c.Paths)).ToList());
 }

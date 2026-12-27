@@ -83,13 +83,16 @@ public static class AgentHqTools
             set.Contains("reasoning"), set.Contains("tool"), set.Contains("steps")));
     }
 
-    [McpServerTool, Description("Submit a plan (markdown shape: the hub writes docs/plans/<slug>.md; for a spoke-owned repository the submit is queued to the owning spoke, which writes and registers the file and returns routed=true + workerId/commandId). Convention sections: Goal, Context, Steps (markdown checkboxes = progress), Dependencies, Verification Criteria, Documentation, Status Log. Draft against list_lessons so past oversight classes are designed out. Optional description = terse one-line plan summary (≤240 chars); pass \"\" or omit to derive it deterministically from the plan's Summary/Decision/Goal section, and a longer value is refused (422-style error). Returns slug, description + soft-validation warnings; repo accepts a repository id, root path, or spoke repo name from list_repositories. To register a plan file that already exists on disk (a drafted single file or a multi-file plan's overview), use the hub UI or POST /plans with filePath — the hub adopts it without writing; the MCP tool does not take filePath to keep this call's contract stable.")]
-    public static async Task<object> SubmitPlan(string repo, string name, string markdown,
+    [McpServerTool, Description("Submit a plan (markdown shape: the hub writes docs/plans/<slug>.md; for a spoke-owned repository the submit is queued to the owning spoke, which writes and registers the file and returns routed=true + workerId/commandId). Convention sections: Goal, Context, Steps (markdown checkboxes = progress), Dependencies, Verification Criteria, Documentation, Status Log. Draft against list_lessons so past oversight classes are designed out. Optional description = terse one-line plan summary (≤240 chars); pass \"\" or omit to derive it deterministically from the plan's Summary/Decision/Goal section, and a longer value is refused (422-style error). writeScope = \"\" for none, else the repo-relative path prefixes this plan will touch (JSON array string or comma-separated list; collision-guards: entries must be relative, no '..'). Returns slug, description + soft-validation warnings; repo accepts a repository id, root path, or spoke repo name from list_repositories. To register a plan file that already exists on disk (a drafted single file or a multi-file plan's overview), use the hub UI or POST /plans with filePath — the hub adopts it without writing; the MCP tool does not take filePath to keep this call's contract stable.")]
+    public static async Task<object> SubmitPlan(string repo, string name, string markdown, string writeScope,
         FleetService fleet, JsonElement? description = null)
     {
         if (!TryParseOptionalString(description, out var descriptionText))
             return new { error = "description must be a string" };
-        var outcome = await fleet.SubmitAsync(repo, name, markdown, description: descriptionText);
+        var (scope, scopeError) = ParseScopeArgument(writeScope);
+        if (scopeError is not null) return new { error = scopeError };
+        var outcome = await fleet.SubmitAsync(repo, name, markdown,
+            description: descriptionText, writeScope: scope);
         if (!outcome.Ok)
             return outcome.Detail is null
                 ? new { error = outcome.Error }
@@ -106,17 +109,20 @@ public static class AgentHqTools
             Description = outcome.Plan.Description ?? "", Warnings = outcome.Warnings };
     }
 
-    [McpServerTool, Description("List plans across the hub AND its spokes. Filters: repo = repository id, root path, or spoke repo name (pass \"\" for all); status = exact status code or \"\"; ready = true for in_review + not blocked + dependencies verified/done (off when omitted/null or \"\"); blocked = true for the needs-attention queue (off when omitted/null or \"\"). Both filters accept JSON booleans (true/false) and the strings \"true\"/\"false\"/\"\" (\"\" is the sentinel for off); any other value returns an error object.")]
-    public static async Task<object> ListPlans(string repo, string status, FleetService fleet, JsonElement? ready = null, JsonElement? blocked = null)
+    [McpServerTool, Description("List plans across the hub AND its spokes. Filters: repo = repository id, root path, or spoke repo name (pass \"\" for all); status = exact status code or \"\"; ready = true for in_review + not blocked + dependencies verified/done (off when omitted/null or \"\"); blocked = true for the needs-attention queue (off when omitted/null or \"\"); includeClaimed = true keeps ready-queue rows that a live implement claim holds (default: claimed rows drop out of ready — a claim means somebody is on it). All three flags accept JSON booleans (true/false) and the strings \"true\"/\"false\"/\"\" (\"\" is the sentinel for off); any other value returns an error object. Rows carry claimedBy/claimedAt/claimWorktree/claimBranch, the declared writeScope, and clashes (advisory scope overlaps with other live plans).")]
+    public static async Task<object> ListPlans(string repo, string status, FleetService fleet,
+        JsonElement? ready = null, JsonElement? blocked = null, JsonElement? includeClaimed = null)
     {
         if (!TryParseFlag(ready, out var readyFlag))
             return new { error = "ready must be a boolean, 'true', 'false', or \"\"" };
         if (!TryParseFlag(blocked, out var blockedFlag))
             return new { error = "blocked must be a boolean, 'true', 'false', or \"\"" };
+        if (!TryParseFlag(includeClaimed, out var includeClaimedFlag))
+            return new { error = "includeClaimed must be a boolean, 'true', 'false', or \"\"" };
         var rows = await fleet.ListPlansAsync(
             string.IsNullOrWhiteSpace(repo) ? null : repo,
             string.IsNullOrWhiteSpace(status) ? null : status,
-            readyFlag, blockedFlag);
+            readyFlag, blockedFlag, includeClaimed: includeClaimedFlag);
         return rows.Select(PlanRowJson).ToList();
     }
 
@@ -132,6 +138,9 @@ public static class AgentHqTools
             repositoryId = plan.RepositoryId,
             blocked = plan.IsBlocked, blockedReason = plan.BlockedReason,
             session = plan.SessionExternalId, implementedBy = plan.ImplementedBySessionId,
+            claimedBy = plan.ClaimedBy, claimedAt = plan.ClaimedAt,
+            claimWorktree = plan.ClaimWorktree, claimBranch = plan.ClaimBranch,
+            writeScope = plan.WriteScope, clashes = plan.Clashes,
             progress = new { checkedCount = plan.Checked, total = plan.Total },
             file = plan.FilePath, worker = plan.Worker,
             content = detail.Content,
@@ -278,6 +287,111 @@ public static class AgentHqTools
         return new { ok = true };
     }
 
+    [McpServerTool, Description("Claim a plan for implementing (agent-hq-collision-guards): first writer wins. Refused while another session holds a live claim (the error names the holder, the claim time and the release path); your own re-claim refreshes it; a claim older than the TTL (default 30 min, AGENTHQ_CLAIM_TTL_MINUTES) is taken over. worktree/branch default to the plan file's Worktree/Branch header — pass them only to override. The `implement` transition claims through the same rule, so this tool is for claiming before you start or re-claiming with a note. sessionId = the holder of record (pass \"\" to use your authenticated identity); note = \"\" for none. Hub-local plans apply immediately; spoke-projected plans are routed to the owning spoke and return routed=true.")]
+    public static async Task<object> ClaimPlan(string planId, string sessionId, string worktree,
+        string branch, string note, FleetService fleet,
+        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
+    {
+        var principal = accessor.HttpContext?.GetPrincipal();
+        var holder = string.IsNullOrWhiteSpace(sessionId)
+            ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
+                ? name : "openclaw"
+            : sessionId;
+        var outcome = await fleet.ClaimPlanAsync(planId, holder,
+            string.IsNullOrWhiteSpace(worktree) ? null : worktree.Trim(),
+            string.IsNullOrWhiteSpace(branch) ? null : branch.Trim(),
+            string.IsNullOrWhiteSpace(note) ? null : note.Trim(),
+            holder);
+        if (!outcome.Ok)
+            return new { ok = false, error = outcome.Error };
+        if (outcome.Routed)
+            return new
+            {
+                ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                note = "the owning spoke records the claim on its own row; the projection refreshes with it"
+            };
+        return new
+        {
+            ok = true, claimedBy = outcome.Plan?.ClaimedBy,
+            worktree = outcome.Plan?.ClaimWorktree, branch = outcome.Plan?.ClaimBranch,
+            warnings = outcome.Warnings
+        };
+    }
+
+    [McpServerTool, Description("Release a plan claim (agent-hq-collision-guards). The holder always may; anyone may release a claim older than the claim TTL (default 30 min) by passing a note — do that when the holder is clearly gone. sessionId = the releasing session (pass \"\" when releasing a stale claim as an outsider). Refused (ok=false) for a live foreign claim: the error names the holder. Hub-local plans apply immediately; spoke-projected plans are routed to the owning spoke and return routed=true. Claims also clear automatically when a plan reaches done or abandoned.")]
+    public static async Task<object> ReleasePlan(string planId, string sessionId, string note,
+        string by, FleetService fleet,
+        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
+    {
+        var principal = accessor.HttpContext?.GetPrincipal();
+        by = string.IsNullOrWhiteSpace(by)
+            ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name) ? name : "openclaw"
+            : by;
+        var outcome = await fleet.ReleasePlanAsync(planId,
+            string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim(),
+            string.IsNullOrWhiteSpace(note) ? null : note.Trim(),
+            by);
+        if (!outcome.Ok)
+            return new { ok = false, error = outcome.Error };
+        if (outcome.Routed)
+            return new
+            {
+                ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                note = "the owning spoke releases the claim on its own row; the projection refreshes with it"
+            };
+        return new { ok = true, warnings = outcome.Warnings };
+    }
+
+    [McpServerTool, Description("Declare or replace a plan's write scope (agent-hq-collision-guards): the repo-relative path prefixes the plan will touch (files or directories). writeScope accepts a JSON array string ('[\"src/x\", \"docs/y\"]') or a comma/newline-separated list; pass \"\" to clear the scope. Entries must be repository-relative (no leading '/', no '..'); an empty or undeclared scope clashes with nothing. While a live claim holds, only the claimant may change the scope. Overlaps with other live plans' scopes are ADVISORY (clashes on list_plans/read_plan/get_dashboard) — never blocking. Set it at claim time and keep it current if it grows. Hub-local plans apply immediately; spoke-projected plans are routed to the owning spoke.")]
+    public static async Task<object> SetPlanWriteScope(string planId, string writeScope,
+        string sessionId, string by, FleetService fleet,
+        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
+    {
+        var principal = accessor.HttpContext?.GetPrincipal();
+        by = string.IsNullOrWhiteSpace(by)
+            ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name) ? name : "openclaw"
+            : by;
+        var (scope, parseError) = ParseScopeArgument(writeScope);
+        if (parseError is not null) return new { ok = false, error = parseError };
+        var outcome = await fleet.SetWriteScopeAsync(planId, scope,
+            string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim(), by);
+        if (!outcome.Ok)
+            return new { ok = false, error = outcome.Error };
+        if (outcome.Routed)
+            return new
+            {
+                ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                note = "the owning spoke applies the write scope to its own row; the projection refreshes with it"
+            };
+        return new
+        {
+            ok = true, writeScope = outcome.Plan is null ? scope : WriteScope.Parse(outcome.Plan.WriteScope),
+            warnings = outcome.Warnings
+        };
+    }
+
+    /// <summary>set_plan_write_scope's text argument: a JSON array string is parsed strictly
+    /// (a malformed array is refused, never half-read); otherwise comma/newline separation.</summary>
+    private static (IReadOnlyList<string>? Scope, string? Error) ParseScopeArgument(string raw)
+    {
+        var text = (raw ?? "").Trim();
+        if (text.Length == 0) return (Array.Empty<string>(), null); // explicit clear
+        if (text.StartsWith('['))
+        {
+            try
+            {
+                var list = JsonSerializer.Deserialize<List<string>>(text);
+                return (list, null);
+            }
+            catch (JsonException ex)
+            {
+                return (null, $"writeScope must be a JSON array of strings or a comma-separated list: {ex.Message}");
+            }
+        }
+        return (text.Split(new[] { ',', '\n' },
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), null);
+    }
+
     [McpServerTool, Description("List parsed lesson entries (docs/plans/lessons.md) for a repository — consult when drafting Verification Criteria. repositoryId accepts a repository id or spoke repo name; hub-local and spoke-projected repositories both answer.")]
     public static async Task<object> ListLessons(string repositoryId, FleetService fleet) =>
         (await fleet.ListLessonsAsync(repositoryId)).Select(l => new
@@ -313,8 +427,10 @@ public static class AgentHqTools
     public static string GetGuide() => GuideText;
 
     /// <summary>Wire shape shared by get_overview and list_plans: camelCase, carrying the
-    /// fields the original PlanRow serialization exposed plus the lens's worker marker, so
-    /// existing MCP consumers keep reading the same keys.</summary>
+    /// fields the original PlanRow serialization exposed plus the lens's worker marker, the
+    /// implement claim (collision-guards R1) and the declared write scope + advisory clash
+    /// list (R2), so existing MCP consumers keep reading the same keys and new consumers see
+    /// who holds what. Nulls are omitted by the SDK serializer policy.</summary>
     private static object PlanRowJson(PlanView p) => new
     {
         id = p.Id, slug = p.Slug, name = p.Name, description = p.Description,
@@ -324,6 +440,9 @@ public static class AgentHqTools
         blockedReason = p.BlockedReason,
         sessionExternalId = p.SessionExternalId, session = p.SessionExternalId,
         implementedBySessionId = p.ImplementedBySessionId, implementedBy = p.ImplementedBySessionId,
+        claimedBy = p.ClaimedBy, claimedAt = p.ClaimedAt,
+        claimWorktree = p.ClaimWorktree, claimBranch = p.ClaimBranch,
+        writeScope = p.WriteScope, clashes = p.Clashes,
         checkedCount = p.Checked, total = p.Total,
         progress = new { checkedCount = p.Checked, total = p.Total },
         version = p.Version, updated = p.Updated, worker = p.Worker

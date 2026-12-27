@@ -5,14 +5,28 @@ namespace AgentHQ.Core.Plans;
 /// projections (FleetService's lens), carrying only what the buckets need: lifecycle status,
 /// queue priority, creation/finish times, the linked session, step progress and the spoke
 /// marker. FinishedAt is null for plans that never entered verified/done and for spoke rows
-/// projected before the finished_at column existed.
+/// projected before the finished_at column existed. Claim + write scope (collision-guards
+/// R1/R2) ride the same shape; Clashes is the lens's computed overlap list (advisory).
 /// </summary>
 public sealed record BoardPlan(
     string Id, string Slug, string Name, string RepositoryId, string Status, long Priority,
     bool IsBlocked, string? BlockedReason, string? SessionExternalId, string? ImplementedBySessionId,
     long Checked, long Total, long Version,
     DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, DateTimeOffset? FinishedAt, string? Worker,
-    string? Description = null);
+    string? Description = null,
+    string? ClaimedBy = null, DateTimeOffset? ClaimedAt = null, string? ClaimWorktree = null,
+    string? ClaimBranch = null, IReadOnlyList<string>? WriteScope = null,
+    IReadOnlyList<BoardClash>? Clashes = null);
+
+/// <summary>One overlapping pair from a plan's declared write scope (collision-guards R2):
+/// the other plan and the paths both declared. Advisory — never blocks.</summary>
+public sealed record BoardClash(string PlanId, string Slug, IReadOnlyList<string> Paths);
+
+/// <summary>An unordered scope-overlap pair for the attention strip: the two clashing plans
+/// and the paths both declared. Advisory — the strip shows it, nothing blocks.</summary>
+public sealed record BoardClashPair(string PlanId, string PlanSlug, string OtherPlanId,
+    string OtherPlanSlug, IReadOnlyList<string> Paths);
+>>>>>>> 4150630 (plans: claim fields, write scope, and first-writer-wins store paths (R1/R2 core))
 
 /// <summary>A direct dependency edge: <see cref="PlanId"/> requires <see cref="RequiresPlanId"/>.</summary>
 public sealed record BoardDependency(string PlanId, string RequiresPlanId);
@@ -40,7 +54,10 @@ public sealed record BoardDependencyState(string Id, string Slug, string Status,
 /// <summary>One card in a dashboard bucket. Rank is set for queued rows (1 = next up) and
 /// null elsewhere. Dependencies/UnmetDependencies are populated on queued and blocked rows
 /// (the plan says those are the rows that expose them); other rows carry empty lists.
-/// Stalled is true only on in-progress rows with no live linked session.</summary>
+/// Stalled is true only on in-progress rows with no live linked session. Claim fields
+/// (collision-guards R1) carry the live implement claim; ClaimLive is the TTL freshness the
+/// snapshot computed, so a card can show the owner without re-deriving staleness.
+/// Clashes lists the scope-overlapping partner plans (advisory).</summary>
 public sealed record BoardItem(
     string Id, string Slug, string Name, string RepositoryId, string Status, long Priority,
     bool Blocked, string? BlockedReason,
@@ -48,14 +65,24 @@ public sealed record BoardItem(
     string? ImplementedBy, BoardProgress Progress, long Version,
     DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, DateTimeOffset? FinishedAt, string? Worker,
     int? Rank, IReadOnlyList<BoardDependencyState> Dependencies,
-    IReadOnlyList<BoardDependencyState> UnmetDependencies, string Description = "");
+    IReadOnlyList<BoardDependencyState> UnmetDependencies, string Description = "",
+    string? ClaimedBy = null, DateTimeOffset? ClaimedAt = null, string? ClaimWorktree = null,
+    string? ClaimBranch = null, bool ClaimLive = false, IReadOnlyList<string>? WriteScope = null,
+    IReadOnlyList<BoardClash>? Clashes = null);
 
-/// <summary>The attention strip: blocked plans, in-progress plans with no live session, and
-/// the verification queue repeated here so it is flagged separately from the lane.</summary>
+/// <summary>The attention strip: blocked plans, in-progress plans with no live session, the
+/// verification queue repeated, and the declared write-scope clashes (one entry per
+/// overlapping pair — advisory, listed so two agents see a collision before they edit).</summary>
 public sealed record BoardAttention(
     IReadOnlyList<BoardItem> Blocked,
     IReadOnlyList<BoardItem> StalledInProgress,
-    IReadOnlyList<BoardItem> VerificationQueue);
+    IReadOnlyList<BoardItem> VerificationQueue,
+    IReadOnlyList<BoardClashPair>? Clashes = null)
+{
+    /// <summary>Never null in a real snapshot (the assembler always supplies the list); a
+    /// default-constructed record renders as empty rather than throwing.</summary>
+    public IReadOnlyList<BoardClashPair> ClashList => Clashes ?? [];
+}
 
 /// <summary>Bucket totals before list bounds are applied, plus the distinct attention count
 /// (a plan that is both blocked and in the verification queue counts once).</summary>
@@ -94,7 +121,9 @@ public sealed record DashboardSnapshot(
 ///   inProgress        implementing, verifying, fixing — excluding blocked rows (a parked
 ///                     lane is attention.blocked, not current activity)
 ///   queued            ready: in_review, not blocked, every dependency verified/done
-///                     (ordered priority DESC, then created_at ASC; rank 1 = next up)
+///                     (ordered priority DESC, then created_at ASC; rank 1 = next up) — and
+///                     not held by a live claim (collision-guards R1: claimed work is
+///                     somebody's, not available)
 ///   verificationQueue implemented
 ///   recentlyFinished  verified/done with finishedAt inside the finishedMinutes window (30 min default)
 ///   attention         blocked (a flag, any status); stalled in-progress (not blocked, no live
@@ -152,13 +181,18 @@ public static class PlanBoard
     /// <summary>The dependency rule the ready queue shares with GET /plans?ready=true.</summary>
     public static bool IsSatisfiedDependency(string status) => status is "verified" or "done";
 
-    /// <summary>Ready = in_review, not blocked, and every direct dependency currently
-    /// verified/done. A dependency that is missing from the plan set is unmet.</summary>
+    /// <summary>Ready = in_review, not blocked, every direct dependency currently
+    /// verified/done. A dependency that is missing from the plan set is unmet. A plan a live
+    /// claim holds is not ready work either (collision-guards R1) — no one may pick it up
+    /// without including claimed rows explicitly.</summary>
     public static bool IsQueued(BoardPlan plan,
         IReadOnlyDictionary<string, BoardPlan> byId,
-        ILookup<string, string> dependencyIds)
+        ILookup<string, string> dependencyIds,
+        DateTimeOffset? now = null, TimeSpan? claimTtl = null)
     {
         if (plan.Status != "in_review" || plan.IsBlocked) return false;
+        if (now is { } at && PlanClaim.IsLive(plan.ClaimedBy, plan.ClaimedAt, at,
+                claimTtl ?? TimeSpan.FromMinutes(PlanClaim.DefaultTtlMinutes))) return false;
         foreach (var requires in dependencyIds[plan.Id])
         {
             if (!byId.TryGetValue(requires, out var dependency)) return false;
@@ -183,18 +217,28 @@ public static class PlanBoard
     public static int ClampFinishedMinutes(int finishedMinutes) =>
         Math.Clamp(finishedMinutes, MinFinishedMinutes, MaxFinishedMinutes);
 
+    /// <summary>The plan-claim freshness window used when a caller does not pass one
+    /// (collision-guards R1; AGENTHQ_CLAIM_TTL_MINUTES in the host).</summary>
+    public static readonly TimeSpan DefaultClaimTtl =
+        TimeSpan.FromMinutes(PlanClaim.DefaultTtlMinutes);
+
+    private static long? ClaimedAtMs(BoardPlan p) =>
+        p.ClaimedAt is { } at ? at.ToUnixTimeMilliseconds() : null;
+
     public static DashboardSnapshot Build(
         IReadOnlyList<BoardPlan> plans,
         IReadOnlyList<BoardDependency> dependencies,
         IReadOnlyList<BoardSession> sessions,
         int finishedMinutes,
         DateTimeOffset now,
-        int legacyWindowDays = DefaultWindowDays)
+        int legacyWindowDays = DefaultWindowDays,
+        TimeSpan? claimTtl = null)
     {
         finishedMinutes = ClampFinishedMinutes(finishedMinutes);
         if (!IsValidWindowDays(legacyWindowDays))
             throw new ArgumentOutOfRangeException(nameof(legacyWindowDays), legacyWindowDays,
                 $"windowDays must be between {MinWindowDays} and {MaxWindowDays}.");
+        var ttl = claimTtl ?? DefaultClaimTtl;
 
         var byId = new Dictionary<string, BoardPlan>(StringComparer.Ordinal);
         foreach (var p in plans) byId.TryAdd(p.Id, p);
@@ -262,7 +306,10 @@ public static class PlanBoard
                 sessionState, sessionLive, stalled,
                 p.ImplementedBySessionId, new BoardProgress((int)p.Checked, (int)p.Total), p.Version,
                 p.CreatedAt, p.UpdatedAt, p.FinishedAt, p.Worker,
-                rank, deps, unmet, p.Description ?? "");
+                rank, deps, unmet, p.Description ?? "",
+                p.ClaimedBy, p.ClaimedAt, p.ClaimWorktree, p.ClaimBranch,
+                PlanClaim.IsLive(p.ClaimedBy, p.ClaimedAt, now, ttl),
+                p.WriteScope, p.Clashes);
         }
 
         // Blocked in-progress rows are parked, not current activity: the lane and its count
@@ -273,7 +320,7 @@ public static class PlanBoard
         var verificationPlans = plans.Where(p => IsVerificationQueue(p.Status))
             .OrderByDescending(p => p.Priority).ThenBy(p => p.UpdatedAt)
             .ThenBy(p => p.Id, StringComparer.Ordinal).ToList();
-        var queuedPlans = plans.Where(p => IsQueued(p, byId, dependencyLookup))
+        var queuedPlans = plans.Where(p => IsQueued(p, byId, dependencyLookup, now, ttl))
             .OrderByDescending(p => p.Priority).ThenBy(p => p.CreatedAt)
             .ThenBy(p => p.Id, StringComparer.Ordinal).ToList();
         var finishedCutoff = now.AddMinutes(-finishedMinutes);
@@ -312,6 +359,23 @@ public static class PlanBoard
             .Concat(stalledPlans.Select(p => p.Id))
             .Concat(verificationPlans.Select(p => p.Id))
             .ToHashSet(StringComparer.Ordinal);
+
+        // Scope clashes (collision-guards R2): recomputed here from the board rows so the
+        // snapshot is self-contained. Advisory — they never change bucket membership; each
+        // clashing plan joins the attention count once and each pair is listed once.
+        var clashPairs = WriteScope.FindClashes(
+            plans.Select(p => (p.Id, p.Slug, p.Status, p.ClaimedBy,
+                ClaimedAtMs(p),
+                (IReadOnlyList<string>)(p.WriteScope ?? Array.Empty<string>()))),
+            now, ttl);
+        var clashList = clashPairs
+            .Select(c => new BoardClashPair(c.PlanId, c.PlanSlug, c.OtherPlanId, c.OtherPlanSlug, c.Paths))
+            .ToList();
+        foreach (var pair in clashList)
+        {
+            attentionIds.Add(pair.PlanId);
+            attentionIds.Add(pair.OtherPlanId);
+        }
 
         // Active sessions: live only, recency-ordered, joined to the plan whose session of
         // record they are (prefer an in-progress plan, then the most recently updated plan).
@@ -352,7 +416,7 @@ public static class PlanBoard
             queued,
             verificationQueue,
             recentlyFinished,
-            new BoardAttention(attentionBlocked, attentionStalled, attentionVerification),
+            new BoardAttention(attentionBlocked, attentionStalled, attentionVerification, clashList),
             activeSessions,
             finishedMinutes,
             finishedInWindow);

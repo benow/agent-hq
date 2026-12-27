@@ -68,10 +68,29 @@ public sealed class PlanRow
     /// Set by SetStatusAsync on a transition into a terminal status and cleared when leaving.</summary>
     public long? FinishedAt { get; set; }
 
+    /// <summary>The session/agent holding the live claim (first writer wins). Cleared on
+    /// done/abandoned and by an explicit release; a stale claim (older than the claim TTL)
+    /// can be taken over.</summary>
+    public string? ClaimedBy { get; set; }
+    /// <summary>When the live claim was taken (unix ms); null while unclaimed.</summary>
+    public long? ClaimedAt { get; set; }
+    /// <summary>The worktree the claimant is working in (from the claim input or the plan
+    /// file's Worktree header); informational.</summary>
+    public string? ClaimWorktree { get; set; }
+    /// <summary>The branch the claimant is working on (from the claim input or the plan
+    /// file's Branch header); informational.</summary>
+    public string? ClaimBranch { get; set; }
+    /// <summary>Declared write scope: a JSON array of repo-relative path prefixes
+    /// (canonical form from Core WriteScope). null/empty = undeclared, which clashes with
+    /// nothing.</summary>
+    public string? WriteScope { get; set; }
+
     public bool IsBlockedBool => IsBlocked != 0;
     public DateTimeOffset Created => DateTimeOffset.FromUnixTimeMilliseconds(CreatedAt);
     public DateTimeOffset Updated => DateTimeOffset.FromUnixTimeMilliseconds(UpdatedAt);
     public DateTimeOffset? Finished => FinishedAt is { } v
+        ? DateTimeOffset.FromUnixTimeMilliseconds(v) : null;
+    public DateTimeOffset? Claimed => ClaimedAt is { } v
         ? DateTimeOffset.FromUnixTimeMilliseconds(v) : null;
 }
 
@@ -260,6 +279,13 @@ public sealed class WorkerPlanRow
     /// <summary>Mirror of plans.finished_at for spoke projections (null on spokes that
     /// predate the column, and for plans that never entered verified/done).</summary>
     public long? FinishedAt { get; set; }
+    /// <summary>Mirror of plans.claimed_* and plans.write_scope for spoke projections —
+    /// the spoke row is the truth; the snapshot refreshes these on every plan change.</summary>
+    public string? ClaimedBy { get; set; }
+    public long? ClaimedAt { get; set; }
+    public string? ClaimWorktree { get; set; }
+    public string? ClaimBranch { get; set; }
+    public string? WriteScope { get; set; }
     public string Markdown { get; set; } = "";
 }
 

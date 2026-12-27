@@ -124,6 +124,17 @@ public static class Program
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             ".zcode", "cli", "db", "db.sqlite");
 
+    /// <summary>The plan-claim TTL (collision-guards R1): AGENTHQ_CLAIM_TTL_MINUTES, default
+    /// 30. A non-positive or unparseable value falls back to the default rather than making
+    /// every claim instantly stale (a TTL of zero would make the guard meaningless).</summary>
+    public static TimeSpan ResolveClaimTtl()
+    {
+        var raw = Environment.GetEnvironmentVariable("AGENTHQ_CLAIM_TTL_MINUTES");
+        return int.TryParse(raw, out var minutes) && minutes > 0
+            ? TimeSpan.FromMinutes(minutes)
+            : TimeSpan.FromMinutes(AgentHQ.Core.Plans.PlanClaim.DefaultTtlMinutes);
+    }
+
     /// <summary>Root of the ZCode git-worktrees tree: worktree cwds under
     /// <c>&lt;root&gt;/&lt;repo-directory-name&gt;/&lt;worktree&gt;</c> resolve back to the
     /// registered repository with that directory name.</summary>
@@ -297,11 +308,15 @@ public static class AgentHqHost
             sp.GetRequiredService<BlobStore>(),
             exchangeOptions,
             logger: logger.ForContext("Subsystem", "exchange")));
+        // Claim TTL (collision-guards R1) resolves once here from the environment — services
+        // never read env vars themselves. AGENTHQ_CLAIM_TTL_MINUTES, default 30 minutes.
+        var claimTtl = Program.ResolveClaimTtl();
         builder.Services.AddSingleton(sp => new PlanService(
             sp.GetRequiredService<IPlanStore>(),
             sp.GetRequiredService<IRepositoryStore>(),
             sp.GetRequiredService<IEventStore>(),
-            logger.ForContext("Subsystem", "plans")));
+            logger.ForContext("Subsystem", "plans"),
+            claimTtl));
         builder.Services.AddSingleton(sp => new IdentityService(
             sp.GetRequiredService<IIdentityStore>(),
             logger.ForContext("Subsystem", "auth")));
@@ -330,7 +345,8 @@ public static class AgentHqHost
             sp.GetRequiredService<IPlanStore>(),
             sp.GetRequiredService<IWorkerStore>(),
             sp.GetRequiredService<PlanService>(),
-            sp.GetRequiredService<CommandQueueService>()));
+            sp.GetRequiredService<CommandQueueService>(),
+            claimTtl));
         // MCP tool attribution: a tool call carries the authenticated identity as its actor
         // (parity with sessions); the accessor is how the tool façade reads the request.
         builder.Services.AddHttpContextAccessor();

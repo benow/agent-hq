@@ -206,10 +206,12 @@ public sealed class WorkerStorePg : IWorkerStore
                 """
                 INSERT INTO worker_plans (worker_id, id, slug, name, description, repository_id, file_path, status,
                 priority, is_blocked, blocked_reason, session_external_id, implemented_by_session_id,
-                content_hash, checked, total, version, created_at, updated_at, finished_at, markdown)
+                content_hash, checked, total, version, created_at, updated_at, finished_at, markdown,
+                claimed_by, claimed_at, claim_worktree, claim_branch, write_scope)
                 VALUES (@WorkerId, @Id, @Slug, @Name, @Description, @RepositoryId, @FilePath, @Status, @Priority,
                 @IsBlocked, @BlockedReason, @SessionExternalId, @ImplementedBySessionId, @ContentHash,
-                @Checked, @Total, @Version, @CreatedAt, @UpdatedAt, @FinishedAt, @Markdown)
+                @Checked, @Total, @Version, @CreatedAt, @UpdatedAt, @FinishedAt, @Markdown,
+                @ClaimedBy, @ClaimedAt, @ClaimWorktree, @ClaimBranch, @WriteScope)
                 """, p, tx);
 
         await conn.ExecuteAsync("DELETE FROM worker_history WHERE worker_id = @workerId", new { workerId }, tx);
