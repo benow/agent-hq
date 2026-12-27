@@ -175,8 +175,14 @@ reader-role change.
 ## Status Log
 
 - 2026-12-27 — **implemented (worker `plan-report-metadata`)** on branch
-  `zcode/plan-report-metadata`, base `f361ac6` (main after Plans A and B), commit `f20b363`
-  (+ this Status Log commit). All R1–R7 implemented; no push/merge/archive/hub transition.
+  `zcode/plan-report-metadata`, based on `f361ac6` (main after Plans A and B), rebased onto
+  `origin/main` `866a411` with clean integration commits `3a0a6e3` (implementation) and
+  `d4f7696` (FleetService null pre-route guard after rebase) + this Status Log commit. Merge
+  conflicts were only in the description text of `claim_plan`/`release_plan`
+  (`AgentHqTools.cs`) and the three claim/release/write-scope methods in `FleetService.cs`
+  where Plan B's verifier-fix landed: both sides kept — the pre-route live-foreign-claim
+  refusals remain, with our optional `harness` threaded through. All R1–R7 implemented; no
+  push/merge/archive/hub transition.
 
   **What landed**
   - **R1 title:** `PlanDocument.Title` first H1 outside fences (≤200 trim), fallback Name;
@@ -221,12 +227,13 @@ reader-role change.
     feature `AGENTS.md` files updated; new `PlanReportMetadataTests` (11 pure/host tests) and
     updated block-history, reconcile bulk-event, reader tool-list, MCP tool-list tests.
 
-  **Tests:** `scripts/test.sh` full suite **488 passed, 0 failed, 4 skipped of 492** (final
-  run after all edits; skipped are the env-gated LiveSmokeTests). Two intermediate full runs hit
-  known parallel timing flakes (`SiblingReindexTests.Stale_Hash...` twice,
-  `RegistrationGapTests.SlugCollision...` / `WatcherAdoptsFileUnderDoneDirectoryAsDone`);
-  each class passed isolated (9/9 together; registration gap 8/8) and the final full run was
-  green. `node --check src/AgentHQ.Api/wwwroot/app.js` clean.
+  **Tests:** `scripts/test.sh` full suite **491 passed, 0 failed, 4 skipped of 495** (post-rebase
+  final run; skipped are the env-gated LiveSmokeTests). Pre-rebase final run was 488 passed /
+  0 failed / 4 skipped of 492. Two intermediate full runs hit known parallel timing flakes
+  (`SiblingReindexTests.Stale_Hash...` twice, `RegistrationGapTests.SlugCollision...` /
+  `WatcherAdoptsFileUnderDoneDirectoryAsDone`); each class passed isolated (9/9 together;
+  registration gap 8/8) and the final full runs were green.
+  `node --check src/AgentHQ.Api/wwwroot/app.js` clean.
 
   **Not done by implementation worker (lead-owned):** no push/merge/deploy, no hub status
   change; live proof after landing (MCP `get_overview`/`list_plans`/`get_daily_digest`, external
