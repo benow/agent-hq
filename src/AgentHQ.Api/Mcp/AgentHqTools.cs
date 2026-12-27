@@ -90,7 +90,7 @@ public static class AgentHqTools
             set.Contains("reasoning"), set.Contains("tool"), set.Contains("steps")));
     }
 
-    [McpServerTool, Description("Submit a plan (markdown shape: the hub writes docs/plans/<slug>.md; for a spoke-owned repository the submit is queued to the owning spoke, which writes and registers the file and returns routed=true + workerId/commandId). Convention sections: Goal, Context, Steps (markdown checkboxes = progress), Dependencies, Verification Criteria, Documentation, Status Log. Draft against list_lessons so past oversight classes are designed out. Optional description = terse one-line plan summary (≤240 chars); pass \"\" or omit to derive it deterministically from the plan's Summary/Decision/Goal section, and a longer value is refused (422-style error). optional writeScope = omitted/\"\" for none, else the repo-relative path prefixes this plan will touch (JSON array or comma-separated string; collision-guards: entries must be relative, no '..'). Returns slug, description + soft-validation warnings; repo accepts a repository id, root path, or spoke repo name from list_repositories. To register a plan file that already exists on disk (a drafted single file or a multi-file plan's overview), use the hub UI or POST /plans with filePath — the hub adopts it without writing; the MCP tool does not take filePath to keep this call's contract stable.")]
+    [McpServerTool, Description("Submit a plan (markdown shape: the hub writes docs/plans/<slug>.md; for a spoke-owned repository the submit is queued to the owning spoke, which writes and registers the file and returns routed=true + workerId/commandId). Author it complete at the start: write the Title as the first H1 (`# <title>`), a `Summary:` line (≤240), a `User impact:` line (≤400), an `Origin:` line (≤240; e.g. QA finding, feature request, Andy request, agent discovery), and the relationships (`Depends on:`, `Supersedes:`, `Superseded by:` header lines or slugs — unresolved slugs come back as warnings) so the report metadata is present without follow-up writes. Convention sections: Goal, Context, Steps (markdown checkboxes = progress), Dependencies, Verification Criteria, Documentation, Status Log. Draft against list_lessons so past oversight classes are designed out. Optional description = terse one-line plan summary (≤240 chars); pass \"\" or omit to derive it deterministically from the plan's Summary/Decision/Goal section, and a longer value is refused (422-style error). optional writeScope = omitted/\"\" for none, else the repo-relative path prefixes this plan will touch (JSON array or comma-separated string; collision-guards: entries must be relative, no '..'). Returns slug, description + soft-validation warnings; repo accepts a repository id, root path, or spoke repo name from list_repositories. To register a plan file that already exists on disk (a drafted single file or a multi-file plan's overview), use the hub UI or POST /plans with filePath — the hub adopts it without writing; the MCP tool does not take filePath to keep this call's contract stable.")]
     public static async Task<object> SubmitPlan(string repo, string name, string markdown,
         FleetService fleet, JsonElement? description = null, JsonElement? writeScope = null)
     {
@@ -152,7 +152,7 @@ public static class AgentHqTools
             writeScope = plan.WriteScope, clashes = plan.Clashes,
             landedSha = plan.LandedSha, deployedSha = plan.DeployedSha, deployRunId = plan.DeployRunId,
             verifiedBy = plan.VerifiedBy, verifiedAt = plan.VerifiedAt, doneAt = plan.DoneAt,
-            dependsOn = LinksOf(detail.Dependencies),
+            dependsOn = LinksOf(plan.DependsOn ?? detail.Dependencies),
             unblocks = LinksOf(plan.Unblocks), supersedes = LinksOf(plan.Supersedes),
             supersededBy = LinksOf(plan.SupersededBy),
             progress = new { checkedCount = plan.Checked, total = plan.Total },
@@ -257,13 +257,17 @@ public static class AgentHqTools
             : new { ok = false, error = transition.Error };
     }
 
-    [McpServerTool, Description("Set or clear a plan's blocked flag with its reason and waitingOn (andy|agent|external; case-insensitive; any other value is a clear error). blocked accepts JSON true/false or the strings \"true\"/\"false\" (required). Blocking requires a non-empty reason (stored as blockedReason); unblocking clears blockedReason and waitingOn. sessionId/by/note/waitingOn may be \"\" for not supplied. Optional harness records the actor harness explicitly (omitted = unknown). Hub-local plans apply immediately; spoke-projected plans route to the owning spoke.")]
+    [McpServerTool, Description("Set or clear a plan's blocked flag with its reason and waitingOn (andy|agent|external; case-insensitive; any other value is a clear error on BOTH block and unblock). blocked accepts JSON true/false or the strings \"true\"/\"false\" (required). Blocking requires a non-empty reason: pass it as blockedReason (preferred; the older `reason` argument is still accepted as an alias and `blockedReason` wins when both are non-empty); it is stored as blockedReason. Unblocking clears blockedReason and waitingOn. blockedReason/reason/sessionId/by/note/waitingOn may be \"\" for not supplied. Optional harness records the actor harness explicitly (omitted = unknown). Hub-local plans apply immediately; spoke-projected plans route to the owning spoke.")]
     public static async Task<object> SetPlanBlocked(string planId, JsonElement? blocked, string reason,
         string waitingOn, string sessionId, string by, string note, FleetService fleet,
-        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor, JsonElement? harness = null)
+        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor, JsonElement? harness = null,
+        JsonElement? blockedReason = null)
     {
         if (!TryParseFlag(blocked, out var blockedFlag) || blockedFlag is null)
             return new { ok = false, error = "blocked must be a boolean, 'true', or 'false'" };
+        if (!TryParseNullableString(blockedReason, out var blockedReasonText))
+            return new { ok = false, error = "blockedReason must be a string" };
+        var effectiveReason = !string.IsNullOrWhiteSpace(blockedReasonText) ? blockedReasonText : reason;
         var principal = accessor.HttpContext?.GetPrincipal();
         by = string.IsNullOrWhiteSpace(by)
             ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name) ? name : "openclaw"
@@ -276,7 +280,7 @@ public static class AgentHqTools
         }
         catch (ArgumentException ex) { return new { ok = false, error = ex.Message }; }
         var outcome = await fleet.SetPlanBlockedAsync(planId, blockedFlag.Value,
-            string.IsNullOrWhiteSpace(reason) ? null : reason.Trim(),
+            string.IsNullOrWhiteSpace(effectiveReason) ? null : effectiveReason.Trim(),
             string.IsNullOrWhiteSpace(waitingOn) ? null : waitingOn.Trim(),
             by, string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim(),
             harnessText, string.IsNullOrWhiteSpace(note) ? null : note.Trim());
@@ -470,10 +474,13 @@ public static class AgentHqTools
         };
     }
 
-    [McpServerTool, Description("Close a plan whose file is already archived. Marks done only when the plan file is under docs/plans/done/ or docs/plans/archive/, and re-points the registration at that copy. Refuses a live (unarchived) file, active work, abandoned rows, and a path another plan already holds. archivedPath = \"\" discovers done/<basename> then a unique archive/ match; pass a path when several copies exist. sessionId/by/note use \"\" for not supplied. Hub-local plans apply immediately; spoke-projected plans are routed to the owning spoke and return routed=true. This is the submitted-to-done edge for files already in the archive; update_plan_status still follows the lifecycle and cannot jump submitted → done.")]
+    [McpServerTool, Description("Close a plan whose file is already archived. Marks done only when the plan file is under docs/plans/done/ or docs/plans/archive/, and re-points the registration at that copy. Refuses a live (unarchived) file, active work, abandoned rows, and a path another plan already holds. archivedPath = \"\" discovers done/<basename> then a unique archive/ match; pass a path when several copies exist. Optional outcome facts recorded on the done transition (same semantics as update_plan_status): landedSha (merged), deployedSha/deployRunId (live), verifiedBy/verifiedAt, doneAt — omitted/null means not inferred; doneAt defaults to now on entering done. Optional harness records the actor harness explicitly (omitted = unknown). sessionId/by/note use \"\" for not supplied. Hub-local plans apply immediately; spoke-projected plans are routed to the owning spoke and return routed=true. This is the submitted-to-done edge for files already in the archive; update_plan_status still follows the lifecycle and cannot jump submitted → done.")]
     public static async Task<object> CloseArchivedPlan(string planId, string archivedPath,
         string sessionId, string by, string note, FleetService fleet,
-        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
+        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor,
+        JsonElement? harness = null, JsonElement? verifiedBy = null, JsonElement? verifiedAt = null,
+        JsonElement? landedSha = null, JsonElement? deployedSha = null,
+        JsonElement? deployRunId = null, JsonElement? doneAt = null)
     {
         var actorSession = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId;
         var principal = accessor.HttpContext?.GetPrincipal();
@@ -482,7 +489,34 @@ public static class AgentHqTools
             : by;
         var cleanNote = string.IsNullOrWhiteSpace(note) ? null : note;
         var cleanPath = string.IsNullOrWhiteSpace(archivedPath) ? null : archivedPath.Trim();
-        var outcome = await fleet.CloseArchivedAsync(planId, cleanPath, by, actorSession, cleanNote);
+        string? harnessText;
+        try
+        {
+            if (!TryParseNullableString(harness, out harnessText))
+                return new { ok = false, error = "harness must be a string" };
+            harnessText = PlanHarness.Normalize(harnessText);
+        }
+        catch (ArgumentException ex) { return new { ok = false, error = ex.Message }; }
+        if (!TryParseOptionalTime(verifiedAt, out var verifiedAtValue))
+            return new { ok = false, error = "verifiedAt must be an ISO-8601 timestamp or epoch milliseconds" };
+        if (!TryParseOptionalTime(doneAt, out var doneAtValue))
+            return new { ok = false, error = "doneAt must be an ISO-8601 timestamp or epoch milliseconds" };
+        if (!TryParseOptionalString(verifiedBy, out var verifiedByValue))
+            return new { ok = false, error = "verifiedBy must be a string" };
+        if (!TryParseOptionalString(landedSha, out var landedShaValue))
+            return new { ok = false, error = "landedSha must be a string" };
+        if (!TryParseOptionalString(deployedSha, out var deployedShaValue))
+            return new { ok = false, error = "deployedSha must be a string" };
+        if (!TryParseOptionalString(deployRunId, out var deployRunIdValue))
+            return new { ok = false, error = "deployRunId must be a string" };
+        var facts = new PlanOutcomeFacts
+        {
+            VerifiedBy = verifiedByValue, VerifiedAt = verifiedAtValue,
+            LandedSha = landedShaValue, DeployedSha = deployedShaValue,
+            DeployRunId = deployRunIdValue, DoneAt = doneAtValue
+        };
+        var outcome = await fleet.CloseArchivedAsync(planId, cleanPath, by, actorSession, cleanNote,
+            facts.HasAny ? facts : null, harnessText);
         if (!outcome.Ok)
             return new { ok = false, error = outcome.Error };
         if (outcome.Routed)
@@ -494,6 +528,9 @@ public static class AgentHqTools
         return new
         {
             ok = true, status = outcome.Plan!.Status, file = outcome.Plan.FilePath,
+            landedSha = outcome.Plan.LandedSha, deployedSha = outcome.Plan.DeployedSha,
+            deployRunId = outcome.Plan.DeployRunId, verifiedBy = outcome.Plan.VerifiedBy,
+            verifiedAt = outcome.Plan.VerifiedAt, doneAt = outcome.Plan.DoneAt,
             warnings = outcome.Warnings
         };
     }

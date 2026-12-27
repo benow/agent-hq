@@ -1,3 +1,6 @@
+using AgentHQ.Api.Services;
+using AgentHQ.Core.Events;
+using AgentHQ.Infrastructure;
 using AgentHQ.Core.Plans;
 using AgentHQ.Infrastructure.Stores;
 using AgentHQ.Models;
@@ -322,4 +325,48 @@ public class PlanPathHoldersTests
         var picked = PlanPathHolders.Canonical([dup, canonical]);
         Assert.Equal("canon", picked!.Id);
     }
+
+public class SseHubTests
+{
+    [Fact]
+    public async Task CancelledSubscriberDoesNotFailPublishOrOtherSubscribers()
+    {
+        var hub = new SseHub();
+        var delivered = 0;
+        using var dead = hub.Subscribe(_ => throw new OperationCanceledException("client disconnected"));
+        using var live = hub.Subscribe(_ => { Interlocked.Increment(ref delivered); return Task.CompletedTask; });
+        var evt = new AgentHqEvent(7, "plan.status_changed",
+            System.Text.Json.JsonSerializer.SerializeToElement(new { slug = "x" }), DateTimeOffset.UtcNow);
+        // The dead subscriber's cancellation is isolated: publish completes and the live
+        // subscriber still receives the event (a disconnected client must never fail an append).
+        await hub.PublishAsync(evt);
+        Assert.Equal(1, delivered);
+    }
+}
+
+public class AgentHqDbMigrationTests
+{
+    [Fact]
+    public async Task ConcurrentMigrateOnSamePathIsSerializedAndComplete()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "agenthq-mig-race-" + Guid.NewGuid().ToString("N") + ".sqlite");
+        try
+        {
+            // Two hosts in one process can share a SQLite path (tests boot a second host on the
+            // same temp DB). Concurrent Migrate used to race DbUp; the per-path lock serializes
+            // it so both callers succeed and the schema is complete.
+            await Task.WhenAll(Enumerable.Range(0, 4).Select(_ =>
+                Task.Run(() => new AgentHqDb(path).Migrate())));
+            await using var conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + path);
+            await conn.OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('plans') WHERE name IN ('description','title','summary')";
+            Assert.Equal(3L, Convert.ToInt64(cmd.ExecuteScalar()));
+        }
+        finally
+        {
+            try { File.Delete(path); } catch (IOException) { }
+        }
+    }
+}
 }

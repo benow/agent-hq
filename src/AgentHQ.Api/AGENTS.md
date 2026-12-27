@@ -13,12 +13,17 @@ Behaviour is documented in [docs/features/api.md](../../docs/features/api.md),
   `tests/AgentHQ.Tests/AgentHqApp`. New services, hosted work, endpoints and event wiring go
   there. Wiring something in `Main` only means the tests do not exercise it.
 - Startup order in `BuildAsync` is load-bearing: `Migrate()` → `FullSyncAsync()` → register/warm
-  watchers and index lessons per repository → start the ZCode watcher. Because the sync runs before
-  `RunAsync`, the port does not open until it finishes — that is the 13–20 s cold start, and it is
-  intentional: the health check then means "ready", not "listening".
+  watchers and index lessons per repository → start the ZCode watcher → start the spoke forwarder.
+  Because the sync runs before `RunAsync`, the port does not open until it finishes — that is the
+  13–20 s cold start, and it is intentional: the health check then means "ready", not "listening".
+  `Migrate()` must be the FIRST database access: starting the spoke forwarder before it opened
+  and queried the SQLite file while DbUp was migrating it (2026-12-27 CI spoke failure).
 - `plans.UseSessions(sessionStore.GetAsync)` wires attribution-aware file resolution. Without it a
   work command cannot fall back to the session's own repository.
 - `events.Published += hub.PublishAsync` is the only bridge between the event store and SSE.
+  `SseHub.PublishAsync` isolates each subscriber: an SSE client that disconnects mid-write
+  throws `OperationCanceledException`; that subscriber is dropped at Debug and must never fail
+  the event append or the other streams.
 - **Content root is `AppContext.BaseDirectory`**, so `wwwroot/` and `Commands/` resolve identically
   under `dotnet run`, systemd and TestServer. Never resolve assets from `Directory.GetCurrentDirectory()`.
 - `Main` handles the CLI verbs before starting the server: `--version`, `install-zcode`
@@ -191,12 +196,19 @@ The Agent HQ MCP tools are self-describing; orient with `get_overview`.
 ## Report metadata MCP/REST surface (plan-report-metadata)
 
 - New MCP tools: `set_plan_metadata` (optional JsonElement? per field; omitted = unchanged,
-  `""`/`[]` = clear), `set_plan_blocked`, `record_plan_outcome`, and read-only
-  `get_daily_digest` (in `ReaderMcpCatalog.ReadTools`; `since < until`, max 31 days). New write
-  tools are in `RefusedTools`. Optional `harness` (`JsonElement?`) on the write tools records
-  explicit actor harness (`unknown` when omitted).
-- REST: `PATCH /plans/{id}/metadata`, `POST /plans/{id}/outcome`, and `PATCH /plans/{id}/status`
-  gained blockedReason/waitingOn/harness/outcome facts; all route spoke-projected plans to the
-  owning spoke via FleetService. `GET /plans`, `/plans/{id}`, `/overview` and `/dashboard`
-  expose title/summary/userImpact/origin/waitingOn/relationships/done facts; `/overview` adds
-  a `waitingOn` count summary.
+  `""`/`[]` = clear), `set_plan_blocked` (`blockedReason` preferred, `reason` accepted as an
+  alias), `record_plan_outcome`, and read-only `get_daily_digest` (in
+  `ReaderMcpCatalog.ReadTools`; `since < until`, max 31 days). New write tools are in
+  `RefusedTools`. Optional `harness` (`JsonElement?`) on the write tools records explicit
+  actor harness (`unknown` when omitted). `close_archived_plan` accepts optional outcome facts
+  (`verifiedBy`/`verifiedAt`/`landedSha`/`deployedSha`/`deployRunId`/`doneAt`) + `harness`,
+  persisted on the done transition; `doneAt` defaults to now on entering done.
+- REST: `PATCH /plans/{id}/metadata`, `POST /plans/{id}/outcome`, `POST /plans/{id}/close-archived`
+  and `PATCH /plans/{id}/status` gained blockedReason/waitingOn/harness/outcome facts; all route
+  spoke-projected plans to the owning spoke via FleetService (facts/harness ride the routed
+  close/outcome commands). `GET /plans`, `/plans/{id}`, `/overview` and `/dashboard` expose
+  title/summary/userImpact/origin/waitingOn/relationships/done facts; `/overview` adds a
+  `waitingOn` count summary. `GET /plans/{id}`'s `dependsOn` and compatibility `dependencies`
+  both carry the projected relation list for spoke plans; `read_plan` uses the same list.
+- Invalid `waitingOn` is a synchronous 422/`ok:false` on block AND unblock (validated in
+  `FleetService.SetPlanBlockedAsync` and `PlanService.ApplyBlockAsync`); unblocking clears it.

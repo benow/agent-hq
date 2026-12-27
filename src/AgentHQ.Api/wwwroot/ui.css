@@ -227,6 +227,12 @@ td.updated { color: var(--muted); white-space: nowrap; }
 .blockbox { display: flex; flex-direction: column; gap: 6px; }
 .inline { display: flex; gap: 6px; }
 .deps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.fact { font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.fact-label { color: var(--muted); font-weight: 600; }
+.fact-value { color: var(--text); }
+.relation-group { font-size: 12px; }
+.relation-label { color: var(--muted); text-transform: uppercase; letter-spacing: .04em; font-size: 11px; margin-top: 6px; }
+.relation-group .deps { margin-top: 2px; }
 .history { overflow: auto; padding: 8px 18px 24px; flex: 1; min-height: 0; }
 .hrow { border-left: 2px solid var(--line); padding: 6px 0 6px 12px; margin-left: 4px; font-size: 12px; }
 .hrow .move { font-weight: 600; }

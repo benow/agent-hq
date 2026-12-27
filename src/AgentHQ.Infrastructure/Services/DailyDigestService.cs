@@ -73,8 +73,6 @@ public sealed class DailyDigestService
             var slug = Str(p, "slug");
             var fromStatus = Str(p, "fromStatus") ?? Str(p, "from");
             var toStatus = Str(p, "toStatus") ?? Str(p, "to");
-            if (evt.Type == EventTypes.PlanReconciled && fromStatus is null && toStatus is null)
-                continue; // priority-only reconciliation is not a status change
             if (planId is null && slug is null) continue;
 
             plans.TryGetValue(planId ?? "", out var plan);

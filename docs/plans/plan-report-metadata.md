@@ -241,3 +241,75 @@ reader-role change.
   lead-owned. `nastv-hq-close.sh` lives in the NASTV repo (not touched from this worktree);
   its caller contract for done facts is documented in `docs/features/plan-lifecycle.md` and
   `/plan:done`. No lifecycle state, write-gate, or reader-role semantics changed.
+
+### 2026-12-27 — independent-review fixes (worker `plan-report-metadata-fixes`)
+
+Branch `zcode/plan-report-metadata-fixes` (base `origin/main` `753c3b3`). Fixes the CI failure
+and the must/should-fix items from the independent static review; additive only (no lifecycle,
+write-gate, or reader-role change).
+
+- **CI failures.** (1) `WorkerTests.SseReconnectWithLastEventIdReplaysOnlyWhatWasMissed` exposed
+  a real product race: `SseHub.PublishAsync` awaited every subscriber write, so a client that
+  disconnected mid-write threw `OperationCanceledException` through `EventStore.AppendAsync`
+  and failed the hub's enqueue. `SseHub` now isolates each subscriber (Debug log, subscription
+  ends with its request) with a unit test; the reconnect test passes. (2) `SpokeE2eTests.
+  Local_first_when_hub_down_then_exact_once_drain` compared the hub's global `LastSeq`, which
+  can still advance from a pre-outage drain/snapshot already in flight when the link goes down
+  (CI retry: expected 3, actual 6). The assertions are now actor-scoped (`sess1` status
+  changes: none while down, exactly one after drain). (3) The missing `description` spoke DB:
+  startup order violated the documented rule — `SpokeForwarder.Start` ran BEFORE `Migrate()`,
+  so its background loop opened and queried the SQLite file while DbUp was migrating it; now
+  `Migrate()` is the first DB access and the forwarder starts only after sync/watchers;
+  `AgentHqDb.Migrate` also serializes per path in-process (`MigrationLocks`) and verifies the
+  `SchemaVersions` journal contains every script after upgrade (a skipped migration now fails
+  loudly naming the missing scripts instead of later as `no such column`). SpokeE2e
+  `WaitForAsync` default widened 8→20 s and the wiped-hub re-registration waits to 30 s (known
+  loaded-CI timing class).
+- **`read_plan` / `GET /plans/{id}` projected deps:** `FleetService.GetPlanAsync` now fills
+  `PlanDetailView.Dependencies` from the projection's `dependsOn`; `read_plan` uses
+  `plan.DependsOn ?? detail.Dependencies`, and REST returns `dependsOn` plus the `dependencies`
+  alias from the same list. Tested with a projected plan carrying all four relation lists.
+- **Drawer completeness:** `app.js`/`index.html`/`ui.css` render `summary`, `userImpact`,
+  `origin`, `waitingOn`, done-state facts (`landedSha`/`deployedSha`/`deployRunId`/`verifiedBy`/
+  `verifiedAt`/`doneAt`), `unblocks`/`supersedes`/`supersededBy` (clickable like dependencies),
+  and `actorHarness` + note in history rows, in the existing panel design tokens (`d-report`,
+  `d-relations`; `node --check app.js` clean).
+- **R4:** `set_plan_blocked` accepts `blockedReason` (preferred; `reason` kept as a compatible
+  alias) and invalid `waitingOn` is a clear 422/`ok:false` on block AND unblock (validated in
+  `FleetService.SetPlanBlockedAsync` + `PlanService.ApplyBlockAsync`); unblocking still clears
+  both fields. Docs/tool description updated.
+- **Authoring trigger:** `submit_plan` description, `POST /plans` comment/docs and
+  `docs/features/mcp.md` now tell authors to write Title (H1), `Summary:`, `User impact:`,
+  `Origin:` and relationship lines at start.
+- **Done facts on the close path:** MCP `close_archived_plan` and `POST /plans/{id}/close-archived`
+  accept optional `landedSha`/`deployedSha`/`deployRunId`/`verifiedBy`/`verifiedAt`/`doneAt` +
+  `harness`; they ride the routed spoke close command, persist on the `done` transition (same
+  semantics as `update_plan_status`), are never inferred when omitted, and `doneAt` defaults to
+  now on entering done (also for normal done transitions and a done plan with none). Docs in
+  `mcp.md`, `api.md`, `plan-lifecycle.md`.
+- **R3 abandon-sweep supersession:** duplicate-cluster abandons now carry `SuccessorRowId` =
+  the canonical row; `PlanReconcileService` records `supersededBy` = canonical and emits
+  `plan.superseded` (bulk) after the abandon, with the edge tested in
+  `ApplyCorrectsLedgerThroughPlanServiceAndIsIdempotent`. Stale-no-file abandons have no
+  identifiable successor in reconcile and stay unlinked (explicitly, not silently guessed).
+  While implementing this, fixed a store bug in both dialects: `ReplaceSupersededByAsync`
+  inserted the edge reversed (`planId -> id`), so `supersededBy` read back empty.
+- **Docs drift:** `mcp.md` relationship replication sentence corrected; `api.md` `dependsOn`
+  vs `dependencies` alias and projected detail corrected; `ApiEndpoints.cs` metadata comment no
+  longer claims `blockedReason`; feature `AGENTS.md` files updated; Status Log test count
+  updated below.
+- **Additional tests:** invalid waitingOn on unblock (REST + MCP), `blockedReason` MCP arg,
+  digest marking `plan.bulk_status_changed` and priority-only `plan.reconciled` housekeeping
+  (the digest now includes priority-only reconcile items marked housekeeping instead of
+  dropping them), successful REST `POST /outcome` transition/facts plus default `doneAt`,
+  close-archived facts/harness REST + MCP, projected `read_plan`/REST relations, SSE cancelled
+  subscriber, concurrent migrate serialization, and PostgreSQL coverage for the new columns,
+  relations, harness and digest (`PostgresHubTests.ReportMetadata_Relations_Harness_And_Digest_On_Postgres`).
+
+**Tests:** final `scripts/test.sh` full suite **498 passed, 0 failed, 4 skipped of 502**
+(skipped = env-gated LiveSmokeTests; PostgreSQL tests ran, Docker present). A concurrent run
+while another agent's worktree ran its own full suite on the shared laptop (load ~27–40) failed
+only the pre-existing parallel watcher timing flakes
+(`RegistrationGapTests.WatcherAdoptsFileUnderDoneDirectoryAsDone`,
+`MultiFilePlanTests.PartFileEditBumpsUmbrellaVersionAndProgress`); both classes passed
+isolated (14/14). `node --check src/AgentHQ.Api/wwwroot/app.js`: OK.

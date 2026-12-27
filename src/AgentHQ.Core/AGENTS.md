@@ -102,6 +102,9 @@ hold (documented in [docs/features/plan-lifecycle.md](../../docs/features/plan-l
 - **Priorities** map `P0`=300, `P1`=200, `P2`=100, unmatched 0; a `set-priority` action is only
   emitted when the computed value differs from the row's current priority. Priority applies to
   every canonical non-abandoned row (including `done` and needs-review rows).
+- **Duplicate abandons carry `SuccessorRowId`** = the canonical row; `PlanReconcileService`
+  records the R3 supersession edge (`supersededBy` = canonical, `plan.superseded` bulk) after
+  the abandon. Stale-no-file abandons have no identifiable successor (`SuccessorRowId` null).
 - Front matter is strict: BOM ok, first trimmed line must be `---`, first key wins, inline `#`
   only after whitespace, one quote pair stripped, `closed` skipped, invalid status/priority
   warned and skipped. `slug` replaces `/` with `-` — do **not** use `PlanSlug.Normalize` there.

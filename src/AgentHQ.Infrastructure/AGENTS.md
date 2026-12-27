@@ -391,4 +391,13 @@ planner actions through `PlanService` — never raw `SetStatusAsync`/`RepointAsy
   commands through the same `PlanService` methods.
 - `DailyDigestService` is read-only over `IEventStore.ReadRangeAsync([from,to))` + FleetService
   views; order `(at, slug, seq)`; housekeeping marks `plan.bulk_status_changed`,
-  `plan.superseded`, priority `plan.reconciled`.
+  `plan.superseded`, priority-only `plan.reconciled` (included and marked, not dropped); order
+  `(at, slug, seq)`.
+- `plan_supersessions` edge direction is `(plan_id = superseder, supersedes_plan_id = the
+  superseded)`. `ReplaceSupersededByAsync(planId, supersederIds)` inserts `id -> planId` (the
+  old code inserted `planId -> id`, so `supersededBy` read back empty); fixed in both stores.
+- `AgentHqDb.Migrate` serializes per database path in-process (`MigrationLocks`) and verifies
+  the `SchemaVersions` journal contains every embedded script after upgrade — a silently
+  skipped/half-applied migration fails at startup naming the missing scripts. `Program.cs`
+  starts the spoke forwarder only after `Migrate()` (it used to open/query the SQLite file
+  concurrently with schema startup).

@@ -544,12 +544,16 @@ public sealed class PlanStore : IPlanStore
     {
         await using var conn = _db.Open();
         await using var tx = await conn.BeginTransactionAsync();
+        // Edge convention: (plan_id = the superseder, supersedes_plan_id = the superseded).
+        // Replacing "this plan is superseded by X" therefore deletes edges pointing AT this
+        // plan and inserts X -> this plan (the old code inserted this plan -> X, reversing
+        // the relation and leaving supersededBy empty).
         await conn.ExecuteAsync("DELETE FROM plan_supersessions WHERE supersedes_plan_id = @planId", new { planId }, tx);
         foreach (var id in supersederPlanIds.Distinct(StringComparer.Ordinal))
         {
             if (id == planId) continue;
             await conn.ExecuteAsync(
-                "INSERT OR IGNORE INTO plan_supersessions (plan_id, supersedes_plan_id) VALUES (@planId, @supersedesPlanId)",
+                "INSERT OR IGNORE INTO plan_supersessions (plan_id, supersedes_plan_id) VALUES (@supersedesPlanId, @planId)",
                 new { planId, supersedesPlanId = id }, tx);
         }
         await tx.CommitAsync();

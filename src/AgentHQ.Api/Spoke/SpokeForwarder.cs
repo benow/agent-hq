@@ -533,7 +533,8 @@ public sealed class SpokeForwarder
                             payload.Slug ?? throw new InvalidOperationException("close-archived payload without a slug"),
                             string.IsNullOrWhiteSpace(payload.ArchivedPath) ? null : payload.ArchivedPath,
                             payload.ActorType, payload.Actor,
-                            string.IsNullOrWhiteSpace(payload.Note) ? null : payload.Note);
+                            string.IsNullOrWhiteSpace(payload.Note) ? null : payload.Note,
+                            payload.Facts, payload.Harness);
                         if (!outcome.Ok)
                             throw new InvalidOperationException(outcome.Error ?? "close_archived_plan refused");
                         _log.Information("spoke: routed close_archived_plan applied to {Slug} at {File}",

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Reflection;
 using DbUp;
@@ -9,6 +10,13 @@ namespace AgentHQ.Infrastructure;
 /// <summary>Owns the bridge's SQLite database: DbUp migrations + connection factory.</summary>
 public sealed class AgentHqDb : IAgentHqConnectionFactory
 {
+    /// <summary>One migration at a time per database path inside this process. Two hosts in
+    /// one process can legitimately share a SQLite file (tests boot a second host on the same
+    /// temp DB); without this, both run DbUp at once and the loser fails on a duplicate
+    /// column/table or sees a half-applied schema.</summary>
+    private static readonly ConcurrentDictionary<string, object> MigrationLocks =
+        new(StringComparer.Ordinal);
+
     private readonly string _connectionString;
     private readonly Serilog.ILogger _logger;
 
@@ -63,11 +71,43 @@ public sealed class AgentHqDb : IAgentHqConnectionFactory
                 : new FileUpgradeLog(startupLogPath))
             .Build();
 
-        if (!up.IsUpgradeRequired()) return;
-        var result = up.PerformUpgrade();
-        if (!result.Successful)
-            throw new InvalidOperationException("Bridge db migration failed: " + result.Error.Message, result.Error);
-        _logger.Information("Bridge db migrated");
+        var lockKey = Path.GetFullPath(_connectionString);
+        lock (MigrationLocks.GetOrAdd(lockKey, _ => new object()))
+        {
+            if (up.IsUpgradeRequired())
+            {
+                var result = up.PerformUpgrade();
+                if (!result.Successful)
+                    throw new InvalidOperationException(
+                        "Bridge db migration failed: " + result.Error.Message, result.Error);
+                _logger.Information("Bridge db migrated");
+            }
+            // Guardrail: a migration set that silently left scripts unapplied (a skipped
+            // journal entry, a half-migrated file) must fail loudly here naming the missing
+            // scripts, not surface later as a store query error like "no such column".
+            VerifyJournalComplete(scripts.Select(s => s.Name).ToList());
+        }
+    }
+
+    private void VerifyJournalComplete(IReadOnlyList<string> expected)
+    {
+        if (expected.Count == 0) return;
+        using var conn = Open();
+        var applied = new HashSet<string>(StringComparer.Ordinal);
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT ScriptName FROM SchemaVersions";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) applied.Add(reader.GetString(0));
+        }
+        var missing = expected.Where(n => !applied.Contains(n)).ToList();
+        if (missing.Count == 0) return;
+        var message = "Bridge db migration incomplete — " + missing.Count + " script(s) absent from SchemaVersions: " +
+                      string.Join(", ", missing) +
+                      ". The database file is partially migrated; restore it from backup or delete it to rebuild, " +
+                      "and investigate why the migration was skipped (concurrent writer, interrupted startup).";
+        _logger.Error("{Message}", message);
+        throw new InvalidOperationException(message);
     }
 
     /// <summary>DbUp's log, appended one line per entry to a file (never to the journal).</summary>

@@ -244,9 +244,10 @@ public sealed class FleetService
     }
 
     /// <summary>One plan's detail from either store: hub file-backed rows (with content,
-    /// history, dependencies) or a spoke projection (content + history from the snapshot;
-    /// dependencies are not replicated, so that list is empty). The detail carries the plan's
-    /// scope clashes computed against the whole fleet (the same matrix the list applies).</summary>
+    /// history, dependencies) or a spoke projection (content + history + relationship lists
+    /// from the snapshot; <see cref="PlanDetailView.Dependencies"/> mirrors the projected
+    /// dependsOn so both the REST alias and MCP read_plan agree). The detail carries the
+    /// plan's scope clashes computed against the whole fleet (same matrix the list applies).</summary>
     public async Task<PlanDetailView?> GetPlanAsync(string id)
     {
         var hubRow = await _plans.GetAsync(id);
@@ -286,8 +287,9 @@ public sealed class FleetService
                 h.Command, h.GitHead, h.Note, h.SeparationOfDutiesWarning != 0, h.ViaShortcut != 0, h.At)).ToList();
         var spokeView = ToView(projection, workerName);
         spokeView = spokeView with { Clashes = await ClashesForPlanAsync(spokeView) };
+        var spokeDeps = spokeView.DependsOn ?? Array.Empty<PlanDependencyView>();
         return new PlanDetailView(spokeView, projection.Markdown, null,
-            false, Array.Empty<PlanDependencyView>(), spokeHistory);
+            false, spokeDeps, spokeHistory);
     }
 
     /// <summary>The clash entries for ONE plan, computed over the full fleet set — the drawer
@@ -375,12 +377,13 @@ public sealed class FleetService
 
     /// <summary>Enqueues an archived-plan close to the spoke that owns the tree and the row.</summary>
     public Task<string> RouteCloseArchivedAsync(SpokeRepoClaim claim, string slug, string? archivedPath,
-        string? note, string actor, string actorType, string? sessionId) =>
+        string? note, string actor, string actorType, string? sessionId,
+        PlanOutcomeFacts? outcome = null, string? harness = null) =>
         _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
             JsonSerializer.SerializeToElement(new
             {
                 prompt = "", closeArchived = true, repoName = claim.RepoName, slug,
-                archivedPath, note, actor, actorType, sessionId
+                archivedPath, note, actor, actorType, sessionId, harness, facts = outcome
             }, Dtos.Json));
 
     /// <summary>Enqueues a duplicate-holder retire to the spoke that owns the row.</summary>
@@ -512,15 +515,26 @@ public sealed class FleetService
     }
 
     /// <summary>REST + MCP blocked-set path (plan-report-metadata R4): hub-local applies
-    /// immediately; a projection routes to the owning spoke.</summary>
-    public Task<PlanMutationOutcome> SetPlanBlockedAsync(string planId, bool blocked, string? reason,
-        string? waitingOn, string actorType, string? actorSessionId, string? harness, string? note) =>
-        ApplyOrRouteAsync(planId,
-            plan => _planService.SetBlockedAsync(plan, blocked, reason, waitingOn, actorType,
+    /// immediately; a projection routes to the owning spoke. waitingOn is validated here so an
+    /// invalid value is a synchronous clear error on BOTH the block and unblock paths (it used
+    /// to be silently ignored on unblock); unblocking always clears it.</summary>
+    public async Task<PlanMutationOutcome> SetPlanBlockedAsync(string planId, bool blocked, string? reason,
+        string? waitingOn, string actorType, string? actorSessionId, string? harness, string? note)
+    {
+        string? normalizedWaitingOn;
+        try { normalizedWaitingOn = PlanWaitingOn.Normalize(waitingOn); }
+        catch (ArgumentException ex)
+        {
+            return new(false, 422, ex.Message, false, null, null, null, []);
+        }
+        if (!blocked) normalizedWaitingOn = null;
+        return await ApplyOrRouteAsync(planId,
+            plan => _planService.SetBlockedAsync(plan, blocked, reason, normalizedWaitingOn, actorType,
                 actorSessionId, harness, note),
             _ => null,
             (claim, projection) => RouteBlockedAsync(claim, projection.Slug, blocked, reason,
-                waitingOn, actorSessionId ?? actorType, actorType, actorSessionId, harness, note));
+                normalizedWaitingOn, actorSessionId ?? actorType, actorType, actorSessionId, harness, note));
+    }
 
     /// <summary>REST + MCP close of an archived plan: hub-local applies immediately;
     /// a spoke-owned plan is queued to the owning spoke.</summary>
@@ -529,13 +543,14 @@ public sealed class FleetService
         PlanRow? Plan, IReadOnlyList<string> Warnings);
 
     public async Task<CloseArchivedOutcome> CloseArchivedAsync(string planId, string? archivedPath,
-        string actorType, string? actorSessionId, string? note)
+        string actorType, string? actorSessionId, string? note,
+        PlanOutcomeFacts? facts = null, string? harness = null)
     {
         var hub = await _plans.GetAsync(planId);
         if (hub is not null)
         {
             var outcome = await _planService.CloseArchivedAsync(hub, archivedPath, actorType,
-                actorSessionId, note);
+                actorSessionId, note, facts, harness);
             return outcome.Ok
                 ? new(true, 200, null, false, null, null, outcome.Plan, outcome.Warnings)
                 : new(false, 422, outcome.Error, false, null, null, outcome.Plan, outcome.Warnings);
@@ -550,7 +565,7 @@ public sealed class FleetService
                 $"repository for plan '{projection.Slug}' is not claimed by a spoke",
                 false, null, null, null, []);
         var commandId = await RouteCloseArchivedAsync(claim, projection.Slug, archivedPath, note,
-            actorSessionId ?? actorType, actorType, actorSessionId);
+            actorSessionId ?? actorType, actorType, actorSessionId, facts, harness);
         return new(true, 202, null, true, projection.WorkerId, commandId, null, []);
     }
 

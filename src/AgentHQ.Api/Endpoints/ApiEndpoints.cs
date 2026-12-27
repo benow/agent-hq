@@ -246,6 +246,9 @@ public static class ApiEndpoints
             // One path for REST and MCP: hub-local write/adopt or downward routing to the
             // owning spoke (the tree lives there). Status-code semantics live in FleetService.
             // An optional declared write scope (collision-guards R2) validates on both routes.
+            // Authors should write the plan complete at the start: the Title as the first H1,
+            // plus Summary:, User impact:, Origin: and relationship lines (Depends on: /
+            // Supersedes: / Superseded by:) — the metadata is parsed from the markdown.
             var outcome = await fleet.SubmitAsync(req.Repo ?? "", req.Name, req.Markdown, req.Slug,
                 req.FilePath, "submittal", description: req.Description, writeScope: req.WriteScope);
             if (!outcome.Ok)
@@ -291,6 +294,11 @@ public static class ApiEndpoints
             // R2 completion evidence: write-ups linked to this plan (hub-side store, including
             // spoke-projected plan ids) feed the drawer's Evidence tab.
             var linkedWriteups = await writeups.ListByPlanAsync(plan.Id);
+            // dependsOn and the compatibility alias `dependencies` agree for hub-local and
+            // spoke-projected plans alike (the snapshot carries the same relation list).
+            var effectiveDependsOn = detail.Dependencies.Count > 0
+                ? detail.Dependencies
+                : (plan.DependsOn ?? Array.Empty<PlanDependencyView>());
             // D12: a registration whose file is gone is reported, not thrown. The registration
             // itself is still readable — it names the missing path and the remedy.
             return Results.Json(new
@@ -304,7 +312,7 @@ public static class ApiEndpoints
                 landedSha = plan.LandedSha, deployedSha = plan.DeployedSha,
                 deployRunId = plan.DeployRunId, verifiedBy = plan.VerifiedBy,
                 verifiedAt = plan.VerifiedAt, doneAt = plan.DoneAt,
-                dependsOn = LinksOf(plan.DependsOn), unblocks = LinksOf(plan.Unblocks),
+                dependsOn = LinksOf(effectiveDependsOn), unblocks = LinksOf(plan.Unblocks),
                 supersedes = LinksOf(plan.Supersedes), supersededBy = LinksOf(plan.SupersededBy),
                 session = plan.SessionExternalId, implementedBy = plan.ImplementedBySessionId,
                 claimedBy = plan.ClaimedBy, claimedAt = plan.ClaimedAt,
@@ -315,7 +323,7 @@ public static class ApiEndpoints
                 plan.Version, updated = plan.Updated, file = plan.FilePath,
                 fileMissing = detail.FileMissing ? (bool?)true : null,
                 fileError = detail.ContentError,
-                dependencies = detail.Dependencies.Select(d => new { d.Id, d.Slug, d.Status }),
+                dependencies = effectiveDependsOn.Select(d => new { d.Id, d.Slug, d.Status }),
                 history = detail.History.Select(h => new
                 {
                     h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId, h.ActorHarness, h.Command,
@@ -410,10 +418,20 @@ public static class ApiEndpoints
                 ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
                     ? name : "andy"
                 : req.By;
+            var facts = new PlanOutcomeFacts
+            {
+                VerifiedBy = string.IsNullOrWhiteSpace(req.VerifiedBy) ? null : req.VerifiedBy.Trim(),
+                VerifiedAt = req.VerifiedAt,
+                LandedSha = string.IsNullOrWhiteSpace(req.LandedSha) ? null : req.LandedSha.Trim(),
+                DeployedSha = string.IsNullOrWhiteSpace(req.DeployedSha) ? null : req.DeployedSha.Trim(),
+                DeployRunId = string.IsNullOrWhiteSpace(req.DeployRunId) ? null : req.DeployRunId.Trim(),
+                DoneAt = req.DoneAt
+            };
             var outcome = await fleet.CloseArchivedAsync(id,
                 string.IsNullOrWhiteSpace(req.ArchivedPath) ? null : req.ArchivedPath,
                 by!, string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId,
-                string.IsNullOrWhiteSpace(req.Note) ? null : req.Note);
+                string.IsNullOrWhiteSpace(req.Note) ? null : req.Note,
+                facts.HasAny ? facts : null, req.Harness);
             if (!outcome.Ok)
                 return outcome.StatusCode == 404
                     ? Results.NotFound(new { ok = false, error = "not_found", detail = outcome.Error })
@@ -426,7 +444,9 @@ public static class ApiEndpoints
             return Results.Ok(new
             {
                 ok = true, status = outcome.Plan!.Status, file = outcome.Plan.FilePath,
-                warnings = outcome.Warnings
+                landedSha = outcome.Plan.LandedSha, deployedSha = outcome.Plan.DeployedSha,
+                deployRunId = outcome.Plan.DeployRunId, verifiedBy = outcome.Plan.VerifiedBy,
+                verifiedAt = outcome.Plan.Verified, doneAt = outcome.Plan.Done, warnings = outcome.Warnings
             });
         });
 
@@ -518,8 +538,9 @@ public static class ApiEndpoints
         });
 
         // Explicit author metadata patch (plan-report-metadata R2-R4): title, summary,
-        // userImpact, origin, waitingOn, blockedReason and structured relationships. Null /
-        // omitted fields are untouched; an empty string (or empty list) clears the field.
+        // userImpact, origin, waitingOn and structured relationships (blockedReason is set
+        // through PATCH /plans/{id}/status's blocked path, not this endpoint). Null / omitted
+        // fields are untouched; an empty string (or empty list) clears the field.
         // Validation refusals are 422; spoke-projected plans route to the owning spoke.
         app.MapPatch("/plans/{id}/metadata", async (string id, MetadataRequest req, FleetService fleet,
             Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
@@ -850,7 +871,10 @@ public static class ApiEndpoints
         DateTimeOffset? VerifiedAt = null, string? LandedSha = null, string? DeployedSha = null,
         string? DeployRunId = null, DateTimeOffset? DoneAt = null, string? SessionId = null,
         string? By = null, string? Harness = null, string? Note = null);
-    public record CloseArchivedRequest(string? ArchivedPath, string? SessionId, string? By, string? Note);
+    public record CloseArchivedRequest(string? ArchivedPath, string? SessionId, string? By, string? Note,
+        string? Harness = null, string? VerifiedBy = null, DateTimeOffset? VerifiedAt = null,
+        string? LandedSha = null, string? DeployedSha = null, string? DeployRunId = null,
+        DateTimeOffset? DoneAt = null);
     public record RetireDuplicateRequest(string? CanonicalPlanId, string? SessionId, string? By, string? Note);
     public record PlanCommandRequest(string? Command, string? Note, string? By);
     public record MessageRequest(string Body, string? By);

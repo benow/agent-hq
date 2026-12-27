@@ -211,7 +211,11 @@ projection's attributed `worker_lessons` rows.
 `description` is optional (trimmed, max 240 chars, `422` with a clear error when too long —
 never truncated). When omitted/empty it is derived deterministically from the plan's first
 Summary / Decision ("What this changes" paragraph) / Goal sentence, markdown stripped, capped at
-240 chars. Writes `docs/plans/<slug>.md`, indexes it at status `submitted`, emits `plan.created`.
+240 chars. **Authors write the plan metadata complete at submission**: Title as the first H1
+(`# <title>`), then `Summary:`, `User impact:`, `Origin:` and relationship lines
+(`Depends on:` / `Supersedes:` / `Superseded by:`, or a `## Dependencies` bullet list); the hub
+parses them deterministically at creation (unresolved slugs come back in `warnings`, never
+stored silently). Writes `docs/plans/<slug>.md`, indexes it at status `submitted`, emits `plan.created`.
 Returns `201` with `{id, slug, name, title, status, description, summary, userImpact, origin, waitingOn, warnings, file}` — metadata declared in the plan header is parsed deterministically at creation. `warnings` lists convention
 sections that are missing (soft validation — the plan is still created). For a spoke-owned repository (by hub
 repo id/path or spoke claim name) a markdown submit is queued to the owning spoke and returns
@@ -241,12 +245,13 @@ Ordered by priority desc, then last update desc.
 
 Metadata (including `description`, `title`, `summary`, `userImpact`, `origin`, `waitingOn`,
 blocked fields, done-state facts and relationship lists, with `dependencies` kept as a
-compatibility alias) plus `history` — one row per transition: `fromStatus`, `toStatus`,
-`actorType`, `actorSessionId`, `actorHarness`, `command`, `gitHead`, `note`,
-`separationOfDutiesWarning`, `at` — and `writeups`, the linked completion write-ups
-(title, body, `howToView`, `videoUrl`, published/recorded metadata) for the drawer's Evidence
-tab. A spoke-projected plan answers too: `worker` names the spoke, the content and history come
-from the projection (`dependencies` is empty). `PATCH /plans/{id}` (priority/session link) and
+compatibility alias of `dependsOn` — both carry the same `{id, slug, status}` list) plus
+`history` — one row per transition: `fromStatus`, `toStatus`, `actorType`, `actorSessionId`,
+`actorHarness`, `command`, `gitHead`, `note`, `separationOfDutiesWarning`, `at` — and
+`writeups`, the linked completion write-ups (title, body, `howToView`, `videoUrl`,
+published/recorded metadata) for the drawer's Evidence tab. A spoke-projected plan answers too:
+`worker` names the spoke, and the content, history and relationship lists (`dependsOn` and the
+`dependencies` alias, `unblocks`, `supersedes`, `supersededBy`) come from the projection. `PATCH /plans/{id}` (priority/session link) and
 `PATCH /plans/{id}/status` (status or blocked toggle) on a spoke-projected plan return `202`
 with `{routed: true, workerId, commandId}` — the spoke applies the change and the next snapshot
 refreshes the projection.
@@ -275,17 +280,23 @@ the first time.
 ### `POST /plans/{id}/close-archived`
 
 ```json
-{"archivedPath": "", "sessionId": "", "by": "openclaw", "note": "file already in done/"}
+{"archivedPath": "", "sessionId": "", "by": "openclaw", "note": "file already in done/",
+ "harness": "dsh", "landedSha": "…", "deployedSha": "…", "deployRunId": "…",
+ "verifiedBy": "…", "verifiedAt": "2026-12-27T10:00:00Z", "doneAt": "…"}
 ```
 
 Closes a plan whose file is already under `docs/plans/done/` or `docs/plans/archive/`:
-re-points the registration at that copy and marks `done`. `archivedPath` may be empty
-(discover `done/<basename>`, then a unique `archive/` match), repository-relative, or
+re-points the registration at that copy and marks `done`. Optional outcome facts
+(`landedSha`, `deployedSha`, `deployRunId`, `verifiedBy`, `verifiedAt`, `doneAt`) are
+persisted on the `done` transition with the same semantics as `PATCH /plans/{id}/status` /
+`POST /plans/{id}/outcome`: omitted is not inferred, `doneAt` defaults to now on entering
+done; optional `harness` records the actor harness (omitted = `unknown`). `archivedPath` may be
+empty (discover `done/<basename>`, then a unique `archive/` match), repository-relative, or
 plans-relative. `422` when the live file is still present, the row is active work or
 abandoned, the archive copy is missing or ambiguous, or another plan already holds the
-target path. A spoke-projected plan returns `202` with `{routed: true, workerId, commandId}`.
-This is the same service as MCP `close_archived_plan`. `PATCH /plans/{id}/status` still
-cannot jump `submitted → done`.
+target path. A spoke-projected plan returns `202` with `{routed: true, workerId, commandId}`
+(the facts and harness ride the routed close command). This is the same service as MCP
+`close_archived_plan`. `PATCH /plans/{id}/status` still cannot jump `submitted → done`.
 
 ### `POST /plans/{id}/retire-duplicate`
 
@@ -327,8 +338,9 @@ parse that does not declare a field does not revert this write.
 
 Records supplied done-state facts; a non-empty `status` applies the manual transition first
 (same state machine). `status` omitted/empty records facts on an already verified/done plan.
-Facts are never inferred; done facts apply only to `done`; leaving a terminal status clears
-the terminal-only facts. Spoke-projected plans route to the owning spoke.
+Facts are never inferred (except `doneAt`, which defaults to now when a plan enters `done` or a
+done plan has none); done facts apply only to `done`; leaving a terminal status clears the
+terminal-only facts. Spoke-projected plans route to the owning spoke.
 
 ### `PATCH /plans/{id}/status`
 
@@ -342,8 +354,8 @@ Two distinct uses on one route:
 Manual lifecycle transition. Enforces the same state machine as `/plan` commands; the history row
 records the equivalent command (for example `PATCH:/verify`) and the explicit `harness`
 (omitted = `unknown`). Optional outcome facts (`verifiedBy`/`verifiedAt` on `verified`;
-`doneAt`/`landedSha`/`deployedSha`/`deployRunId` on `done`) are recorded only when supplied.
-`422` if the move is illegal.
+`doneAt`/`landedSha`/`deployedSha`/`deployRunId` on `done`) are recorded only when supplied
+(`doneAt` defaults to now on entering `done`). `422` if the move is illegal.
 
 ```json
 {"blocked": true, "blockedReason": "waiting on credentials", "waitingOn": "andy",
@@ -351,8 +363,9 @@ records the equivalent command (for example `PATCH:/verify`) and the explicit `h
 ```
 
 Toggles the orthogonal blocked flag instead of moving the lifecycle. Blocking requires a
-reason (`blockedReason` or `note`); `waitingOn` must be `andy|agent|external` (invalid `422`).
-Unblocking clears `blockedReason` and `waitingOn`.
+reason (`blockedReason` or `note`); `waitingOn` must be `andy|agent|external` (invalid is `422`
+on **both** block and unblock — it is never silently ignored). Unblocking clears `blockedReason`
+and `waitingOn`.
 
 ### `POST /plans/{id}/commands`
 

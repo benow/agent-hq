@@ -940,8 +940,20 @@ public sealed class PlanService
     /// History: command <c>close_archived_plan</c>, gitHead null.
     /// </summary>
     public async Task<TransitionOutcome> CloseArchivedAsync(PlanRow plan, string? archivedPath,
-        string actorType, string? actorSessionId, string? note)
+        string actorType, string? actorSessionId, string? note,
+        PlanOutcomeFacts? outcome = null, string? harness = null)
     {
+        string? actorHarness;
+        try { actorHarness = HarnessOrUnknown(harness); }
+        catch (ArgumentException ex) { return Fail(plan, ex.Message); }
+        PlanOutcomeFacts? normalizedOutcome = null;
+        if (outcome is { HasAny: true })
+        {
+            try { normalizedOutcome = NormalizeOutcome(outcome); }
+            catch (ArgumentException ex) { return Fail(plan, ex.Message); }
+            var outcomeError = ValidateOutcomeForStatus(normalizedOutcome, PlanStatus.Done.Code());
+            if (outcomeError is not null) return Fail(plan, outcomeError);
+        }
         if (!PlanStatusCodes.AllCodes.Contains(plan.Status))
             return Fail(plan, $"plan has unknown status '{plan.Status}'");
         var status = PlanStatusCodes.FromCode(plan.Status);
@@ -995,6 +1007,8 @@ public sealed class PlanService
         if (status == PlanStatus.Done && alreadyThere)
         {
             _log.Information("close_archived_plan: {Slug} already done at {Path}", plan.Slug, target);
+            if (normalizedOutcome is { HasAny: true })
+                return await RecordOutcomeAsync(plan, normalizedOutcome, actorType, actorSessionId, actorHarness, note);
             return new TransitionOutcome(true, null, Array.Empty<string>(), plan);
         }
 
@@ -1015,12 +1029,17 @@ public sealed class PlanService
         }
 
         if (status == PlanStatus.Done)
+        {
+            if (normalizedOutcome is { HasAny: true })
+                return await RecordOutcomeAsync(plan, normalizedOutcome, actorType, actorSessionId, actorHarness, note);
             return new TransitionOutcome(true, null, Array.Empty<string>(), plan);
+        }
 
         var from = PlanStatusCodes.FromCode(plan.Status);
         await RecordTransitionAsync(plan, from, PlanStatus.Done, actorType, actorSessionId,
             "close_archived_plan", gitHead: null, note, sodWarning: false,
-            eventType: EventTypes.PlanBulkStatusChanged, bulk: true);
+            harness: actorHarness, eventType: EventTypes.PlanBulkStatusChanged, bulk: true,
+            outcome: normalizedOutcome);
         plan = (await _plans.GetAsync(plan.Id))!;
         _log.Information("close_archived_plan marked {Slug} done at {Path} by {Actor}",
             plan.Slug, plan.FilePath, actorSessionId ?? actorType);
@@ -1030,11 +1049,12 @@ public sealed class PlanService
     /// <summary>Spoke-side close addressed by slug — the hub routes the owning spoke the same
     /// verb; the spoke owns the tree and the row.</summary>
     public async Task<TransitionOutcome> CloseArchivedBySlugAsync(string repositoryId, string slug,
-        string? archivedPath, string actorType, string? actorSessionId, string? note)
+        string? archivedPath, string actorType, string? actorSessionId, string? note,
+        PlanOutcomeFacts? outcome = null, string? harness = null)
     {
         var plan = await _plans.GetBySlugAsync(repositoryId, slug)
             ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
-        return await CloseArchivedAsync(plan, archivedPath, actorType, actorSessionId, note);
+        return await CloseArchivedAsync(plan, archivedPath, actorType, actorSessionId, note, outcome, harness);
     }
 
     /// <summary>
@@ -1557,6 +1577,8 @@ public sealed class PlanService
         var error = ValidateOutcomeForStatus(facts, plan.Status);
         if (error is not null) return Fail(plan, error);
 
+        if (plan.Status == "done" && facts.DoneAt is null && plan.DoneAt is null)
+            facts.DoneAt = DateTimeOffset.UtcNow; // doneAt defaults to now when a done plan has none
         var ms = OutcomeToMs(facts, plan.Status);
         await _plans.SetOutcomeAsync(plan.Id, ms.VerifiedBy, ms.VerifiedAt, ms.LandedSha,
             ms.DeployedSha, ms.DeployRunId, ms.DoneAt);
@@ -2033,9 +2055,12 @@ public sealed class PlanService
     {
         if (block && string.IsNullOrWhiteSpace(reason))
             return Fail(plan, "'block' requires a reason.");
+        // Validate waitingOn on BLOCK and UNBLOCK alike: an invalid value is a clear error
+        // (it used to be silently ignored on unblock). Unblocking still clears the fields.
         string? waitingOn;
-        try { waitingOn = block ? PlanWaitingOn.Normalize(waitingOnRaw) : null; }
+        try { waitingOn = PlanWaitingOn.Normalize(waitingOnRaw); }
         catch (ArgumentException ex) { return Fail(plan, ex.Message); }
+        if (!block) waitingOn = null;
         string actorHarness;
         try { actorHarness = actor.HarnessName; }
         catch (ArgumentException ex) { return Fail(plan, ex.Message); }
@@ -2089,12 +2114,17 @@ public sealed class PlanService
         catch (ArgumentException) { actorHarness = PlanHarness.Unknown; }
         var cleanNote = OneLine(note);
         await _plans.SetStatusAsync(plan.Id, to.Code());
-        if (outcome is { HasAny: true } && to is PlanStatus.Verified or PlanStatus.Done)
+        if (to is PlanStatus.Verified or PlanStatus.Done)
         {
-            var normalized = NormalizeOutcome(outcome);
-            var ms = OutcomeToMs(normalized, to.Code());
-            await _plans.SetOutcomeAsync(plan.Id, ms.VerifiedBy, ms.VerifiedAt, ms.LandedSha,
-                ms.DeployedSha, ms.DeployRunId, ms.DoneAt);
+            var normalized = outcome is { HasAny: true } ? NormalizeOutcome(outcome) : new PlanOutcomeFacts();
+            if (to is PlanStatus.Done && normalized.DoneAt is null)
+                normalized.DoneAt = DateTimeOffset.UtcNow; // doneAt defaults to now on entering done
+            if (normalized.HasAny)
+            {
+                var ms = OutcomeToMs(normalized, to.Code());
+                await _plans.SetOutcomeAsync(plan.Id, ms.VerifiedBy, ms.VerifiedAt, ms.LandedSha,
+                    ms.DeployedSha, ms.DeployRunId, ms.DoneAt);
+            }
         }
         await _plans.AddHistoryAsync(new HistoryRow
         {

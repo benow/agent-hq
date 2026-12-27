@@ -179,8 +179,11 @@ emit `plan.superseded` — never a fake `plan.status_changed` stamp at one share
 `verified` transitions accept `verifiedBy` / `verifiedAt`; `done` transitions accept `doneAt`
 plus `landedSha` (merged), `deployedSha` and `deployRunId` (live). Facts are supplied by the
 caller on `update_plan_status` / `record_plan_outcome` / `PATCH /plans/{id}/status` /
-`POST /plans/{id}/outcome` and are **never inferred** by the hub (no GitHub or deploy queries).
-Leaving a terminal status clears the terminal-only facts. `doneAt` is distinct from `updated`.
+`POST /plans/{id}/outcome` **and** `close_archived_plan` / `POST /plans/{id}/close-archived`
+(the NASTV `/plan:done` close script passes them) and are **never inferred** by the hub (no
+GitHub or deploy queries) — except `doneAt`, which defaults to now when a plan enters `done`
+or a done plan has none. Leaving a terminal status clears the terminal-only facts. `doneAt` is
+distinct from `updated`.
 
 The narrative — what was actually done, which commits, which test output — is deliberately
 **not** in the database. It goes into the plan file's Status Log, which travels with the code in
@@ -219,7 +222,9 @@ Retire is not a lifecycle move.
 (`command = "/plan abandon"`) and its own mark-done/re-point corrections with
 `command = "reconcile"`, `actorType = "reconcile"`, `gitHead = null`; both are emitted as
 `plan.bulk_status_changed` (`bulk: true`), not `plan.status_changed` (see
-[Ledger reconciliation](#ledger-reconciliation)).
+[Ledger reconciliation](#ledger-reconciliation)). A duplicate-cluster abandon records the
+canonical row as the superseded successor (`supersededBy`, `plan.superseded` housekeeping);
+stale-no-file abandons have no identifiable successor and stay unlinked.
 
 ### The short-cut entry
 

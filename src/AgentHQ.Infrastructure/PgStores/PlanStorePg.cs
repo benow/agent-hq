@@ -519,12 +519,16 @@ public sealed class PlanStorePg(AgentHqPgDb db) : IPlanStore
     {
         await using var conn = await db.OpenAsync();
         await using var tx = await conn.BeginTransactionAsync();
+        // Edge convention: (plan_id = the superseder, supersedes_plan_id = the superseded).
+        // Replacing "this plan is superseded by X" therefore deletes edges pointing AT this
+        // plan and inserts X -> this plan (the old code inserted this plan -> X, reversing
+        // the relation and leaving supersededBy empty).
         await conn.ExecuteAsync("DELETE FROM plan_supersessions WHERE supersedes_plan_id = @planId", new { planId }, tx);
         foreach (var id in supersederPlanIds.Distinct(StringComparer.Ordinal))
         {
             if (id == planId) continue;
             await conn.ExecuteAsync(
-                "INSERT INTO plan_supersessions (plan_id, supersedes_plan_id) VALUES (@planId, @supersedesPlanId) ON CONFLICT DO NOTHING",
+                "INSERT INTO plan_supersessions (plan_id, supersedes_plan_id) VALUES (@supersedesPlanId, @planId) ON CONFLICT DO NOTHING",
                 new { planId, supersedesPlanId = id }, tx);
         }
         await tx.CommitAsync();

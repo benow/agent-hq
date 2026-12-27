@@ -1401,7 +1401,11 @@ async function openPlan(id, { keepTab = false, quiet = false } = {}) {
     // (markdown rides the snapshot), and actions route to the owning spoke server-side.
     // R2: still ask GET /plans/{id} for the linked write-ups + history (evidence), falling
     // back to the projection if the hub cannot answer.
-    detail = { history: [], dependencies: [], writeups: [] };
+    detail = {
+      history: [], dependencies: plan.dependsOn || [], dependsOn: plan.dependsOn || [],
+      unblocks: plan.unblocks || [], supersedes: plan.supersedes || [],
+      supersededBy: plan.supersededBy || [], writeups: [],
+    };
     try { detail = await api(`/plans/${id}`); }
     catch { /* projection is the fallback detail */ }
     if (!quiet) toast(`This plan lives on spoke ${plan.worker} — actions below execute there, attributed to you.`, "info");
@@ -1436,7 +1440,12 @@ async function openPlan(id, { keepTab = false, quiet = false } = {}) {
   $("#d-priority").value = plan.priority ?? 0;
   renderHistory(detail.history || []);
   renderEvidence(plan, detail);
-  renderDeps(detail.dependencies || [], detail);
+  renderReportMetadata(plan, detail);
+  const deps = (detail.dependencies && detail.dependencies.length)
+    ? detail.dependencies
+    : (detail.dependsOn && detail.dependsOn.length ? detail.dependsOn : (plan.dependsOn || []));
+  renderDeps(deps, detail);
+  renderRelations(detail, plan);
   showTab(id, state.tab);
 }
 
@@ -1635,7 +1644,9 @@ function renderHistoryRows(box, history) {
     move.textContent = `${h.fromStatus ?? "—"} → ${h.toStatus}`;
     row.append(move);
     const meta = el("div", "muted");
-    meta.textContent = [clock(h.at), h.actorType, h.actorSessionId, h.command, h.gitHead ? h.gitHead.slice(0, 8) : null]
+    meta.textContent = [clock(h.at), h.actorType, h.actorSessionId,
+      h.actorHarness ? `harness ${h.actorHarness}` : null, h.command,
+      h.gitHead ? h.gitHead.slice(0, 8) : null]
       .filter(Boolean).join(" · ");
     row.append(meta);
     if (h.note) row.append(el("div", "", h.note));
@@ -1697,6 +1708,19 @@ function renderEvidence(plan, detail) {
   box.append(timeline);
 }
 
+function relationList(links) {
+  const ul = el("ul", "deps");
+  if (!links || !links.length) { ul.append(el("li", "muted", "none")); return ul; }
+  for (const d of links) {
+    const li = el("li");
+    li.append(el("span", "badge", d.status), document.createTextNode(` ${d.slug}`));
+    li.style.cursor = "pointer";
+    li.addEventListener("click", () => { const plan = state.plans.get(d.id); if (plan) openPlan(d.id); });
+    ul.append(li);
+  }
+  return ul;
+}
+
 function renderDeps(deps, detail) {
   const box = $("#d-deps");
   box.innerHTML = "";
@@ -1708,6 +1732,66 @@ function renderDeps(deps, detail) {
     li.addEventListener("click", () => { const plan = state.plans.get(d.id); if (plan) openPlan(d.id); });
     box.append(li);
   }
+}
+
+/// Structured report relationships other than dependsOn (which keeps its own section):
+/// unblocks (inverse of dependsOn), supersedes and supersededBy. Same list/badge contract
+/// as Dependencies, plain rows in the existing side-panel design language.
+function renderRelations(detail, plan) {
+  const box = $("#d-relations");
+  if (!box) return;
+  box.innerHTML = "";
+  const pick = (key) => {
+    const fromDetail = detail && detail[key];
+    if (Array.isArray(fromDetail) && fromDetail.length) return fromDetail;
+    const fromPlan = plan && plan[key];
+    return Array.isArray(fromPlan) ? fromPlan : [];
+  };
+  const groups = [
+    ["Unblocks", pick("unblocks")],
+    ["Supersedes", pick("supersedes")],
+    ["Superseded by", pick("supersededBy")],
+  ];
+  for (const [label, links] of groups) {
+    const group = el("div", "relation-group");
+    group.append(el("div", "relation-label", label));
+    group.append(relationList(links));
+    box.append(group);
+  }
+}
+
+/// Report metadata on the plan record (plan-report-metadata): author-written summary,
+/// user impact and origin, waitingOn, and the done-state facts. Read-only here; edits go
+/// through the metadata/status tools. Facts render only when present (never inferred).
+function renderReportMetadata(plan, detail) {
+  const box = $("#d-report");
+  if (!box) return;
+  box.innerHTML = "";
+  const pick = (key) => (detail && detail[key] !== undefined && detail[key] !== null)
+    ? detail[key] : plan[key];
+  const add = (label, value) => {
+    if (value === undefined || value === null || value === "") return;
+    const row = el("div", "fact");
+    row.append(el("span", "fact-label", `${label}: `));
+    row.append(el("span", "fact-value", String(value)));
+    box.append(row);
+  };
+  add("Summary", pick("summary"));
+  add("User impact", pick("userImpact"));
+  add("Origin", pick("origin"));
+  add("Waiting on", pick("waitingOn"));
+  const stamp = (value) => {
+    if (value === undefined || value === null || value === "") return null;
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString();
+  };
+  add("Landed", pick("landedSha"));
+  add("Deployed", pick("deployedSha"));
+  add("Deploy run", pick("deployRunId"));
+  add("Verified by", pick("verifiedBy"));
+  add("Verified at", stamp(pick("verifiedAt")));
+  add("Done at", stamp(pick("doneAt")));
+  if (!box.children.length) box.append(el("p", "muted", "No report metadata yet."));
 }
 
 // ---------- dialogs (submit / repositories) ----------

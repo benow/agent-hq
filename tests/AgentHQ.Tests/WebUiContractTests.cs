@@ -67,14 +67,14 @@ public class WebUiContractTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         // GET /plans (table rows)
         var plans = await app.Client.GetFromJsonAsync<JsonElement>("/plans");
         var row = plans.EnumerateArray().Single(p => p.GetProperty("id").GetString() == id);
-        foreach (var field in new[] { "name", "slug", "description", "status", "priority", "blocked", "progress", "updated" })
+        foreach (var field in new[] { "name", "slug", "title", "summary", "description", "status", "priority", "blocked", "progress", "updated", "dependsOn", "unblocks", "supersedes", "supersededBy" })
             Assert.True(row.TryGetProperty(field, out _), $"plans[].{field}");
         Assert.True(row.GetProperty("progress").TryGetProperty("checkedCount", out _));
         Assert.True(row.GetProperty("progress").TryGetProperty("total", out _));
 
         // GET /plans/{id} (drawer)
         var detail = await app.GetPlanAsync(id);
-        foreach (var field in new[] { "description", "history", "dependencies", "writeups", "version", "repositoryId" })
+        foreach (var field in new[] { "description", "title", "summary", "history", "dependencies", "dependsOn", "unblocks", "supersedes", "supersededBy", "writeups", "version", "repositoryId" })
             Assert.True(detail.TryGetProperty(field, out _), $"plan.{field}");
 
         // GET /repositories, /sessions, /health, /events?sinceSeq
@@ -361,6 +361,18 @@ public class WebUiContractTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         Assert.Contains("id=\"recently-finished-window\"", html);
         Assert.Contains("Finished work has evidence under its plan", html);
         Assert.Contains("renderDrawerDescription", js);
+        Assert.Contains("id=\"d-report\"", html);
+        Assert.Contains("id=\"d-relations\"", html);
+        Assert.Contains("renderReportMetadata", js);
+        Assert.Contains("renderRelations", js);
+        Assert.Contains("fact-label", js);
+        Assert.Contains("actorHarness", js);
+        Assert.Contains("User impact", js);
+        Assert.Contains("Landed", js);
+        Assert.Contains("Deployed", js);
+        Assert.Contains("Verified by", js);
+        Assert.Contains("Done at", js);
+        Assert.Contains("Superseded by", js);
         Assert.Contains("plan-desc", js);
         Assert.Contains("card-desc", js);
         Assert.Contains("EVIDENCE_STATUSES", js);
@@ -377,6 +389,8 @@ public class WebUiContractTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         Assert.Contains(".card-desc", css);
         Assert.Contains("-webkit-line-clamp: 2", css);
         Assert.Contains(".drawer-desc", css);
+        Assert.Contains(".fact-label", css);
+        Assert.Contains(".relation-label", css);
     }
 
     /// <summary>dashboard-evidence-and-filters R3: #filter-status is a multi-select checkbox

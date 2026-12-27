@@ -28,7 +28,7 @@ public class SpokeE2eTests : IClassFixture<SpokeE2eFixture>
 
     private static readonly JsonSerializerOptions Json = Dtos.Json;
 
-    private async Task WaitForAsync(Func<Task<bool>> until, string what, int seconds = 8)
+    private async Task WaitForAsync(Func<Task<bool>> until, string what, int seconds = 20)
     {
         var deadline = DateTime.UtcNow.AddSeconds(seconds);
         while (DateTime.UtcNow < deadline)
@@ -378,20 +378,32 @@ public class SpokeE2eTests : IClassFixture<SpokeE2eFixture>
             Assert.Contains(history, h => h.ActorSessionId == "sess1");
 
             await Task.Delay(400); // a couple of failed forwarder cycles
-            Assert.Equal(hubSeqWhileDown, await pair.Hub.LastSeqAsync());
+            // The offline OUTCOME must not reach the hub while the link is down. Compare the
+            // specific actor's events, not the hub's global seq: a pre-outage drain/snapshot
+            // still in flight can append unrelated hub events after this watermark (the
+            // retry CI run failed on that global-seq race: expected 3, actual 6).
+            var hubBeforeUp = pair.Hub.Get<IEventStore>();
+            var whileDown = (await hubBeforeUp.ReadSinceAsync(hubSeqWhileDown))
+                .Where(e => e.Type == "plan.status_changed"
+                            && e.Payload.TryGetProperty("actor", out var a) && a.GetString() == "sess1")
+                .ToList();
+            Assert.Empty(whileDown);
 
             // The link returns: the queue drains in order, exactly once (criterion 2).
             // Watermark BEFORE opening the link — a fast drain must not fall below it.
             var hubSeqBeforeUp = await pair.Hub.LastSeqAsync();
             pair.HubUp();
             await WaitForAsync(async () =>
-                (await pair.Hub.Get<IEventStore>().ReadSinceAsync(hubSeqBeforeUp))
+                (await hubBeforeUp.ReadSinceAsync(hubSeqBeforeUp))
                     .Any(e => e.Type == "plan.status_changed" && e.Payload.TryGetProperty("actor", out var a)
                               && a.GetString() == "sess1"),
                 "the offline outcome to drain to the hub");
-            var settled = await pair.Hub.LastSeqAsync();
             await Task.Delay(400); // more forwarder cycles over a quiet log
-            Assert.Equal(settled, await pair.Hub.LastSeqAsync());
+            var drained = (await hubBeforeUp.ReadSinceAsync(hubSeqWhileDown))
+                .Where(e => e.Type == "plan.status_changed"
+                            && e.Payload.TryGetProperty("actor", out var a) && a.GetString() == "sess1")
+                .ToList();
+            Assert.Single(drained);
         }
         finally { await CleanupAsync(pair); }
     }
@@ -421,13 +433,13 @@ public class SpokeE2eTests : IClassFixture<SpokeE2eFixture>
             pair.SwitchHub(fresh);
             await WaitForAsync(async () =>
                 await fresh.Get<IWorkerStore>().RouteByRepoAsync(fx.RepoName) is not null,
-                "the spoke to re-register with the fresh hub");
+                "the spoke to re-register with the fresh hub", seconds: 30);
             // The snapshot tail applied = the worker's cursor advanced past 0 (the fresh
             // hub's own boot events make global LastSeq useless as a signal here).
             await WaitForAsync(async () =>
                 (await fresh.Get<IWorkerStore>().GetByIdAsync(
                     await fresh.Get<IWorkerStore>().RouteByRepoAsync(fx.RepoName) ?? ""))!.NextExpectedSeq > 0,
-                "the snapshot tail to land at the fresh hub");
+                "the snapshot tail to land at the fresh hub", seconds: 30);
             // Cursor parity: the fresh hub appends its OWN boot events too, so global seqs
             // cannot match — the worker's nextExpectedSeq must equal the spoke's cursor+1.
             var owner = await fresh.Get<IWorkerStore>().RouteByRepoAsync(fx.RepoName);

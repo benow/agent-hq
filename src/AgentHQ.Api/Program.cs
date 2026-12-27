@@ -371,7 +371,7 @@ public static class AgentHqHost
             sp.GetRequiredService<PlanService>(),
             sp.GetRequiredService<IEventStore>(),
             logger));
-        builder.Services.AddSingleton<SseHub>();
+        builder.Services.AddSingleton(sp => new SseHub(logger));
         if (spoke is null)
         {
             builder.Services.AddMcpServer(o =>
@@ -409,6 +409,7 @@ public static class AgentHqHost
         var repos = app.Services.GetRequiredService<IRepositoryStore>();
         var hub = app.Services.GetRequiredService<SseHub>();
         var events = app.Services.GetRequiredService<IEventStore>();
+        Spoke.SpokeForwarder? forwarder = null;
         if (spoke is null)
         {
             events.Published += hub.PublishAsync;
@@ -416,14 +417,15 @@ public static class AgentHqHost
         else
         {
             // Spoke: the forwarder is the sole subscriber — outcomes replicate upward; SSE,
-            // like every public read surface, is the hub's.
-            var forwarder = app.Services.GetRequiredService<Spoke.SpokeForwarder>();
+            // like every public read surface, is the hub's. Subscribe now, but do NOT start
+            // it until after Migrate(): started earlier, its background loop opened the
+            // SQLite file and queried tables while DbUp was migrating them, racing the
+            // schema startup (the 2026-12-27 CI spoke failure).
+            forwarder = app.Services.GetRequiredService<Spoke.SpokeForwarder>();
             events.Published += forwarder.OnLocalEventAsync;
-            forwarder.Start(app.Lifetime.ApplicationStopping);
-            app.Lifetime.ApplicationStopping.Register(() => forwarder.StopAsync());
         }
 
-        // migrations + startup full sync + watchers
+        // migrations + startup full sync + watchers (Migrate MUST be the first DB access)
         app.Services.GetRequiredService<IAgentHqConnectionFactory>()
             .Migrate(Path.Combine(options.DataDir ?? Program.DataDir, "logs", "migrations.log"));
         await sync.FullSyncAsync();
@@ -470,6 +472,11 @@ public static class AgentHqHost
         {
             foreach (var w in plans.Watchers) w.Dispose();
         });
+        if (forwarder is not null)
+        {
+            forwarder.Start(app.Lifetime.ApplicationStopping);
+            app.Lifetime.ApplicationStopping.Register(() => forwarder.StopAsync());
+        }
 
         // The expiry sweep: an unanswered question past expires_at leaves every digest, emits
         // exchange.expired and stays readable by id. Reads sweep too; this timer keeps a quiet

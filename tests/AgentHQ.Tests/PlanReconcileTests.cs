@@ -896,7 +896,11 @@ public class PlanReconcileIntegrationTests
         Assert.Empty(await store.Plans.HistoryAsync(toMove.Id)); // re-point only, no status move
 
         // History rows: abandons via /plan abandon; mark-done via reconcile; actor type reconcile.
-        var dupH = Assert.Single(await store.Plans.HistoryAsync(dupB.Id));
+        // A duplicate-cluster abandon also records the supersession edge (metadata row) to its
+        // canonical successor (R3 abandon-sweep supersession).
+        var dupHistory = await store.Plans.HistoryAsync(dupB.Id);
+        Assert.Equal(2, dupHistory.Count);
+        var dupH = dupHistory.Single(h => h.Command == "/plan abandon");
         Assert.Equal("submitted", dupH.FromStatus);
         Assert.Equal("abandoned", dupH.ToStatus);
         Assert.Equal("reconcile", dupH.ActorType);
@@ -904,6 +908,14 @@ public class PlanReconcileIntegrationTests
         Assert.Equal("/plan abandon", dupH.Command);
         Assert.Null(dupH.GitHead);
         Assert.Equal("reconcile: duplicate of dup-a", dupH.Note);
+        var dupLinkH = dupHistory.Single(h => h.Command == "metadata");
+        Assert.Equal("abandoned", dupLinkH.FromStatus);
+        Assert.Equal("abandoned", dupLinkH.ToStatus);
+        Assert.Equal("reconcile", dupLinkH.ActorType);
+        Assert.Equal("reconcile: duplicate of dup-a", dupLinkH.Note);
+        var supersededBy = await store.Plans.SupersededByAsync(dupB.Id);
+        Assert.Equal(dupA.Id, Assert.Single(supersededBy).Id);
+        Assert.Empty(await store.Plans.SupersededByAsync(dupA.Id));
 
         var staleH = Assert.Single(await store.Plans.HistoryAsync(stale.Id));
         Assert.Equal("/plan abandon", staleH.Command);
@@ -933,6 +945,15 @@ public class PlanReconcileIntegrationTests
         var staleEvt = statusChanges.Single(e => e.GetProperty("slug").GetString() == "stale");
         Assert.Equal("/plan abandon", staleEvt.GetProperty("command").GetString());
         Assert.Equal("reconcile", staleEvt.GetProperty("actorType").GetString());
+        // R3: duplicate abandons emit plan.superseded housekeeping naming the successor;
+        // stale-no-file abandons have no identifiable successor and emit none.
+        var supersededEvents = (await store.EventsOfTypeAsync(EventTypes.PlanSuperseded))
+            .EnumerateArray().ToList();
+        var supEvt = Assert.Single(supersededEvents);
+        Assert.Equal(dupB.Id, supEvt.GetProperty("planId").GetString());
+        Assert.Equal(dupA.Id, supEvt.GetProperty("supersededBy").GetProperty("id").GetString());
+        Assert.True(supEvt.GetProperty("bulk").GetBoolean());
+        Assert.Equal("reconcile", supEvt.GetProperty("actorType").GetString());
 
         var movedEvt = statusChanges.Single(e => e.GetProperty("slug").GetString() == "moved-plan");
         Assert.Equal("submitted", movedEvt.GetProperty("from").GetString());

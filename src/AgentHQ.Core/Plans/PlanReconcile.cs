@@ -246,7 +246,11 @@ public sealed record ReconcileAction(
     string? NewFilePath,
     long Priority,
     string Reason,
-    string? MatchedOutstanding = null);
+    string? MatchedOutstanding = null,
+    // Duplicate abandons: the canonical successor the duplicate is superseded by (R3: an
+    // abandon sweep marks the superseded plan with its successor). Null for stale-no-file
+    // abandons, where no successor is identifiable.
+    string? SuccessorRowId = null);
 
 public sealed record ReconcileRowResult(
     string RowId,
@@ -335,6 +339,7 @@ public static class PlanReconcilePlanner
         public string Reason { get; set; } = "";
         public string? PriorityReason { get; set; }
         public string? MatchedOutstanding { get; set; }
+        public string? SuccessorRowId { get; set; }
         public bool SetsPriority { get; set; }
         public bool IsCanonical { get; set; }
         public bool SkipPriority { get; set; }
@@ -482,6 +487,7 @@ public static class PlanReconcilePlanner
                     m.Target = m.Resolution.Target;
                     m.Priority = m.Input.Priority;
                     m.Reason = $"reconcile: duplicate of {canonical.Input.Slug}";
+                    m.SuccessorRowId = canonical.Input.Id;
                     m.SkipPriority = true;
                 }
             }
@@ -512,7 +518,8 @@ public static class PlanReconcilePlanner
             .ThenBy(w => w.Input.Id, StringComparer.Ordinal);
         foreach (var w in duplicates)
             repoActions.Add(new ReconcileAction(w.Input.Id, repo.RepositoryId,
-                ReconcileActionKind.Abandon, null, 0, w.Reason));
+                ReconcileActionKind.Abandon, null, 0, w.Reason,
+                SuccessorRowId: w.SuccessorRowId));
 
         var stale = ordered
             .Where(w => w.Classification == ReconcileClassification.StaleNoFile

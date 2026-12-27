@@ -407,11 +407,32 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
             })));
         // Already blocked => same-flag refusal is clear.
         Assert.False(setBlocked.RootElement.GetProperty("ok").GetBoolean());
-        await app.Client.PatchAsJsonAsync($"/plans/{id}/status", new { blocked = false, by = "andy" });
+        // Invalid waitingOn on UNBLOCK is a clear error too, never silently ignored, and the
+        // plan stays blocked (REST + MCP).
+        var badUnblockRest = await app.Client.PatchAsJsonAsync($"/plans/{id}/status", new
+        {
+            blocked = false, waitingOn = "boss", by = "andy"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, badUnblockRest.StatusCode);
+        Assert.Contains("andy|agent|external",
+            (await badUnblockRest.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        using var badUnblockMcp = JsonDocument.Parse(McpText(await client.CallToolAsync("set_plan_blocked",
+            new Dictionary<string, object?>
+            {
+                ["planId"] = id, ["blocked"] = false, ["reason"] = "", ["waitingOn"] = "boss",
+                ["sessionId"] = "", ["by"] = "", ["note"] = ""
+            })));
+        Assert.False(badUnblockMcp.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Contains("andy|agent|external", badUnblockMcp.RootElement.GetProperty("error").GetString());
+        Assert.True((await app.GetPlanAsync(id)).GetProperty("blocked").GetBoolean());
+
+        var unblockOk = await app.Client.PatchAsJsonAsync($"/plans/{id}/status", new { blocked = false, by = "andy" });
+        Assert.Equal(HttpStatusCode.OK, unblockOk.StatusCode);
+        // The plan wording's blockedReason argument is accepted (reason stays an alias).
         using var setBlocked2 = JsonDocument.Parse(McpText(await client.CallToolAsync("set_plan_blocked",
             new Dictionary<string, object?>
             {
-                ["planId"] = id, ["blocked"] = true, ["reason"] = "needs fixture",
+                ["planId"] = id, ["blocked"] = true, ["reason"] = "", ["blockedReason"] = "needs fixture",
                 ["waitingOn"] = "external", ["sessionId"] = "ses-block", ["by"] = "",
                 ["note"] = "waiting", ["harness"] = "glm"
             })));
@@ -862,5 +883,246 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
         Assert.Equal("Watcher impact.", detail.GetProperty("userImpact").GetString());
         Assert.Equal("agent", detail.GetProperty("waitingOn").GetString());
         _ = root;
+    }
+
+    [Fact]
+    public async Task ReadPlan_And_Rest_Detail_Return_Projected_Relationships()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var worker = await app.Get<WorkerService>().EnsureForIdentityAsync(
+            (await app.Get<IdentityService>().CreateIdentityAsync("proj-rel-worker-" + suffix,
+                "pw-proj-rel", AgentHQ.Core.Auth.AuthRoles.Worker)).Id);
+        var root = Path.Combine(app.RootDir, "proj-rel-" + suffix);
+        Directory.CreateDirectory(Path.Combine(root, "docs", "plans"));
+        var repoName = "proj-rel-repo-" + suffix;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        static string Links(params (string Id, string Slug, string Status)[] links) =>
+            JsonSerializer.Serialize(links.Select(l => new { id = l.Id, slug = l.Slug, status = l.Status }));
+        var projected = new WorkerPlanRow
+        {
+            WorkerId = worker.Id, Id = "proj-rel-plan-" + suffix, Slug = "proj-rel-plan", Name = "projected relations",
+            Title = "Projected Relations", Summary = "Projected summary.", UserImpact = "Projected impact.",
+            Origin = "agent discovery", WaitingOn = "andy", Description = "projected desc",
+            RepositoryId = PlanSlug.ForRootPath(root), FilePath = "docs/plans/proj-rel-plan.md",
+            Status = "in_review", Markdown = "# Projected Relations\n", CreatedAt = now, UpdatedAt = now,
+            DependsOn = Links(("dep-id", "dep-plan", "done")),
+            Unblocks = Links(("unb-id", "unblocked-plan", "submitted")),
+            Supersedes = Links(("old-id", "old-plan", "abandoned")),
+            SupersededBy = Links(("new-id", "new-plan", "in_review"))
+        };
+        await app.Get<IWorkerStore>().ApplySnapshotAsync(worker.Id,
+            [new WorkerRepoRow { WorkerId = worker.Id, RepoName = repoName, RootPath = root }],
+            [projected], Array.Empty<WorkerHistoryRow>(), Array.Empty<WorkerSessionRow>(),
+            Array.Empty<WorkerLessonRow>(), Array.Empty<IncomingEvent>());
+
+        // REST GET /plans/{id}: dependsOn and its compatibility alias dependencies agree on
+        // the projected relation list; unblocks/supersedes/supersededBy come from the snapshot.
+        var detail = await app.GetPlanAsync(projected.Id);
+        Assert.Equal("Projected Relations", detail.GetProperty("title").GetString());
+        Assert.Equal("Projected summary.", detail.GetProperty("summary").GetString());
+        Assert.Equal("Projected impact.", detail.GetProperty("userImpact").GetString());
+        Assert.Equal("agent discovery", detail.GetProperty("origin").GetString());
+        Assert.Equal("andy", detail.GetProperty("waitingOn").GetString());
+        Assert.Equal("dep-id", detail.GetProperty("dependsOn").EnumerateArray().Single().GetProperty("id").GetString());
+        Assert.Equal("dep-id", detail.GetProperty("dependencies").EnumerateArray().Single().GetProperty("id").GetString());
+        Assert.Equal("unb-id", detail.GetProperty("unblocks").EnumerateArray().Single().GetProperty("id").GetString());
+        Assert.Equal("old-id", detail.GetProperty("supersedes").EnumerateArray().Single().GetProperty("id").GetString());
+        Assert.Equal("new-id", detail.GetProperty("supersededBy").EnumerateArray().Single().GetProperty("id").GetString());
+
+        // MCP read_plan returns the same projected dependsOn/unblocks/supersedes/supersededBy
+        // (previously dependsOn read detail.Dependencies, which was empty for projections).
+        await using var client = await ConnectMcpAsync();
+        using var read = JsonDocument.Parse(McpText(await client.CallToolAsync("read_plan",
+            new Dictionary<string, object?> { ["planId"] = projected.Id })));
+        var rootEl = read.RootElement;
+        Assert.Equal("dep-id", rootEl.GetProperty("dependsOn").EnumerateArray().Single().GetProperty("id").GetString());
+        Assert.Equal("dep-id", rootEl.GetProperty("dependencies").EnumerateArray().Single().GetProperty("id").GetString());
+        Assert.Equal("unb-id", rootEl.GetProperty("unblocks").EnumerateArray().Single().GetProperty("id").GetString());
+        Assert.Equal("old-id", rootEl.GetProperty("supersedes").EnumerateArray().Single().GetProperty("id").GetString());
+        Assert.Equal("new-id", rootEl.GetProperty("supersededBy").EnumerateArray().Single().GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task Rest_Outcome_Transition_And_Facts_RoundTrip()
+    {
+        var (repoId, _) = await app.NewRepoAsync();
+        var plan = await SubmitAsync(repoId, "rest outcome", AgentHQApp.PlanMarkdown());
+        var id = plan.GetProperty("id").GetString()!;
+        await MoveAsync(id, "start", "review", "implement", "implemented", "verify", "pass");
+        var verifiedAt = DateTimeOffset.UtcNow.AddMinutes(-3);
+        var doneAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var resp = await app.Client.PostAsJsonAsync($"/plans/{id}/outcome", new
+        {
+            status = "done", landedSha = "aaaabbbbccccdddd", deployedSha = "1111222233334444",
+            deployRunId = "run-77", verifiedBy = "linda", verifiedAt, doneAt, by = "andy",
+            harness = "dsh", note = "landed and live"
+        });
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("done", body.GetProperty("status").GetString());
+        Assert.Equal("aaaabbbbccccdddd", body.GetProperty("landedSha").GetString());
+        var detail = await app.GetPlanAsync(id);
+        Assert.Equal("done", detail.GetProperty("status").GetString());
+        Assert.Equal("aaaabbbbccccdddd", detail.GetProperty("landedSha").GetString());
+        Assert.Equal("1111222233334444", detail.GetProperty("deployedSha").GetString());
+        Assert.Equal("run-77", detail.GetProperty("deployRunId").GetString());
+        Assert.Equal("linda", detail.GetProperty("verifiedBy").GetString());
+        Assert.Equal(verifiedAt.ToUnixTimeMilliseconds(),
+            detail.GetProperty("verifiedAt").GetDateTimeOffset().ToUnixTimeMilliseconds());
+        Assert.Equal(doneAt.ToUnixTimeMilliseconds(),
+            detail.GetProperty("doneAt").GetDateTimeOffset().ToUnixTimeMilliseconds());
+        var hist = detail.GetProperty("history").EnumerateArray().Last();
+        Assert.Equal("dsh", hist.GetProperty("actorHarness").GetString());
+        Assert.Equal("landed and live", hist.GetProperty("note").GetString());
+
+        // Facts-only outcome on an already-done plan merges supplied fields.
+        var factsOnly = await app.Client.PostAsJsonAsync($"/plans/{id}/outcome", new
+        {
+            deployedSha = "9999888877776666", deployRunId = "run-78", by = "andy"
+        });
+        Assert.Equal(HttpStatusCode.OK, factsOnly.StatusCode);
+        var afterFacts = await app.GetPlanAsync(id);
+        Assert.Equal("aaaabbbbccccdddd", afterFacts.GetProperty("landedSha").GetString());
+        Assert.Equal("9999888877776666", afterFacts.GetProperty("deployedSha").GetString());
+        Assert.Equal("run-78", afterFacts.GetProperty("deployRunId").GetString());
+
+        // doneAt defaults to now when a plan enters done without a supplied timestamp.
+        var plan2 = await SubmitAsync(repoId, "rest outcome default doneAt", AgentHQApp.PlanMarkdown());
+        var id2 = plan2.GetProperty("id").GetString()!;
+        await MoveAsync(id2, "start", "review", "implement", "implemented", "verify", "pass");
+        var before = DateTimeOffset.UtcNow.AddSeconds(-2).ToUnixTimeMilliseconds();
+        var toDone = await app.Client.PatchAsJsonAsync($"/plans/{id2}/status",
+            new { status = "done", by = "andy", harness = "cursor" });
+        Assert.Equal(HttpStatusCode.OK, toDone.StatusCode);
+        var after = DateTimeOffset.UtcNow.AddSeconds(10).ToUnixTimeMilliseconds();
+        var doneDetail = await app.GetPlanAsync(id2);
+        var doneAtMs = doneDetail.GetProperty("doneAt").GetDateTimeOffset().ToUnixTimeMilliseconds();
+        Assert.InRange(doneAtMs, before, after);
+        Assert.False(doneDetail.TryGetProperty("landedSha", out _)); // omitted = not inferred
+        Assert.False(doneDetail.TryGetProperty("deployedSha", out _));
+    }
+
+    [Fact]
+    public async Task CloseArchived_Facts_And_Harness_Rest_Mcp_With_DoneAt_Default()
+    {
+        var (repoId, _) = await app.NewRepoAsync();
+
+        async Task<string> PlantArchivedAsync(string name)
+        {
+            var created = await SubmitAsync(repoId, name, AgentHQApp.PlanMarkdown());
+            var id = created.GetProperty("id").GetString()!;
+            var file = (await app.GetPlanAsync(id)).GetProperty("file").GetString()!;
+            var doneDir = Path.Combine(Path.GetDirectoryName(file)!, "done");
+            Directory.CreateDirectory(doneDir);
+            File.Move(file, Path.Combine(doneDir, Path.GetFileName(file)));
+            return id;
+        }
+
+        // REST close with full facts + harness persists them on the done transition.
+        var restId = await PlantArchivedAsync("rest close facts");
+        var verifiedAt = DateTimeOffset.UtcNow.AddMinutes(-4);
+        var doneAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var restClose = await app.Client.PostAsJsonAsync($"/plans/{restId}/close-archived", new
+        {
+            by = "linda", note = "archived and deployed", harness = "dsh",
+            landedSha = "deadbeef12345678", deployedSha = "cafebabe87654321",
+            deployRunId = "run-99", verifiedBy = "linda", verifiedAt, doneAt
+        });
+        Assert.Equal(HttpStatusCode.OK, restClose.StatusCode);
+        var restBody = await restClose.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("done", restBody.GetProperty("status").GetString());
+        var restDetail = await app.GetPlanAsync(restId);
+        Assert.Equal("deadbeef12345678", restDetail.GetProperty("landedSha").GetString());
+        Assert.Equal("cafebabe87654321", restDetail.GetProperty("deployedSha").GetString());
+        Assert.Equal("run-99", restDetail.GetProperty("deployRunId").GetString());
+        Assert.Equal("linda", restDetail.GetProperty("verifiedBy").GetString());
+        Assert.Equal(verifiedAt.ToUnixTimeMilliseconds(),
+            restDetail.GetProperty("verifiedAt").GetDateTimeOffset().ToUnixTimeMilliseconds());
+        Assert.Equal(doneAt.ToUnixTimeMilliseconds(),
+            restDetail.GetProperty("doneAt").GetDateTimeOffset().ToUnixTimeMilliseconds());
+        var closeHist = restDetail.GetProperty("history").EnumerateArray()
+            .Last(h => h.GetProperty("command").GetString() == "close_archived_plan");
+        Assert.Equal("dsh", closeHist.GetProperty("actorHarness").GetString());
+
+        // MCP close: facts supplied are persisted; the event is bulk housekeeping.
+        var mcpId = await PlantArchivedAsync("mcp close facts");
+        await using var client = await ConnectMcpAsync();
+        var seq = await app.LastSeqAsync();
+        var mcpDoneAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        using var closed = JsonDocument.Parse(McpText(await client.CallToolAsync("close_archived_plan",
+            new Dictionary<string, object?>
+            {
+                ["planId"] = mcpId, ["archivedPath"] = "", ["sessionId"] = "", ["by"] = "linda",
+                ["note"] = "close via mcp", ["harness"] = "cursor",
+                ["landedSha"] = "1111aaaa2222bbbb", ["deployedSha"] = "3333cccc4444dddd",
+                ["deployRunId"] = "run-100", ["verifiedBy"] = "linda",
+                ["verifiedAt"] = verifiedAt.ToString("O"), ["doneAt"] = mcpDoneAt.ToString("O")
+            })));
+        Assert.True(closed.RootElement.GetProperty("ok").GetBoolean(), closed.RootElement.ToString());
+        Assert.Equal("1111aaaa2222bbbb", closed.RootElement.GetProperty("landedSha").GetString());
+        var mcpDetail = await app.GetPlanAsync(mcpId);
+        Assert.Equal("3333cccc4444dddd", mcpDetail.GetProperty("deployedSha").GetString());
+        Assert.Equal("run-100", mcpDetail.GetProperty("deployRunId").GetString());
+        Assert.Equal(mcpDoneAt.ToUnixTimeMilliseconds(),
+            mcpDetail.GetProperty("doneAt").GetDateTimeOffset().ToUnixTimeMilliseconds());
+        var evt = (await app.EventsSinceAsync(seq)).Single(e => e.Type == EventTypes.PlanBulkStatusChanged);
+        Assert.Equal("cursor", evt.Payload.GetProperty("actorHarness").GetString());
+        Assert.True(evt.Payload.GetProperty("bulk").GetBoolean());
+
+        // MCP close with no facts: doneAt defaults to now; landed/deployed are not inferred.
+        var defaultId = await PlantArchivedAsync("mcp close default doneAt");
+        var before = DateTimeOffset.UtcNow.AddSeconds(-2).ToUnixTimeMilliseconds();
+        using var closedDefault = JsonDocument.Parse(McpText(await client.CallToolAsync("close_archived_plan",
+            new Dictionary<string, object?>
+            {
+                ["planId"] = defaultId, ["archivedPath"] = "", ["sessionId"] = "",
+                ["by"] = "openclaw", ["note"] = ""
+            })));
+        Assert.True(closedDefault.RootElement.GetProperty("ok").GetBoolean(), closedDefault.RootElement.ToString());
+        var after = DateTimeOffset.UtcNow.AddSeconds(10).ToUnixTimeMilliseconds();
+        var defaultDetail = await app.GetPlanAsync(defaultId);
+        var defaultDoneAt = defaultDetail.GetProperty("doneAt").GetDateTimeOffset().ToUnixTimeMilliseconds();
+        Assert.InRange(defaultDoneAt, before, after);
+        Assert.False(defaultDetail.TryGetProperty("landedSha", out _));
+        Assert.False(defaultDetail.TryGetProperty("deployedSha", out _));
+        Assert.False(defaultDetail.TryGetProperty("deployRunId", out _));
+    }
+
+    [Fact]
+    public async Task Digest_Marks_Bulk_And_Priority_Reconcile_Housekeeping()
+    {
+        var (repoId, _) = await app.NewRepoAsync();
+        var plan = await SubmitAsync(repoId, "digest housekeeping plan", AgentHQApp.PlanMarkdown());
+        var id = plan.GetProperty("id").GetString()!;
+        var slug = plan.GetProperty("slug").GetString()!;
+        var file = (await app.GetPlanAsync(id)).GetProperty("file").GetString()!;
+        var doneDir = Path.Combine(Path.GetDirectoryName(file)!, "done");
+        Directory.CreateDirectory(doneDir);
+        File.Move(file, Path.Combine(doneDir, Path.GetFileName(file)));
+
+        var since = DateTimeOffset.UtcNow.AddSeconds(-1);
+        var close = await app.Client.PostAsJsonAsync($"/plans/{id}/close-archived",
+            new { by = "reconcile", note = "archived" });
+        Assert.Equal(HttpStatusCode.OK, close.StatusCode);
+
+        // Priority-only reconciliation event (no from/to status): included and marked
+        // housekeeping rather than silently dropped, so a report can separate it.
+        await app.Get<AgentHQ.Infrastructure.Events.IEventStore>().AppendAsync(EventTypes.PlanReconciled, new
+        {
+            planId = id, slug, repositoryId = repoId, priority = 200, previousPriority = 0,
+            matchedOutstanding = "x/y", reason = "outstanding-work P1=200: x/y"
+        });
+        var until = DateTimeOffset.UtcNow.AddSeconds(1);
+
+        var digest = await app.Get<DailyDigestService>().BuildAsync(since, until);
+        var bulk = digest.Items.Single(i => i.Transition.Type == EventTypes.PlanBulkStatusChanged
+            && i.PlanId == id);
+        Assert.True(bulk.Transition.Housekeeping);
+        Assert.Equal("done", bulk.Transition.ToStatus);
+        var reconciled = digest.Items.Single(i => i.Transition.Type == EventTypes.PlanReconciled
+            && i.PlanId == id);
+        Assert.True(reconciled.Transition.Housekeeping);
+        Assert.Equal("outstanding-work P1=200: x/y", reconciled.Transition.Note);
+        Assert.All(digest.Items.Where(i => i.PlanId == id), i => Assert.True(i.Transition.Housekeeping));
     }
 }

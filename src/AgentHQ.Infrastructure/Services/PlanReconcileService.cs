@@ -269,6 +269,27 @@ public sealed class PlanReconcileService
                             new TransitionActor("reconcile", null), bulk: true);
                         if (!outcome.Ok)
                             throw new InvalidOperationException(outcome.Error ?? "abandon refused");
+                        // R3: an abandon sweep marks the superseded plan with its successor.
+                        // A duplicate row's successor is the canonical row the planner chose;
+                        // stale-no-file abandons carry no successor and stay unlinked.
+                        if (!string.IsNullOrWhiteSpace(action.SuccessorRowId))
+                        {
+                            row = await _plans.GetAsync(row.Id) ?? row;
+                            var successor = await _plans.GetAsync(action.SuccessorRowId)
+                                ?? throw new InvalidOperationException(
+                                    $"abandoned duplicate but successor plan {action.SuccessorRowId} was not found");
+                            var link = await _planService.SetMetadataAsync(row,
+                                new PlanMetadataPatch
+                                {
+                                    HasSupersededBy = true,
+                                    SupersededBy = new[] { successor.Id }
+                                },
+                                "reconcile", null, harness: null, note: action.Reason);
+                            if (!link.Ok)
+                                throw new InvalidOperationException(link.Error ?? "supersession link refused");
+                            _log.Information("reconcile marked {Slug} ({RowId}) superseded by {SuccessorSlug} ({SuccessorId})",
+                                row.Slug, row.Id, successor.Slug, successor.Id);
+                        }
                         applied++;
                         _log.Information("reconcile abandoned {Slug} ({RowId}) in {Repo}: {Reason}",
                             row.Slug, row.Id, action.RepositoryId, action.Reason);

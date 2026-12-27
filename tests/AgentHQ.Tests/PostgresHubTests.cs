@@ -2,6 +2,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using AgentHQ.Core.Plans;
 using AgentHQ.Infrastructure;
+using AgentHQ.Infrastructure.Services;
 using AgentHQ.Infrastructure.Stores;
 using Dapper;
 using Npgsql;
@@ -398,6 +399,114 @@ public sealed class PostgresHubTests(PostgresFixture pg) : IClassFixture<Postgre
                     "SELECT COUNT(*) FROM events WHERE type = 'plan.updated' AND at = @at",
                     new { at = now - 100L * 3600 * 1000 }));
             }
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    /// <summary>plan-report-metadata on the hub dialect: new columns, relation tables,
+    /// actor_harness on history/events, and the daily digest all answer on PostgreSQL.</summary>
+    [SkippableFact]
+    public async Task ReportMetadata_Relations_Harness_And_Digest_On_Postgres()
+    {
+        var connStr = await pg.NewDatabaseAsync();
+        // No file watcher needed for REST metadata/relations/harness/digest; keeping hosts
+        // watcher-light protects the parallel suite's inotify budget.
+        var app = new AgentHQApp { DbProvider = "postgres", PgConnStr = connStr, StartWatchers = false };
+        await app.InitializeAsync();
+        try
+        {
+            await app.RegisterRepositoryAsync();
+            var dep = await PostJsonAsync(app.Client, "/plans",
+                new { repo = app.RepoRoot, name = "pg meta dep", markdown = "# Dep\n\n## Goal\nx\n" });
+            var old = await PostJsonAsync(app.Client, "/plans",
+                new { repo = app.RepoRoot, name = "pg meta old", markdown = "# Old\n\n## Goal\nx\n" });
+            var successor = await PostJsonAsync(app.Client, "/plans",
+                new { repo = app.RepoRoot, name = "pg meta successor", markdown = "# Successor\n\n## Goal\nx\n" });
+            var depSlug = dep.GetProperty("slug").GetString()!;
+            var oldSlug = old.GetProperty("slug").GetString()!;
+            var successorSlug = successor.GetProperty("slug").GetString()!;
+            var md = $"""
+                Summary: PG author summary.
+                User impact: PG report impact.
+                Origin: QA finding PG
+                Waiting on: andy
+                Depends on: {depSlug}
+
+                # PG Report Title
+
+                ## Goal
+                body
+
+                ## Steps
+                - [ ] one
+                """;
+            var created = await PostJsonAsync(app.Client, "/plans",
+                new { repo = app.RepoRoot, name = "pg meta main", markdown = md });
+            var id = created.GetProperty("id").GetString()!;
+            Assert.Equal("PG Report Title", created.GetProperty("title").GetString());
+            Assert.Equal("PG author summary.", created.GetProperty("summary").GetString());
+            Assert.Equal("PG report impact.", created.GetProperty("userImpact").GetString());
+            Assert.Equal("QA finding PG", created.GetProperty("origin").GetString());
+            Assert.Equal("andy", created.GetProperty("waitingOn").GetString());
+
+            // Relation tables on Postgres: dependsOn from the header, plus explicit
+            // supersedes/supersededBy through the metadata route.
+            var patch = await app.Client.PatchAsJsonAsync($"/plans/{id}/metadata", new
+            {
+                supersedes = new[] { oldSlug }, supersededBy = new[] { successorSlug },
+                harness = "dsh", note = "pg relations"
+            });
+            patch.EnsureSuccessStatusCode();
+            var detail = await app.GetPlanAsync(id);
+            Assert.Equal(dep.GetProperty("id").GetString(),
+                detail.GetProperty("dependsOn").EnumerateArray().Single().GetProperty("id").GetString());
+            Assert.Equal(old.GetProperty("id").GetString(),
+                detail.GetProperty("supersedes").EnumerateArray().Single().GetProperty("id").GetString());
+            Assert.Equal(successor.GetProperty("id").GetString(),
+                detail.GetProperty("supersededBy").EnumerateArray().Single().GetProperty("id").GetString());
+            var oldDetail = await app.GetPlanAsync(old.GetProperty("id").GetString()!);
+            Assert.Equal(id, oldDetail.GetProperty("supersededBy").EnumerateArray().Single().GetProperty("id").GetString());
+
+            // Status transition with explicit harness persists actor_harness on the history
+            // row and the enriched event payload.
+            var since = DateTimeOffset.UtcNow.AddSeconds(-1);
+            var seq = await app.LastSeqAsync();
+            var refine = await app.Client.PatchAsJsonAsync($"/plans/{id}/status",
+                new { status = "refining", by = "linda", note = "pg start", harness = "cursor" });
+            refine.EnsureSuccessStatusCode();
+            var after = await app.GetPlanAsync(id);
+            var history = after.GetProperty("history").EnumerateArray().Last();
+            Assert.Equal("cursor", history.GetProperty("actorHarness").GetString());
+            var evt = (await app.EventsSinceAsync(seq)).Single(e => e.Type == "plan.status_changed");
+            Assert.Equal("cursor", evt.Payload.GetProperty("actorHarness").GetString());
+            Assert.Equal("pg start", evt.Payload.GetProperty("note").GetString());
+
+            // Waiting-on and blockedReason round-trip on Pg; invalid waitingOn is refused.
+            var blocked = await app.Client.PatchAsJsonAsync($"/plans/{id}/status", new
+            {
+                blocked = true, blockedReason = "pg wait", waitingOn = "external",
+                by = "linda", harness = "glm"
+            });
+            blocked.EnsureSuccessStatusCode();
+            var blockedDetail = await app.GetPlanAsync(id);
+            Assert.Equal("pg wait", blockedDetail.GetProperty("blockedReason").GetString());
+            Assert.Equal("external", blockedDetail.GetProperty("waitingOn").GetString());
+            var badUnblock = await app.Client.PatchAsJsonAsync($"/plans/{id}/status",
+                new { blocked = false, waitingOn = "boss", by = "linda" });
+            Assert.Equal(System.Net.HttpStatusCode.UnprocessableEntity, badUnblock.StatusCode);
+
+            // Daily digest runs over the Postgres event store and returns the inline metadata.
+            var until = DateTimeOffset.UtcNow.AddSeconds(1);
+            var digest = await app.Get<DailyDigestService>().BuildAsync(since, until);
+            var item = digest.Items.Single(i => i.PlanId == id && i.Transition.Type == "plan.status_changed");
+            Assert.Equal("cursor", item.Transition.ActorHarness);
+            Assert.Equal("PG Report Title", item.Plan!.Title);
+            Assert.Equal("PG report impact.", item.Plan.UserImpact);
+            Assert.Equal(dep.GetProperty("id").GetString(), item.Plan.DependsOn!.Single().Id);
+            Assert.Equal(successor.GetProperty("id").GetString(), item.Plan.SupersededBy!.Single().Id);
         }
         finally
         {

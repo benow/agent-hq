@@ -50,7 +50,7 @@ xUnit, one assembly. `dotnet test` is the gate for every change.
 
 | File | Covers |
 |---|---|
-| `UnitTests.cs` | State machine, parsers, slug, `/plan` parsing, digest projection and budget elision |
+| `UnitTests.cs` | State machine, parsers, slug, `/plan` parsing, digest projection and budget elision; `SseHub` cancelled-subscriber isolation; concurrent SQLite migrate serialization |
 | `ProviderTests.cs` | ZCode provider against the checked-in schema fixture, including bumped-version guards |
 | `RepositorySessionTests.cs` | Repository registration/discovery, session mirror, listing filters |
 | `WatcherEventTests.cs` | Plan-file edits through the real watchers, self-write suppression, SSE replay |
@@ -69,7 +69,7 @@ xUnit, one assembly. `dotnet test` is the gate for every change.
 | `LiveSmokeTests.cs` | Read-only checks against the real ZCode db, `AGENTHQ_LIVE=1` only |
 | `PlanReconcileTests.cs` | Ledger reconciliation: strict outstanding-work parser, pure planner classification/canonical/priority table, temp-git `origin/main` boundary (no host), SQLite apply/history/event assertions, CLI dry-run/apply/error paths, mutation-checked rules |
 | `DashboardEvidenceAndFiltersTests.cs` | dashboard-evidence-and-filters R1–R4: description extraction/validation/fallback/backfill/projection round-trip, write-up link validation/list/evidence/backfill matcher, API+MCP round-trips |
-| `PlanReportMetadataTests.cs` | plan-report-metadata R1–R7: H1 title/fallback, header metadata parser/merge/validation, relationships/unblocks/supersedes, blockedReason/waitingOn, done facts set/clear, event envelope+harness+bulk typing, daily digest window/ordering/housekeeping, spoke projection/route round-trip, reader allowlist |
+| `PlanReportMetadataTests.cs` | plan-report-metadata R1–R7 + fixes: H1 title/fallback, header metadata parser/merge/validation, relationships/unblocks/supersedes(+supersededBy), blockedReason/waitingOn (invalid on block and unblock), done facts set/clear/default doneAt, event envelope+harness+bulk typing, daily digest window/ordering/housekeeping (bulk + priority reconcile), REST outcome/close-archived facts, read_plan/GET projection dependsOn, spoke projection/route round-trip, reader allowlist |
 
 
 ## Adding to the E2E simulation
