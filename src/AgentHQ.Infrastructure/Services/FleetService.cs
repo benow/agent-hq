@@ -467,6 +467,7 @@ public sealed class FleetService
         string actorType, string? actorSessionId, string? harness, string? note) =>
         ApplyOrRouteAsync(planId,
             plan => _planService.SetMetadataAsync(plan, patch, actorType, actorSessionId, harness, note),
+            _ => null,
             (claim, projection) => RouteMetadataAsync(claim, projection.Slug, patch,
                 actorSessionId ?? actorType, actorType, actorSessionId, harness, note));
 
@@ -517,6 +518,7 @@ public sealed class FleetService
         ApplyOrRouteAsync(planId,
             plan => _planService.SetBlockedAsync(plan, blocked, reason, waitingOn, actorType,
                 actorSessionId, harness, note),
+            _ => null,
             (claim, projection) => RouteBlockedAsync(claim, projection.Slug, blocked, reason,
                 waitingOn, actorSessionId ?? actorType, actorType, actorSessionId, harness, note));
 
