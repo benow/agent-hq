@@ -37,14 +37,17 @@ abandon sweeps read as housekeeping ("11 superseded player plans retired") inste
 of status changes; credit and plan-quality comparison across harnesses (DSH, Cursor, GLM,
 Grok) is possible from the event stream.
 
-**Where it stands today.** Live: slug-based plans, `plan_dependencies` table, `plan.blocked`
-event, status history with actors, `get_events`, `get_overview`/`list_plans`/`read_plan`.
-Built but unused: `plan_dependencies` (no MCP or plan-doc path populates it). Not built:
-everything in items 1-6.
+**Where it stands today (2026-12-27).** Live on the hub and spoke (agent-hq main `5836d0b`,
+CI run 52056675010; hub image `agent-hq:5836d0b` and spoke release
+`20261227T043033Z-5836d0b`): all six metadata groups and the reader-callable daily digest
+(R1–R7). First independent verification failed R2/R3/R6 on the spoke-routed write path; fixes
+landed as `2e767b6` and live re-verification passed (see Landing below). Done-state facts are
+recorded on A (`d3cbe80`, run 52037664806), B (`866a411`, run 52044450438) and C (`5836d0b`,
+run 52056675010). Residual: the hub submit preflight can warn falsely when a dependency's
+create is still queued (advisory; the spoke resolves authoritatively).
 
-**Decision asked:** none — Linda's spec relayed by Andy on 2026-12-27; priority is Linda's
-(summary+userImpact first, daily digest last). Additive only: no lifecycle, write gate, or
-reader-role change.
+**Decision asked:** none — delivered. Linda's spec relayed by Andy on 2026-12-27; additive
+only: no lifecycle, write gate, or reader-role change.
 
 ## Requirements
 
@@ -313,3 +316,47 @@ only the pre-existing parallel watcher timing flakes
 (`RegistrationGapTests.WatcherAdoptsFileUnderDoneDirectoryAsDone`,
 `MultiFilePlanTests.PartFileEditBumpsUmbrellaVersionAndProgress`); both classes passed
 isolated (14/14). `node --check src/AgentHQ.Api/wwwroot/app.js`: OK.
+
+## Landing, verification and re-verification (2026-12-27)
+
+- **Landed:** `753c3b3` (plan implementation) + `48ae807` (review fixes) + `b30c06d` (claim
+  liveness) deployed as CI run **52051623140** (hub + spoke `20261227T034615Z-b30c06d`).
+- **First independent live verification (dashboard-verify, 03:51–04:10Z; evidence
+  `~/.nastv/verify-plan-report-metadata-live/`, `VERDICT.md`): FAIL on the spoke-routed write
+  path.** R1, R4, R5, R7 passed live. Must-fix defects: **D1** routed `set_plan_metadata`
+  over-length returned `ok:true` and only failed on the spoke; **D2** routed
+  `update_plan_status` notes were dropped for forward `/plan start|review|implement|implemented|verify`
+  transitions; **D3** routed `submit_plan` silently dropped the unresolved doc-dependency
+  warning. Minors: **D4** `plan.reconciled` lacked the UI `[housekeeping]` prefix; **D5** the
+  digest description said "epoch milliseconds" while a JSON number failed (numeric strings
+  work).
+- **Routed-path fixes:** `2e767b6` (agent-hq main **`5836d0b`**, CI run **52056675010**
+  success; hub image `agent-hq:5836d0b`; laptop spoke release `20261227T043033Z-5836d0b`).
+  D1 validates scalar metadata at the hub before routing (synchronous refusal, no command
+  queued); D2 carries an explicit `note` in the routed command payload into
+  `RecordTransitionAsync` while reason-tail commands keep their semantics; D3 the hub preflights
+  doc relationship warnings against fleet-known plans + spoke projections and the spoke's
+  `plan.created` event now carries `warnings`; D4 adds the `[housekeeping]` branch + docs; D5
+  makes description/errors/docs say ISO-8601 or numeric-string epoch milliseconds. Tests:
+  full suite **504 passed, 0 failed, 4 skipped** (env-gated LiveSmokeTests); one parallel
+  `SiblingReindexTests` timing flake in the land gate passed isolated and on re-run.
+- **Re-verification (dashboard-verify, 04:33–04:40Z on `5836d0b`; evidence
+  `~/.nastv/verify-plan-report-metadata-live-2/`, `VERDICT-2.md`): PASS.** D1–D5 all PASS;
+  reader door confirmed (15 read tools incl. digest, writes refused); A/B done facts intact;
+  R1/R4/R5 spot checks and drawer UI pass. Residual advisory: a routed submit for a dependent
+  plan made before its target's create has projected can show a false "unresolved" warning in
+  the immediate response (the spoke resolves authoritatively and `plan.created` carries no
+  warning) — follow up if batched linked submits become common.
+- **Hub close:** transitioned `verified` with verifiedBy `dashboard-verify`, verifiedAt
+  `2026-12-27T04:40:00Z`, then closed `done` via `scripts/nastv-hq-close.sh close --harness dsh`
+  with landedSha/deployedSha `5836d0b407cffea6e31d23fef2e2fbf40d1a62c1`, deployRunId
+  `52056675010`, verifiedBy `dashboard-verify`, verifiedAt `2026-12-27T04:40:00Z`, doneAt
+  `2026-12-27T04:45:00Z`. Archived to `docs/plans/done/plan-report-metadata.md`.
+- **Evidence for the report:** `get_daily_digest` live (2026-12-26..29 = 144 items at first
+  pass; B done facts exact); A/B/C each have a linked write-up + recording + how-to-view.
+  This plan's write-up: id `9f2ba05a-5719-41a2-97c9-fc336aaf681d`, video
+  `~/.nastv/feature-captures/plan-report-metadata-demo.mp4` (28.08 s, 3,931,296 bytes), summary
+  link `https://192.168.0.178:5317/summary?from=2026-12-20&to=2026-12-26`.
+- `FEATURE_WRITEUP: published id=9f2ba05a-5719-41a2-97c9-fc336aaf681d`
+- `FEATURE_WRITEUP: sent link=https://192.168.0.178:5317/summary?from=2026-12-20&to=2026-12-26`
+
