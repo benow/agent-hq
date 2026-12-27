@@ -536,6 +536,22 @@ const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) =>
 
 const NOW_EXCLUDED = ["done", "verified"];
 
+// Claim + clash tooltips (collision-guards): the badge is one glance, the title is the
+// who/when/where — the same facts the drawer's Claim section carries.
+function claimTitle(p) {
+  const since = p.claimedAt ? ` · since ${new Date(p.claimedAt).toLocaleString()}` : "";
+  const where = p.claimWorktree || p.claimBranch ? ` · ${p.claimWorktree || "—"} · ${p.claimBranch || "—"}` : "";
+  return `claimed by ${p.claimedBy}${since}${where}`;
+}
+
+function clashTitle(p) {
+  const pairs = p.clashes || [];
+  if (!pairs.length) return "write-scope clash";
+  return pairs
+    .map((c) => `${p.slug} ↔ ${c.slug}: ${(c.paths || []).join(", ")}`)
+    .join(" · ");
+}
+
 function visiblePlans() {
   let plans = [...state.plans.values()];
   if (state.filter === "ready") {
@@ -605,6 +621,17 @@ function planRow(p) {
   const name = el("td", "col-name");
   const title = el("div", "plan-title", p.name);
   if (p.worker) title.append(el("span", "badge worker", `⬡ ${p.worker}`));
+  if (p.claimedBy) {
+    const chip = el("span", "badge claim", `✋ ${p.claimedBy}`);
+    chip.title = claimTitle(p);
+    title.append(chip);
+  }
+  const clashCount = (p.clashes || []).length;
+  if (clashCount) {
+    const badge = el("span", "badge clash", `⚠ ${clashCount}`);
+    badge.title = clashTitle(p);
+    title.append(badge);
+  }
   name.append(title);
   name.append(el("div", "plan-sub", p.worker ? `${p.slug} · ${p.repository || ""}` : p.slug));
   if (p.description) {
@@ -702,6 +729,12 @@ function mergeBoardPlan(item) {
     blocked: item.blocked, blockedReason: item.blockedReason,
     session: item.session ? item.session.id : null,
     implementedBy: item.implementedBy ?? existing.implementedBy ?? null,
+    claimedBy: item.claimedBy ?? null,
+    claimedAt: item.claimedAt ?? null,
+    claimWorktree: item.claimWorktree ?? null,
+    claimBranch: item.claimBranch ?? null,
+    writeScope: item.writeScope ?? existing.writeScope ?? null,
+    clashes: item.clashes ?? existing.clashes ?? null,
     progress: item.progress,
     version: item.version ?? existing.version,
     updated: item.updated,
@@ -790,6 +823,16 @@ function boardCard(item, kind) {
   if (item.rank) head.append(el("span", "rank-badge", `#${item.rank}`));
   if (item.priority) head.append(el("span", "badge pri", `P${item.priority}`));
   if (item.worker) head.append(el("span", "badge worker", `⬡ ${item.worker}`));
+  if (item.claimedBy) {
+    const chip = el("span", "badge claim", `✋ ${item.claimedBy}`);
+    chip.title = claimTitle(item);
+    head.append(chip);
+  }
+  if (item.clashes && item.clashes.length) {
+    const badge = el("span", "badge clash", `⚠ ${item.clashes.length}`);
+    badge.title = clashTitle(item);
+    head.append(badge);
+  }
   if (item.stalled) head.append(el("span", "badge stalled", "stalled"));
   if (item.blocked) head.append(el("span", "badge blocked", "blocked"));
   head.append(el("span", `status status-${item.status}`, STATUS_LABEL[item.status] || item.status));
@@ -819,6 +862,12 @@ function boardCard(item, kind) {
     }
   }
   if (kind === "queued" || kind === "blocked") {
+    // Ready-queue hint (collision-guards R1): a claimed plan in the lane is only there
+    // because the reader asked to include claimed rows — say who holds it.
+    if (item.claimedBy) {
+      card.append(el("div", "card-note warn",
+        `claimed by ${item.claimedBy} — excluded from the default ready queue`));
+    }
     if (item.unmetDependencies && item.unmetDependencies.length) {
       card.append(el("div", "card-note warn",
         "waiting on " + item.unmetDependencies.map((d) => `${d.slug} (${d.status})`).join(", ")));
@@ -886,11 +935,13 @@ function renderAttention(filtered, attentionCount) {
   const blocked = filtered.blocked || [];
   const stalled = filtered.stalled || [];
   const verification = filtered.attentionVerification || [];
+  const allAttention = (state.dashboard && state.dashboard.attention) || {};
+  const clashes = allAttention.clashes || [];
   const head = el("div", "attention-head");
   head.append(el("h2", "", "Attention"));
   head.append(el("span", "lane-count", String(attentionCount ?? 0)));
   strip.append(head);
-  if (!blocked.length && !stalled.length && !verification.length) {
+  if (!blocked.length && !stalled.length && !verification.length && !clashes.length) {
     strip.append(el("div", "muted", "Nothing needs attention."));
     return;
   }
@@ -907,6 +958,29 @@ function renderAttention(filtered, attentionCount) {
   group("Blocked", blocked, "blocked");
   group("Stalled in progress", stalled, "stalled");
   group("Verification queue", verification, "verification");
+  // Scope clashes (collision-guards R2) are pairs, not plan cards: one line per pair with
+  // the overlapping paths, each side a link into its plan.
+  if (clashes.length) {
+    const wrap = el("div", "attention-group");
+    wrap.append(el("div", "attention-title", `Scope clashes (${clashes.length})`));
+    const list = el("ul", "deps");
+    for (const pair of clashes.slice(0, 8)) {
+      const li = el("li");
+      const a = el("a", "", `${pair.planSlug}`);
+      a.href = "#";
+      a.className = "session-plan";
+      a.dataset.slug = pair.planSlug;
+      li.append(a, document.createTextNode(` ↔ `));
+      const b = el("a", "", `${pair.otherPlanSlug}`);
+      b.href = "#";
+      b.className = "session-plan";
+      b.dataset.slug = pair.otherPlanSlug;
+      li.append(b, document.createTextNode(` — ${(pair.paths || []).join(", ")}`));
+      list.append(li);
+    }
+    wrap.append(list);
+    strip.append(wrap);
+  }
 }
 
 function renderBoard() {
@@ -990,6 +1064,15 @@ function describe(evt) {
     } else if (type === "plan.blocked" || type === "plan.unblocked") {
       detail.push(`${p.slug}: ${type === "plan.blocked" ? "blocked" : "unblocked"}`);
       if (p.reason) detail.push(`“${p.reason}”`);
+    } else if (type === "plan.claimed") {
+      detail.push(`${p.slug}: claimed by ${p.holder || p.actor}`);
+      if (p.worktree || p.branch) detail.push(`${p.worktree || "—"} · ${p.branch || "—"}`);
+    } else if (type === "plan.released") {
+      detail.push(`${p.slug}: claim released${p.holder ? ` (was ${p.holder})` : ""}`);
+      if (p.stale) detail.push("stale claim");
+    } else if (type === "plan.write_scope_changed") {
+      detail.push(`${p.slug}: write scope ${Array.isArray(p.writeScope) && p.writeScope.length
+        ? p.writeScope.join(", ") : "cleared"}`);
     } else if (type === "plan.updated") {
       detail.push(`${p.slug} edited → v${p.version}`);
       if (p.progress) detail.push(`${p.progress.checkedCount ?? p.progress.checked}/${p.progress.total} steps`);
@@ -1131,6 +1214,9 @@ function applyEvent(evt, { silent = false } = {}) {
     case "plan.session_linked":
     case "plan.blocked":
     case "plan.unblocked":
+    case "plan.claimed":
+    case "plan.released":
+    case "plan.write_scope_changed":
       // Structural moves: the board refetches the server snapshot — bucket membership and
       // queue ranks are server rules and are never re-derived in the browser.
       scheduleBoardRefresh();
@@ -1169,6 +1255,7 @@ function setConn(kind, text) {
 const KNOWN_EVENTS = [
   "session.created", "session.updated", "plan.created", "plan.updated", "plan.status_changed",
   "plan.session_linked", "plan.blocked", "plan.unblocked", "hook.rejected",
+  "plan.claimed", "plan.released", "plan.write_scope_changed",
   "build.snapshot", "build.step", "build.problem",
 ];
 let watchUnknownTypes = null;
@@ -1314,11 +1401,68 @@ async function openPlan(id, { keepTab = false, quiet = false } = {}) {
   }
 
   renderActions(plan, detail);
+  renderClaim(plan, detail);
   $("#d-priority").value = plan.priority ?? 0;
   renderHistory(detail.history || []);
   renderEvidence(plan, detail);
   renderDeps(detail.dependencies || [], detail);
   showTab(id, state.tab);
+}
+
+/// The implement claim (collision-guards R1): who holds it, where the work happens, the
+/// declared write scope, and the release control. The server is the authority — releasing a
+/// foreign live claim is refused verbatim in the warnings box.
+function renderClaim(plan, detail) {
+  const box = $("#d-claim");
+  if (!box) return;
+  box.innerHTML = "";
+  const claimedBy = detail?.claimedBy ?? plan.claimedBy;
+  const claimedAt = detail?.claimedAt ?? plan.claimedAt;
+  const worktree = detail?.claimWorktree ?? plan.claimWorktree;
+  const branch = detail?.claimBranch ?? plan.claimBranch;
+  const scope = detail?.writeScope ?? plan.writeScope;
+  const clashes = detail?.clashes ?? plan.clashes;
+
+  if (!claimedBy) {
+    box.append(el("p", "muted", "Unclaimed — no agent is implementing this plan."));
+  } else {
+    const line = el("p");
+    line.append(el("span", "badge claim", `✋ ${claimedBy}`));
+    if (claimedAt) {
+      line.append(document.createTextNode(` · since ${ago(new Date(claimedAt).toISOString())}`));
+      line.title = new Date(claimedAt).toLocaleString();
+    }
+    box.append(line);
+    if (worktree || branch) {
+      box.append(el("div", "muted", `${worktree || "—"} · ${branch || "—"}`));
+    }
+    const release = el("button", "btn tiny", "Release claim");
+    release.dataset.action = "release";
+    release.addEventListener("click", async () => {
+      const note = prompt("Release note (why the claim is going away):") ?? "";
+      await run(async () => {
+        const result = await api(`/plans/${plan.id}/release`, {
+          method: "POST",
+          body: JSON.stringify({ note, by: "andy" }),
+        });
+        return result;
+      });
+    });
+    box.append(release);
+  }
+  if (Array.isArray(scope) && scope.length) {
+    const scopeLine = el("div", "muted");
+    scopeLine.append(el("strong", "", "write scope: "));
+    scopeLine.append(document.createTextNode(scope.join(", ")));
+    box.append(scopeLine);
+  }
+  if (clashes && clashes.length) {
+    const warn = el("div", "card-note warn");
+    warn.append(el("strong", "", "⚠ scope clashes: "));
+    warn.append(document.createTextNode(clashes
+      .map((c) => `${c.slug} (${(c.paths || []).join(", ")})`).join(" · ")));
+    box.append(warn);
+  }
 }
 
 /// One tab authority: openPlan and the click handler must agree, or a new tab silently
