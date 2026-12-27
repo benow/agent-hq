@@ -123,3 +123,73 @@ it's driven off of Agent HQ in both places?") and approved "proceed with all".
 - No requirement that every plan declares a scope (empty = unknown).
 - No changes to the plan lifecycle states; claims are metadata + orchestration.
 - Not building a general cross-repo scheduler.
+
+## Status Log
+
+### 2026-12-26 — R1/R2/R3 implemented; R4 landed in NASTV; integration rebased on Plan A
+
+**Status:** R1 (plan claim/owner), R2 (write-scope/clash), R3 (agent-hq claims + land gate + pre-push
+hook), and R4 (NASTV ticket ↔ UAT lease check) are built. Branch is
+`zcode/agent-hq-collision-guards` rebased onto `origin/main` @ `47044e3` (Plan A
+`dashboard-evidence-and-filters`, archived as verified), keeping both features: A's description, feature write-up links,
+multi-select filter and 30-minute finished window plus B's claim/writeScope/clash fields, tools and
+UI. Claim/scope migrations were renumbered after A's: SQLite `0015_PlanClaimAndWriteScope.sql`,
+PostgreSQL `0013_PlanClaimAndWriteScope.sql`. A's timing-flake robustness commits (`d3cbe80`) are kept.
+
+**Commits (on `zcode/agent-hq-collision-guards` above `47044e3`):**
+- `e0c9948` plans: claim fields, write scope, and first-writer-wins store paths (R1/R2 core)
+- `67d7987` ui: owner chip, clash badge, release control, attention clash pairs
+- `82a966e` tests: claim + write-scope coverage (R1/R2 acceptance)
+- `33de719` integrate: merge Plan A+B; optional MCP submit writeScope; MCP claim/scope tests + archive claim clear
+- `d99fcc6` scripts: claim/land/pre-push guards (R3) + offline shell acceptance tests
+- docs/status-log commit (this commit): operations, MCP, web UI and AGENTS docs + Status Log
+
+**Implementation notes:**
+- **R1/R2:** `PlanRow`/`WorkerPlanRow` carry `claimed_by/claimed_at/claim_worktree/claim_branch/
+  write_scope`; core `PlanClaim` (TTL/freshness/refusal) and `WriteScope` (validation, path-segment
+  prefix overlap, clash matrix). Stores enforce first-writer-wins with a conditional UPDATE;
+  `PlanService` claims on the implement path (command + manual) and exposes `ClaimPlanAsync`/
+  `ReleasePlanAsync`/`SetWriteScopeAsync`; auto-clear on done/abandoned/archive. REST
+  `/plans/{id}/claim`, `/release`, `/write-scope`; MCP `claim_plan`, `release_plan`,
+  `set_plan_write_scope`; `list_plans` `includeClaimed`; rows/detail/board carry claim, scope and
+  `clashes`; board queued excludes live claims and attention lists clash pairs; UI owner chip,
+  clash badge, drawer Claim section + release control. Claims/scope/clash events and claim/release
+  history rows are emitted. Tests: `ClaimTests`, `WriteScopeTests`, Postgres hub coverage,
+  `WebUiContractTests`, including MCP claim/release/scope/submit round-trip and archive claim clear.
+- **R3 scripts:** `scripts/hq-claims.sh` (claim/release/list/who/check; `--session` > `$HQ_SESSION_ID`
+  > git `user.email`; 30-min TTL via `HQ_CLAIM_TTL_MINUTES`; path-prefix overlap; shared store
+  `<git-common-dir>/hq-claims.json`, `HQ_CLAIMS_FILE` override; flock-serialised store).
+  `scripts/hq-land.sh` (exit codes 10/11/12/13/14/15/16/17/20; `--dry-run` local preflight;
+  `--test`; fetch/rebase origin/main; WIP refusal; foreign-claim refusal naming holder; push
+  `HEAD:main` with up to 3 retries; verify `HEAD == origin/main`; `HQ_LAND_IGNORE_CLAIMS=1` logged).
+  `scripts/hq-install-hooks.sh` (idempotent guard install/uninstall in common hooks dir; refuses to
+  clobber an existing non-guard hook; `HQ_LAND_IGNORE_CLAIMS=1` logged by guard) and
+  `scripts/hq-prepush-hook.sh` (guards pushes to `refs/heads/main` only). Fixed from the previous
+  worker's untracked drafts: missing `--session`, staged-only dirty check, dry-run coverage of
+  WIP/claims gates, hook script resolution at push time, and a `set -u` crash in `check`.
+- **R4 (NASTV, not edited here):** DONE and landed on NASTV `main` as commit `3c37acc61`
+  (`scheduler-lease-guard: read-only ticket vs UAT lease mismatch check`): adds
+  `scripts/nastv-ticket-lease-check.sh` + `scripts/nastv_ticket_lease_check.py`, wires the check
+  into `scripts/nastv_half_hour_throughput.py`, and documents it in `docs/app/build-contention.md`.
+  Selftests pass: 10 shell + 17 Python. Live output: ticket 19 / slot 2 booked while `uat-it-2`
+  lease is free (mismatch reported read-only). No NASTV files were modified by this worktree.
+
+**Tests run (2026-12-26, worktree `agent-hq-collision-guards`):**
+- `scripts/test.sh` full suite: **475 passed, 0 failed, 4 skipped (479 total)** (`LiveSmokeTests`
+  skipped without `AGENTHQ_LIVE=1`); no timing flakes occurred in this run.
+- `node --check src/AgentHQ.Api/wwwroot/app.js`: OK.
+- `bash scripts/hq-scripts-test.sh`: **63 passed, 0 failed** — offline, throwaway local bare remotes
+  only (claims verbs/TTL/`--session`/shared common-dir store across worktrees; land not-workspace,
+  dirty unstaged+staged, WIP, foreign-claim refusal naming holder, pass after release, dry-run no
+  push, actual local landing HEAD==origin/main, logged override; hook install/idempotent/uninstall,
+  no-clobber existing hook, real `git push` blocked by foreign claim, override logged, branch push
+  not blocked).
+
+**Not done / handoff:**
+- Live proof #4 (running hub: claim as two sessions, board/drawer owner, ready list hiding,
+  clash display, hq-land refusal live) was not run from this worktree; covered by API/MCP/UI
+  contract tests and the offline script tests. Feature write-up material is in
+  `.dsh-worktree-notes.md`; sending the summary link to Andy belongs to `/plan:verify`/`/plan:done`.
+- Previous worker (GLM) stopped mid-R3 after the R1/R2 core, UI and test commits, leaving the four
+  shell scripts untracked and mid-debug; this worker reviewed/fixed them, added the offline test
+  suite, completed docs, and rebased/integrated with Plan A. No blockers.

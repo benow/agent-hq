@@ -98,6 +98,30 @@ run in a different session, and evidence goes in the plan's Status Log, not in a
 - **Commits, when asked for**: explicit pathspecs, never `git add -A`, and check
   `git status --porcelain` first. Do not sweep unrelated work into a commit.
 
+## Parallel work: claims, write scope, land gate
+
+- **One plan = one worktree/branch.** Declare the plan's write scope at submit/claim via
+  `writeScope` (repo-relative file or directory prefixes, no absolute paths or `..`) and update it
+  with `set_plan_write_scope` (or `PUT /plans/{id}/write-scope`) if it grows. Scope overlaps on
+  live plans are advisory **clashes** — visible on the board, API and MCP, never a blocking gate.
+- **Implementing claims the plan** (first writer wins, 30-minute TTL by default,
+  `AGENTHQ_CLAIM_TTL_MINUTES`): a foreign live claim refuses `claim_plan`/the `implement`
+  transition with the holder named; release with `release_plan` (holder or stale-claim note), and
+  claims clear automatically on done/abandoned/archive. The ready queue excludes live-claimed
+  plans unless `includeClaimed=true`.
+- **File claims for shared paths**: run `scripts/hq-claims.sh claim <path>...` before editing
+  paths another agent may touch, and `release <path>...` when done (`who`/`list --all` inspect).
+  The store is `<git-common-dir>/hq-claims.json` (shared across worktrees, never tracked;
+  `HQ_CLAIMS_FILE` overrides). `--session` > `$HQ_SESSION_ID` > git `user.email`.
+- **Branch code reaches `main` only through `scripts/hq-land.sh`** from a workspace worktree.
+  Never raw-push to `main`; the script rebases onto `origin/main`, refuses WIP subjects, runs the
+  optional test gate, refuses changed paths carrying active foreign claims (exit 20), pushes
+  `HEAD:main` and verifies `HEAD == origin/main`. `HQ_LAND_IGNORE_CLAIMS=1` overrides the claims
+  check and is logged. Install the pre-push guard once per clone with
+  `scripts/hq-install-hooks.sh` (idempotent; refuses an existing non-guard hook; `--uninstall`
+  removes only the guard). The scripts are plain shell + git and tested offline by
+  `scripts/hq-scripts-test.sh` against a throwaway local bare remote.
+
 ## Actors: Linda (Andy's steward)
 
 - **Linda is Andy's steward and verifier**, acting on Andy's delegated, Git-backed trust.

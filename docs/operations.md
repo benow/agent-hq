@@ -342,6 +342,48 @@ One test quirk is handled in CI: on some machines the .NET 10 test harness occas
 before running any test (CLR `0x80131506`, usually the first run after a build). CI retries
 `dotnet test` once; a genuine failure fails both runs.
 
+## Parallel agents: claims, land gate, and the pre-push guard
+
+Several agents share one Agent HQ repository. The rules are plain shell + git (no harness API),
+so DSH, Cursor, GLM and a human all follow the same path:
+
+- **One plan = one worktree/branch.** Declare the plan's `writeScope` at submit/claim (repo-relative
+  file or directory prefixes; absolute paths and `..` are refused) and keep it current if it grows.
+  Overlapping scopes on live plans surface as advisory **clashes** on the board, `GET /plans`,
+  `read_plan` and `list_plans` — they never block a transition.
+- **Claim shared paths before editing.** `scripts/hq-claims.sh claim <path>...` takes/refreshes a
+  30-minute lease (first writer wins; a foreign live claim is refused with exit 2 and names the
+  holder). `release <path>...` drops it (foreign live claim exit 3), `who <path>` shows the holder,
+  `list [--all]` lists claims, and `check --base <ref> --head <ref>` exits 20 on a changed path
+  carrying an active foreign claim. Paths are file or directory prefixes (overlap = equal or one
+  is a directory ancestor). Identity is `--session` > `$HQ_SESSION_ID` > git `user.email`; TTL is
+  `$HQ_CLAIM_TTL_MINUTES` (default 30). The store is
+  `<git-common-dir>/hq-claims.json`, shared across every worktree and never tracked; override
+  with `$HQ_CLAIMS_FILE`. Expired claims are reported `expired` and may be claimed/released by
+  anyone.
+- **Land through `scripts/hq-land.sh` from a workspace worktree — never a raw push to `main`.**
+  It refuses the shared checkout (exit 10), a dirty tracked tree (exit 11), a rebase conflict
+  (12), `[WIP]`/`[partial]`/`unverified` subjects (14), a failed `--test` gate (15), a rejected
+  push after 3 attempts (16), `HEAD != origin/main` after the push (17), and active foreign claims
+  on the changed paths (20). It fetches/rebase onto `origin/main`, pushes `HEAD:main`, and verifies
+  `HEAD == origin/main`. `--dry-run` runs the local preflight gates (workspace, clean tree, WIP,
+  foreign claims on `origin/main..HEAD`) without fetching, rebasing, testing or pushing.
+  `HQ_LAND_IGNORE_CLAIMS=1` bypasses the claims check and logs the override; a deliberate
+  `HQ_LAND_ALLOW_NON_WORKTREE=1` logs that override too.
+- **Install the pre-push guard once per clone**:
+  `scripts/hq-install-hooks.sh` writes an executable `pre-push` hook into the git common hooks
+  dir that runs `scripts/hq-prepush-hook.sh` for pushes to `refs/heads/main` (branch pushes are
+  coordination, not landings). It is idempotent and refuses to overwrite an existing non-guard
+  hook; `--uninstall` removes only a hook carrying the guard marker and leaves an existing hook
+  alone. `HQ_LAND_IGNORE_CLAIMS=1` is logged by the hook too.
+- **Offline script tests**: `scripts/hq-scripts-test.sh` exercises claims (claim/release/list/who,
+  TTL, `--session`, shared common-dir store across worktrees), the land gates and a real landing
+  against a throwaway local bare remote, and the hook installer/guard — it never touches the real
+  `origin` and uses no network.
+
+Collision-guard migrations are SQLite `0015_PlanClaimAndWriteScope.sql` and PostgreSQL
+`0013_PlanClaimAndWriteScope.sql` (after Plan A's `0013`/`0014` and `0011`/`0012`).
+
 ## Development workflow
 
 ```bash

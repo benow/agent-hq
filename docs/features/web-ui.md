@@ -70,7 +70,9 @@ The board renders the server's buckets directly; it never re-derives readiness o
   session is attached.
 - **Queued** — ready work (`in_review`, not blocked, dependencies verified/done) in server rank
   order: `#rank`, priority badge, step progress, direct dependencies and the unmet blockers it
-  is waiting on. Priority (`PATCH /plans/{id}` or the fly-out's Priority control) is the
+  is waiting on. A plan held by a live implement claim drops out of the ready queue (the server
+  rule; `includeClaimed` on the API/MCP opts back in, and a claimed row that is still shown notes
+  who holds it). Priority (`PATCH /plans/{id}` or the fly-out's Priority control) is the
   ordering lever; `created_at` ascending breaks ties.
 - **Verification** — `implemented` cards with the claiming session (`implemented by …`) and
   how long they have been waiting.
@@ -79,11 +81,17 @@ The board renders the server's buckets directly; it never re-derives readiness o
   header states the window and count, and the hint says finished work has evidence under its
   plan. The Table keeps the full history.
 - **Attention strip** above the lanes — blocked plans with their reason and unmet blockers,
-  stalled in-progress plans, and the verification queue repeated so it is flagged separately.
+  stalled in-progress plans, the verification queue repeated so it is flagged separately, and
+  **Scope clashes** pairs (two live plans with overlapping write scopes, listing the shared paths
+  — advisory only, never a block).
 
-Each card carries the plan's terse description (clamped to at most two lines) and is a button
-(click or Enter/Space) that opens the existing plan fly-out, so every action still goes through
-the same state machine. A short summary line above the strip shows the bucket totals and the
+Each card carries the plan's terse description (clamped to at most two lines), a **✋ owner
+chip** when a live claim holds it (holder, since-when and worktree/branch in the tooltip) and a
+**⚠ clash badge** when its declared write scope overlaps another live plan (partner and
+overlapping paths in the tooltip), and is a button (click or Enter/Space) that opens the existing
+plan fly-out, so every action still goes through the same state machine. The table rows carry
+the same owner/clash chips. `plan.claimed`, `plan.released` and `plan.write_scope_changed` join
+the known event types, refresh the board, and are described in the Activity feed. A short summary line above the strip shows the bucket totals and the
 finished window; with a status filter active it says the counts match the filter. The status
 filter applies to the Board lanes and Attention strip as well as the Table.
 
@@ -105,8 +113,10 @@ thread; and **Evidence**, completion evidence for implemented/verifying/verified
 linked feature write-ups (title, body, the **How to view** line, and links to
 `/feature-videos/{id}`, the write-up, and `/summary`), the checked-steps summary, and the
 status-history timeline. Non-terminal plans show a one-line "Not finished yet". The side panel holds the actions legal from the
-current state, the blocked state and its reason, the priority control, the dependencies, and any
-warnings the last action returned.
+current state, the blocked state and its reason, the priority control, the dependencies, a
+**Claim** section (holder, since, worktree/branch, declared write scope, clash warning, and a
+**Release claim** control that calls `POST /plans/{id}/release` and shows refusals verbatim), and
+any warnings the last action returned.
 
 The actions, and the states they are offered in:
 

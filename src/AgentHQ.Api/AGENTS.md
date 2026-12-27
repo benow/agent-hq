@@ -135,6 +135,12 @@ is diagnosed. A new failure mode added here must record one too.
   `retire_duplicate_holder` goes through `FleetService.RetireDuplicateHolderAsync` the same way.
 - **Descriptions are the interface**: each carries the contract and the etiquette (use
   `updatedSince`, use `ready=true`, prefer `get_events(sinceSeq, types)` with `types=""` for every type over re-listing).
+- **Claim/scope tools**: `claim_plan`, `release_plan`, `set_plan_write_scope` go through
+  `FleetService` like the REST claim/release/write-scope routes. `list_plans` `includeClaimed` is
+  an optional boolean `JsonElement?`; `submit_plan` keeps `description` and `writeScope` as
+  optional `JsonElement?` (`writeScope` accepts a JSON array or comma/newline string) so existing
+  clients that omit both keep working; rows carry `claimedBy`/`claimedAt`/`claimWorktree`/
+  `claimBranch`/`writeScope`/`clashes` on list/read/dashboard payloads.
 - **`JsonElement` payloads must be serialized to text** in tool results (see `GetEvents`), or the
   SDK renders `{"ValueKind": …}`.
 - **MCP results are camelCase on the wire whatever you author** — the SDK serializer applies the

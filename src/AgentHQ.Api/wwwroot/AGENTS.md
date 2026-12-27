@@ -91,6 +91,16 @@ records the rules a change has to respect.
 - The table has its own sort state (click a header to sort, click again to reverse) over the loaded
   rows, because the plan list is small and already whole.
 
+## Claim + clash chips
+
+- Board cards and table rows render a ✋ owner chip (`claimedBy`, tooltip from `claimTitle`) and a
+  ⚠ clash badge (`clashes`, tooltip from `clashTitle`) from the API fields; the drawer's Claim
+  section reads `claimedBy`/`claimedAt`/`claimWorktree`/`claimBranch`/`writeScope`/`clashes` and
+  its Release control posts `/plans/${plan.id}/release`, surfacing refusals verbatim. Attention
+  clash pairs come from `dashboard.attention.clashes` and are filtered server-side — do not
+  re-derive clashes or claims in the client. `plan.claimed`/`plan.released`/
+  `plan.write_scope_changed` are known events (they refresh the board).
+
 ## Tests
 
 `WebUiContractTests` boots the host and checks: the shell and assets load, **no external URLs appear
