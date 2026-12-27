@@ -293,3 +293,9 @@ agent tools (Cursor, DSH, ZCode — no single-tool dependency).
 - **V7 PASS** — full suite green (worker + verifier: 429 passed / 0 failed / 4 skipped; CI build-and-test success), `node --check` clean, deploy check green, live probes recorded, worktree removed, branch merged, plan archived.
 - **Step 9 (lead-owned)** — production demo cleanup was completed earlier on 2026-12-26 (spoke SQLite `-tmp-agenthq-demo-repo` 10 plans + dependents + repo; hub PG `-data-demo` 2 plans and `-tmp-hub-mirror-agent-hq` repos; backups in `~/.nastv/backups/agent-hq-demo-cleanup-20261226T231540Z/` and `~/agent-hq-backups/hub-20261226T231540Z.sql.gz`); live verification above confirms no demo rows/repos; `seed-demo.sh` non-loopback guard verified (D2).
 - **Also filed:** `deploy/frontend-recreate-brief-api-outage` (from E1's live run; frontend-only restart briefly refused :8500 while backend was up).
+
+### 2026-12-27 — archived; row closed done (lead)
+
+All criteria pass with live evidence (entry above). The lead archived this file to
+`docs/plans/done/dashboard-reliability.md`, removed the merged worktree/branch, and closed the
+hub row `verified → done`.
