@@ -209,3 +209,62 @@ PostgreSQL `0013_PlanClaimAndWriteScope.sql`. A's timing-flake robustness commit
   a genuine regression still fails, just after 20 s). Re-ran the full suite: see the run log
   under `~/.nastv/verify-dashboard-evidence/test-B2.log` and the landing evidence in this log.
 
+### 2026-12-27 — verifier defect fixes: effective hooksPath + synchronous spoke claim refusals
+
+**Verifier report:** `/home/andy/.nastv/verify-dashboard-evidence/B-verification.md` (independent B
+verification found both defects below; all other criteria passed).
+
+**Defect 1 — live pre-push guard inert under `core.hooksPath`.** The live agent-hq checkout set
+`core.hooksPath=.githooks` but had no `.githooks/` directory; `hq-install-hooks.sh` wrote the guard
+into `<git-common-dir>/hooks/pre-push`, which git never runs, so a raw push to `main` with a
+foreign claim succeeded in the verifier's scratch repro. Fixed `scripts/hq-install-hooks.sh` (and
+`--uninstall`) to resolve the EFFECTIVE hooks directory: when `core.hooksPath` is set it is used
+verbatim if absolute and resolved against the checkout top level if relative, creating the
+directory when missing; otherwise the common-dir hooks dir as before. Note git resolves a relative
+`core.hooksPath` per worktree top level, so the installer must be run in each worktree that pushes
+(or set an absolute `core.hooksPath` to share one hook). `scripts/hq-scripts-test.sh` gained
+relative-hooksPath, absolute-hooksPath and worktree-resolution cases (install target, real push
+blocked by a foreign claim there, uninstall removes it, non-guard hook left alone).
+`docs/operations.md` updated. The shared checkout `/home/andy/Projects/agent-hq` was not modified;
+the lead runs the installer after landing.
+
+**Defect 2 — routed spoke claim/release/scope refusals were async.** `claim_plan`/`release_plan`/
+`set_plan_write_scope` on a spoke-projected plan returned `{ok:true, routed:true}` immediately and
+the foreign-live-claim refusal only appeared later on the spoke. Fixed at the hub: before routing,
+`FleetService` inspects the projected `WorkerPlanRow` claim fields (`ClaimedBy`/`ClaimedAt` with
+`PlanClaim.IsLive(..., ClaimTtl)`) and refuses synchronously (`ok=false`, HTTP 422, same error shape
+as hub-local) naming the holder, claim time and release path — for claim (same-session re-claim
+still routes; stale claim still routes/takeover), release (holder release routes; stale release
+routes; outsider with no session id is foreign), and write scope (holder routes; foreign live
+refused). Refusal wording is centralized in `PlanClaim.Refusal`/`ReleaseRefusal`/`WriteScopeRefusal`
+so hub-local and routed refusal match. The spoke still enforces first-writer-wins on its own row:
+an unavoidable stale-projection race still resolves there and is recorded on the failed worker
+command. MCP descriptions and `docs/features/mcp.md`/`docs/features/api.md` updated; REST routes
+(`/plans/{id}/claim`, `/release`, `/write-scope`) surface the 422 `{ok:false, error}` consistently.
+Added host/MCP/REST tests in `FleetReadTests` (`SpokeProjectedClaim_*`, `SpokeProjectedRelease_*`,
+`SpokeProjectedClaimReleaseScope_RefusalsSurfaceConsistentlyOnRest`) covering live foreign refusal
+naming holder/time, same-holder/stale/free routing, and confirming no worker command is enqueued on
+refusal.
+
+**Commits (on `zcode/collision-guards-fixes`):**
+- `d6f08eb` fix: effective-hooksPath pre-push install + sync spoke claim/release/scope refusals
+- plan Status Log commit (this commit, rebased onto `origin/main` @ `4d03b8e`)
+
+**Tests run (2026-12-27, worktree `collision-guards-fixes`):**
+- `bash scripts/hq-scripts-test.sh` (offline): **88 passed, 0 failed** (was 63; +25 hooksPath cases).
+- `bash -n` on `hq-install-hooks.sh`, `hq-scripts-test.sh`, `hq-claims.sh`, `hq-land.sh`,
+  `hq-prepush-hook.sh`: all clean.
+- `dotnet test` filter `FullyQualifiedName~ClaimTests|~WriteScopeTests|~FleetReadTests`:
+  **35 passed, 0 failed**; new tests alone: **3 passed, 0 failed**.
+- Full suite (`dotnet test tests/AgentHQ.Tests --no-build`): run 1 **475 passed, 3 failed, 4 skipped**;
+  run 2 **477 passed, 1 failed, 4 skipped** (482 total). Failures are the previously documented
+  wall-clock watcher/timing flake class: `WatcherAndEventIntegrationTests.First_Index_*`,
+  `MultiFilePlanTests.PartFileEditBumpsUmbrellaVersionAndProgress`,
+  `RegistrationGapTests.WatcherAdoptsFileUnderDoneDirectoryAsDone`; each passed when re-run
+  isolated (combined flake classes retry 22/23 with only RegistrationGap failing;
+  `RegistrationGapTests` alone 8/8). No code changed between runs.
+
+**Handoff:** branch `zcode/collision-guards-fixes` @ `d6f08eb` (+ this plan commit), rebased
+onto `origin/main` @ `4d03b8e` (base `f361ac6`). Post-land: run `scripts/hq-install-hooks.sh` in `/home/andy/Projects/agent-hq` (and in
+each pushing worktree, or set an absolute `core.hooksPath`) so the live guard becomes effective.
+
