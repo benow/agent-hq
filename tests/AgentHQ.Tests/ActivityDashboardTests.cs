@@ -31,9 +31,11 @@ public class PlanBoardTests
 
     private static BoardPlan Plan(string id, string status, long priority = 0, bool blocked = false,
         string? session = null, DateTimeOffset? created = null, DateTimeOffset? updated = null,
-        DateTimeOffset? finished = null, string? reason = null) => new(
+        DateTimeOffset? finished = null, string? reason = null,
+        string? claimedBy = null, DateTimeOffset? claimedAt = null) => new(
         id, id, id, "repo-" + id, status, priority, blocked, reason, session, null,
-        1, 2, 1, created ?? Now.AddDays(-1), updated ?? Now.AddDays(-1), finished, null);
+        1, 2, 1, created ?? Now.AddDays(-1), updated ?? Now.AddDays(-1), finished, null,
+        ClaimedBy: claimedBy, ClaimedAt: claimedAt);
 
     private static readonly IReadOnlyList<BoardDependency> NoDeps = Array.Empty<BoardDependency>();
 
@@ -188,6 +190,85 @@ public class PlanBoardTests
         Assert.Equal("build-live", active["bc-build"].PlanId);
         Assert.Equal("both", active["s-both"].PlanId);
         Assert.Equal("registry", active["s-reg"].Source);
+    }
+
+    [Fact]
+    public void Live_Claim_Is_Liveness_For_Stalled_And_Attention()
+    {
+        // DSH/GLM workers claim without registering a session: in-progress + live claim +
+        // missing session is active work, not stalled.
+        var claimMissing = Plan("claim-missing", "implementing", session: "sess-never-seen",
+            claimedBy: "dsh-worker", claimedAt: Now.AddMinutes(-5));
+        var claimIdle = Plan("claim-idle", "verifying", session: "idle-sess",
+            claimedBy: "dsh-worker", claimedAt: Now.AddMinutes(-10));
+        // An expired claim with no live session falls back to stalled.
+        var claimStale = Plan("claim-stale", "fixing", session: "idle-sess",
+            claimedBy: "gone-worker", claimedAt: Now.AddMinutes(-45));
+        // A stale claim with no linked session at all also stays stalled.
+        var staleNoSession = Plan("claim-stale-none", "implementing",
+            claimedBy: "gone-worker", claimedAt: Now.AddMinutes(-45));
+        // Live session liveness is unchanged (no claim needed).
+        var liveSession = Plan("live-sess-plan", "implementing", session: "live-sess");
+        // Blocked with a live claim: still blocked attention, never stalled, not in inProgress.
+        var blockedLiveClaim = Plan("blocked-claim", "implementing", blocked: true,
+            reason: "parked on a human", claimedBy: "dsh-worker", claimedAt: Now.AddMinutes(-2));
+        var sessions = new[]
+        {
+            new BoardSession("idle-sess", "Quiet", Now.AddMinutes(-60), null),
+            new BoardSession("live-sess", "Working now", Now.AddMinutes(-2), null),
+        };
+
+        var snap = PlanBoard.Build(
+            new[] { claimMissing, claimIdle, claimStale, staleNoSession, liveSession, blockedLiveClaim },
+            NoDeps, sessions, 7 * 24 * 60, Now);
+
+        // Live claim + missing/idle session => not stalled, not in stalled attention, not counted.
+        var missingItem = snap.InProgress.Single(i => i.Id == "claim-missing");
+        Assert.False(missingItem.SessionLive);
+        Assert.True(missingItem.ClaimLive);
+        Assert.False(missingItem.Stalled);
+        Assert.Equal("missing", missingItem.Session!.Status);
+        Assert.DoesNotContain(snap.Attention.StalledInProgress, i => i.Id == "claim-missing");
+
+        var idleItem = snap.InProgress.Single(i => i.Id == "claim-idle");
+        Assert.False(idleItem.SessionLive);
+        Assert.Equal("idle", idleItem.Session!.Status);
+        Assert.True(idleItem.ClaimLive);
+        Assert.False(idleItem.Stalled);
+        Assert.DoesNotContain(snap.Attention.StalledInProgress, i => i.Id == "claim-idle");
+
+        // Expired claim + no live session => stalled and counted.
+        var staleItem = snap.InProgress.Single(i => i.Id == "claim-stale");
+        Assert.False(staleItem.ClaimLive);
+        Assert.False(staleItem.SessionLive);
+        Assert.True(staleItem.Stalled);
+        Assert.Contains(snap.Attention.StalledInProgress, i => i.Id == "claim-stale");
+        var staleNoneItem = snap.InProgress.Single(i => i.Id == "claim-stale-none");
+        Assert.False(staleNoneItem.ClaimLive);
+        Assert.True(staleNoneItem.Stalled);
+        Assert.Contains(snap.Attention.StalledInProgress, i => i.Id == "claim-stale-none");
+
+        // Live session unchanged.
+        var liveItem = snap.InProgress.Single(i => i.Id == "live-sess-plan");
+        Assert.True(liveItem.SessionLive);
+        Assert.False(liveItem.ClaimLive);
+        Assert.False(liveItem.Stalled);
+
+        // Blocked unchanged: a live claim never removes it from blocked attention or makes it
+        // stalled / in-progress.
+        Assert.DoesNotContain(snap.InProgress, i => i.Id == "blocked-claim");
+        var blockedItem = snap.Attention.Blocked.Single(i => i.Id == "blocked-claim");
+        Assert.True(blockedItem.Blocked);
+        Assert.True(blockedItem.ClaimLive);
+        Assert.False(blockedItem.Stalled);
+        Assert.DoesNotContain(snap.Attention.StalledInProgress, i => i.Id == "blocked-claim");
+
+        // List and count agree: only the two stale-claim rows are stalled.
+        Assert.Equal(new[] { "claim-stale", "claim-stale-none" },
+            snap.Attention.StalledInProgress.Select(i => i.Id));
+        Assert.Equal(2, snap.Counts.Stalled);
+        Assert.Equal(5, snap.Counts.InProgress);
+        Assert.Equal(1, snap.Counts.Blocked);
     }
 
     [Fact]
@@ -405,10 +486,16 @@ public class ActivityDashboardTests(DashboardApp app) : IClassFixture<DashboardA
                 new { at = DateTimeOffset.UtcNow.AddDays(-2).ToUnixTimeMilliseconds(), id = oldId });
         }
 
-        // In progress (no linked session => stalled).
+        // In progress (no linked session, claim released => stalled).
         var implId = await SubmitAsync(repoId, "dash implementing");
         await SetPriorityAsync(implId, 710);
         await MoveAsync(implId, "start", "review", "implement");
+        // The implement command claims for the actor session ("ui"); release it so this row
+        // is the stale/no-session stalled case rather than live-claimed active work.
+        var release = await app.Client.PostAsJsonAsync($"/plans/{implId}/release",
+            new { sessionId = "ui", note = "dashboard fixture: unclaimed in-progress" });
+        Assert.True(release.IsSuccessStatusCode,
+            $"release refused: {release.StatusCode} {await release.Content.ReadAsStringAsync()}");
 
         // Queued: high priority first; low depends on the verified plan (met).
         var queuedHighId = await SubmitAsync(repoId, "dash queued high");

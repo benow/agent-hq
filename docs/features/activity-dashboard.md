@@ -83,7 +83,7 @@ bearer or cookie elsewhere; worker tokens are refused like `/plans`).
 | `blocked`, `blockedReason` | The orthogonal blocked flag and its reason |
 | `progress` | `{checkedCount, total}` from the plan's `## Steps` checkboxes |
 | `session` | Linked-session state, or omitted when the plan has no session of record: `{id, live, status, title?, worker?, updated?}`. `status` is `active` (live), `idle` (known but quiet), or `missing` (the plan names a session the registry cannot see) |
-| `sessionLive`, `stalled` | Convenience booleans. `sessionLive` merges registry freshness (30 min) and build-step activity (15 min). `stalled` is true only on a non-blocked in-progress row with no live session |
+| `sessionLive`, `stalled` | Convenience booleans. `sessionLive` merges registry freshness (30 min) and build-step activity (15 min). `stalled` is true only on a non-blocked in-progress row with no live linked session **and** no live claim — a fresh claim (`claimLive`, same TTL) counts as active work even when the worker registers no session; a stale claim falls back to stalled |
 | `implementedBy` | The session that claimed `implemented` (verification lane) |
 | `version`, `createdAt`, `updatedAt`, `finishedAt` | Recency/bookkeeping; `finishedAt` is present only for terminal rows with a recorded finish time |
 | `rank` | Present on queued rows only: 1 is the next plan to pick up |
@@ -98,7 +98,7 @@ bearer or cookie elsewhere; worker tokens are refused like `/plans`).
 | **verificationQueue** | Status `implemented` (the verification queue) | priority desc, then `updatedAt` desc (most recently touched first) |
 | **recentlyFinished** | `verified` or `done` with `finishedAt` inside the rolling `finishedMinutes` window (default 30; inclusive boundary at exactly 30:00, excluded at 30:01) | `finishedAt` desc |
 | **attention.blocked** | The blocked flag set, on any status | priority desc, then `updatedAt` desc |
-| **attention.stalledInProgress** | Non-blocked in-progress plans whose linked session is absent or not live (registry stale and no build step in 15 min) | same as `inProgress` |
+| **attention.stalledInProgress** | Non-blocked in-progress plans with no live linked session (registry stale and no build step in 15 min) **and** no live claim (claim older than the claim TTL) | same as `inProgress` |
 | **attention.verificationQueue** | The verification queue repeated so it is flagged separately from the lane | same as `verificationQueue` |
 
 `blocked` is a flag, not a status: a blocked `in_review` plan appears in `attention.blocked` and

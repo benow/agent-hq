@@ -58,9 +58,11 @@ public sealed record BoardDependencyState(string Id, string Slug, string Status,
 /// <summary>One card in a dashboard bucket. Rank is set for queued rows (1 = next up) and
 /// null elsewhere. Dependencies/UnmetDependencies are populated on queued and blocked rows
 /// (the plan says those are the rows that expose them); other rows carry empty lists.
-/// Stalled is true only on in-progress rows with no live linked session. Claim fields
-/// (collision-guards R1) carry the live implement claim; ClaimLive is the TTL freshness the
-/// snapshot computed, so a card can show the owner without re-deriving staleness.
+/// Stalled is true only on non-blocked in-progress rows with no live linked session and no
+/// live claim — a fresh claim counts as active work even when the worker never registers a
+/// session. Claim fields (collision-guards R1) carry the live implement claim; ClaimLive is
+/// the TTL freshness the snapshot computed, so a card can show the owner without re-deriving
+/// staleness.
 /// Clashes lists the scope-overlapping partner plans (advisory).</summary>
 public sealed record BoardItem(
     string Id, string Slug, string Name, string RepositoryId, string Status, long Priority,
@@ -79,7 +81,8 @@ public sealed record BoardItem(
     DateTimeOffset? DoneAt = null, IReadOnlyList<BoardDependencyState>? Unblocks = null,
     IReadOnlyList<BoardDependencyState>? Supersedes = null, IReadOnlyList<BoardDependencyState>? SupersededBy = null);
 
-/// <summary>The attention strip: blocked plans, in-progress plans with no live session, the
+/// <summary>The attention strip: blocked plans, in-progress plans with no live session or
+/// live claim, the
 /// verification queue repeated, and the declared write-scope clashes (one entry per
 /// overlapping pair — advisory, listed so two agents see a collision before they edit).</summary>
 public sealed record BoardAttention(
@@ -136,7 +139,8 @@ public sealed record DashboardSnapshot(
 ///   verificationQueue implemented
 ///   recentlyFinished  verified/done with finishedAt inside the finishedMinutes window (30 min default)
 ///   attention         blocked (a flag, any status); stalled in-progress (not blocked, no live
-///                     session); the verification queue repeated
+///                     linked session and no live claim — a fresh claim is active work);
+///                     the verification queue repeated
 /// A plan may appear in more than one bucket (e.g. an implemented plan is in the verification
 /// queue and in attention.verificationQueue; a blocked in_review plan is in attention.blocked
 /// and — because it is blocked — not in queued; a blocked implementing plan is in
@@ -269,6 +273,13 @@ public static class PlanBoard
             !string.IsNullOrWhiteSpace(p.SessionExternalId)
             && sessionGroups.TryGetValue(p.SessionExternalId!, out var rows)
             && IsGroupLive(rows);
+        bool IsPlanClaimLive(BoardPlan p) => PlanClaim.IsLive(p.ClaimedBy, p.ClaimedAt, now, ttl);
+        // Liveness = a live linked session OR a live implement claim (DSH/GLM workers claim
+        // without registering a session). One predicate feeds the card, the attention list and
+        // the count so they cannot disagree.
+        bool IsPlanLive(BoardPlan p) => IsPlanSessionLive(p) || IsPlanClaimLive(p);
+        bool IsPlanStalled(BoardPlan p) =>
+            IsInProgress(p.Status) && !p.IsBlocked && !IsPlanLive(p);
 
         BoardItem Item(BoardPlan p, bool withDependencies, int? rank = null)
         {
@@ -294,10 +305,11 @@ public static class PlanBoard
             }
 
             var sessionLive = sessionState?.Live ?? false;
-            var inProgress = IsInProgress(p.Status);
             // Blocked is a flag, not an activity: a parked in-progress row is not "stalled"
             // (it is not expected to move) — it lives in attention.blocked with its reason.
-            var stalled = inProgress && !p.IsBlocked && !sessionLive;
+            // A fresh claim is liveness even when the linked session is missing or idle.
+            var claimLive = IsPlanClaimLive(p);
+            var stalled = IsPlanStalled(p);
             var deps = withDependencies
                 ? dependencyLookup[p.Id].Select(requires =>
                 {
@@ -317,7 +329,7 @@ public static class PlanBoard
                 p.CreatedAt, p.UpdatedAt, p.FinishedAt, p.Worker,
                 rank, deps, unmet, p.Description ?? "",
                 p.ClaimedBy, p.ClaimedAt, p.ClaimWorktree, p.ClaimBranch,
-                PlanClaim.IsLive(p.ClaimedBy, p.ClaimedAt, now, ttl),
+                claimLive,
                 p.WriteScope, p.Clashes,
                 string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title,
                 p.Summary ?? "", p.UserImpact ?? "", p.Origin ?? "", p.WaitingOn,
@@ -348,10 +360,11 @@ public static class PlanBoard
         var blockedPlans = plans.Where(p => p.IsBlocked)
             .OrderByDescending(p => p.Priority).ThenByDescending(p => p.UpdatedAt)
             .ThenBy(p => p.Id, StringComparer.Ordinal).ToList();
-        // A stalled in-progress plan is one whose linked session is absent or not live: the
-        // exact complement of the card's SessionLive within the in-progress bucket (blocked
-        // rows are already out of inProgressPlans and are never stalled).
-        var stalledPlans = inProgressPlans.Where(p => !IsPlanSessionLive(p)).ToList();
+        // A stalled in-progress plan is one with no live linked session AND no live claim:
+        // the exact complement of IsPlanLive within the in-progress bucket (blocked rows are
+        // already out of inProgressPlans and are never stalled). Same predicate as the card's
+        // Stalled flag so the list and the count cannot disagree.
+        var stalledPlans = inProgressPlans.Where(IsPlanStalled).ToList();
 
         var inProgress = inProgressPlans.Take(MaxInProgress).Select(p => Item(p, false)).ToList();
         var queued = queuedPlans.Take(MaxQueued)
