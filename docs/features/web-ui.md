@@ -25,8 +25,8 @@ analytics loaded from anywhere.
 including the default board landing after the Build snapshot has loaded. The measured failure
 was that landing: Build is about 1800 px tall, `main` clipped it, and the plan table started
 below the viewport, so a swipe did nothing. On `max-width: 560px`, `main` is the vertical
-touch scroller and Build stays in document flow. Desktop above 560 px keeps the overflow-hidden
-board. `/summary` and `/summary/{id}` stay document-scrollable. Anonymous HTML navigation
+touch scroller and Build stays in document flow. Desktop above 560 px keeps `body`
+overflow-hidden; `main` already scrolls to the collapsed Build summary. `/summary` and `/summary/{id}` stay document-scrollable. Anonymous HTML navigation
 returns through `/login?next=` to the original same-origin path and query.
 
 ## The plans table
@@ -178,7 +178,7 @@ These are deliberate and should survive future changes:
   themed, always-visible scrollbars: an invisible scrollbar reads as unscrollable content.
 - **A phone viewport must touch-scroll every page**, default board landing included, after
   the Build snapshot has loaded. At `max-width: 560px`, `main` is the page scroller. Desktop
-  above 560 px keeps the overflow-hidden board.
+  above 560 px keeps `body` overflow-hidden; `main` already scrolls to Build.
 - **The top bar's height is measured, not assumed.** Overlays anchor beneath a CSS variable set
   by a `ResizeObserver`, so they keep working when the bar wraps on a narrow screen.
 

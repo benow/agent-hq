@@ -64,7 +64,8 @@ records the rules a change has to respect.
   `no snapshot yet`). Measured failure: Build is about 1800 px, `body` and `main` were both
   `overflow: hidden`, and the plan table started below the viewport, so a swipe left `scrollY`
   at 0. On a phone, `main` is the vertical touch scroller and `#build-panel` stays in document
-  flow. Desktop above 560 px keeps `body`/`main` `overflow: hidden` and `#board { height: 100% }`.
+  flow. Desktop above 560 px keeps `body` `overflow: hidden`; `main` already scrolls to the
+  collapsed Build summary.
   Collapsing Build is not the scroll fix. `/summary` and `/summary/{id}` stay document-scrollable
   with `body` overflow `visible`.
 - **Anonymous HTML navigation redirects to `/login?next=`** plus the URL-encoded original path
@@ -81,8 +82,8 @@ in any asset**, every field the UI reads exists in the API response, the command
 history and events, and an unknown event type is serialized generically. Changing a response field
 or a route means updating that test deliberately, not by loosening it.
 
-`PhoneScrollContractTests` pins the phone CSS (main scrolls at `max-width: 560px`; desktop stays
-overflow-hidden), that `login.html` reads `next` and allow-lists a same-origin path, and that the
+`PhoneScrollContractTests` pins the phone CSS (main scrolls at `max-width: 560px`; desktop `main`
+already uses `overflow-y: auto`), that `login.html` reads `next` and allow-lists a same-origin path, and that the
 HTML login redirect includes `next` plus the original query. Browser touch proof at 390×844 and
 360×740 is still required: wait for the Build snapshot, then swipe. Horizontal `scrollWidth` is
 not coverage. A pre-snapshot table on screen is not a pass.

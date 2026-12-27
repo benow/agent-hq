@@ -15,10 +15,10 @@ public class PhoneScrollContractTests(AgentHQApp app) : IClassFixture<AgentHQApp
     {
         var css = await app.Client.GetStringAsync("/ui.css");
 
-        // Desktop board stays overflow-hidden. The phone rule is the 560px breakpoint.
+        // Desktop body stays overflow-hidden; main already scrolls to Build. The phone rule is the 560px breakpoint.
         Assert.Contains("body {\n  margin: 0; background: var(--bg); color: var(--text);\n  display: grid; grid-template-rows: 52px minmax(0, 1fr); overflow: hidden;", css);
-        Assert.Contains("main { display: block; position: relative; min-height: 0; overflow: hidden; }", css);
-        Assert.Contains("#board { display: flex; flex-direction: column; height: 100%; min-height: 0; }", css);
+        Assert.Contains("main { display: block; position: relative; min-height: 0; overflow-y: auto; overflow-x: hidden; }", css);
+        Assert.Contains("#board { display: flex; flex-direction: column; height: 100%; min-height: 0; flex: none; }", css);
 
         var phone = MediaBlock(css, "@media (max-width: 560px)");
         Assert.Contains("overflow-y: auto", phone);

@@ -270,9 +270,9 @@ dialog textarea { font-family: ui-monospace, monospace; font-size: 12px; backgro
   #topbar { flex-wrap: wrap; row-gap: 6px; padding: 6px 10px; overflow: visible; }
   .scrim, .activity-panel, .drawer { top: var(--topbar-h, 52px); }
 
-  /* Phone board: main is the vertical touch scroller. Desktop above 560px keeps the
-     overflow-hidden board. Build stays in document flow (~1800px after the snapshot);
-     collapsing Build is not the scroll fix. */
+  /* Phone board: main is the vertical touch scroller. Desktop main already scrolls
+     to the collapsed Build summary. Build stays in document flow (~1800px after the
+     snapshot); collapsing Build is not the scroll fix. */
   html, body { height: 100%; }
   body { overflow: hidden; }
   main {
