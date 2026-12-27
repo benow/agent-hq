@@ -19,9 +19,13 @@ records the rules a change has to respect.
 - **All actions go through `POST /plans/{id}/commands`** as `/plan <command>`, so the browser writes
   the same history vocabulary as an agent. The single exception is blocking, which is a flag and not
   a status: it uses `PATCH /plans/{id}/status` with `{blocked: …}`.
-- Filters map onto server-side queries wherever one exists: the Ready chip is `?ready=true`, the
-  Blocked chip `?blocked=true`, and the status dropdown is `?status=`. Do not reimplement these
-  rules in the client.
+- Filters map onto server-side queries wherever one exists: the Ready chip is `?ready=true` and
+  the Blocked chip `?blocked=true`; Now is `?now=true`. The multi-select status filter is
+  client-side over the loaded rows (it also filters Board lanes/attention) and persists as a JSON
+  array in `localStorage` under `agenthq.statusFilter`; empty = All. Active = all statuses except
+  done/abandoned/deferred/cancelled; unknown statuses appear under Other. Pure helpers are
+  delimited by `// STATUS_FILTER_HELPERS_BEGIN/END` in `app.js` (WebUiContractTests exercises them
+  in Node). Do not reimplement server readiness rules in the client.
 
 ## The event stream
 
@@ -47,6 +51,18 @@ records the rules a change has to respect.
   `state.showBuildActivity` (`#show-build-activity`) is on; `renderActivityBreakdown()` counts
   only visible rows. Turning the toggle on refills the tail via `/events`; turning it off removes
   the build rows. `applyEvent` still calls `loadBuild()` for build types either way.
+
+## Description, evidence and the 30-minute lane (dashboard-evidence-and-filters)
+
+- Plan `description` renders in the table row (`.plan-desc`, single-line ellipsis + `title`), the
+  board card (`.card-desc`, two-line clamp) and the drawer header (`#d-description`).
+- The drawer has four tabs: Plan, History, Messages, **Evidence** (`#d-evidence`). Evidence is
+  rendered for implemented/verifying/verified/done plans from `GET /plans/{id}`'s `writeups` +
+  progress + history; others show a one-line "Not finished yet". Keep History/Messages working.
+- Topbar **What's new** links to `/summary`. The Recently finished lane header states
+  `last <finishedMinutes> min` (default 30) + count + the evidence hint; `renderBoard` reads
+  `finishedMinutes` from `/dashboard` and filters lanes by the status filter (header says counts
+  match the filter when active).
 
 ## Interaction rules (learned, not arbitrary)
 

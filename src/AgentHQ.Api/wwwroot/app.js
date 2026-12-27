@@ -12,6 +12,36 @@ const STATUS_LABEL = {
   implemented: "Implemented", verifying: "Verifying", verified: "Verified", done: "Done",
   deferred: "Deferred", abandoned: "Abandoned", fixing: "Fixing",
 };
+// Lifecycle order matching Core PlanStatusCodes.AllCodes; every status the API can return.
+const FILTER_STATUS_ORDER = [
+  "submitted", "refining", "in_review", "implementing", "implemented",
+  "verifying", "verified", "done", "deferred", "abandoned", "fixing",
+];
+const STATUS_FILTER_KEY = "agenthq.statusFilter";
+// STATUS_FILTER_HELPERS_BEGIN
+const ACTIVE_EXCLUDED_STATUSES = new Set(["done", "abandoned", "deferred", "cancelled"]);
+// Active = every status except done/abandoned/deferred/cancelled (case-insensitive).
+function activeStatusSelection(statuses) {
+  return [...new Set((statuses || []).map((v) => String(v)).filter((v) => v && !ACTIVE_EXCLUDED_STATUSES.has(v.toLowerCase())))];
+}
+// Empty selection behaves as All. Matching is case-insensitive.
+function statusFilterMatches(status, selected) {
+  if (!Array.isArray(selected) || selected.length === 0) return true;
+  const s = String(status || "").toLowerCase();
+  return selected.some((v) => String(v).toLowerCase() === s);
+}
+function parseStatusFilter(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return [...new Set(parsed.filter((v) => typeof v === "string" && v))];
+  } catch { /* corrupt localStorage value: fall back to All */ }
+  return [];
+}
+function serializeStatusFilter(selected) {
+  return JSON.stringify([...new Set((Array.isArray(selected) ? selected : []).filter((v) => typeof v === "string" && v))]);
+}
+// STATUS_FILTER_HELPERS_END
 // Action repertoire with the states each action is legal from (mirrors PlanStateMachine;
 // the server is still the authority and its refusals are shown verbatim).
 const ACTIONS = [
@@ -35,7 +65,7 @@ const state = {
   health: null,
   lastSeq: 0,
   filter: "all",
-  statusFilter: "",
+  statusFilter: [],
   repoFilter: "",
   search: "",
   sort: "updated",
@@ -190,6 +220,103 @@ function restoreBuildPanel() {
     else if (saved === "1") collapsed = true;
   } catch { /* storage blocked: default collapsed */ }
   setBuildCollapsed(collapsed, false);
+}
+
+function restoreStatusFilter() {
+  try {
+    state.statusFilter = parseStatusFilter(localStorage.getItem(STATUS_FILTER_KEY));
+  } catch { /* storage blocked (private mode): default All */ state.statusFilter = []; }
+}
+
+function saveStatusFilter() {
+  try { localStorage.setItem(STATUS_FILTER_KEY, serializeStatusFilter(state.statusFilter)); }
+  catch { /* storage blocked: filter still applies for this page */ }
+}
+
+function allFilterStatuses() {
+  const statuses = new Set(FILTER_STATUS_ORDER);
+  for (const s of state.statusFilter) statuses.add(s);
+  for (const p of state.plans.values()) if (p.status) statuses.add(p.status);
+  return [...statuses];
+}
+
+function statusFilterLabel() {
+  const selected = state.statusFilter;
+  if (!selected.length) return "All";
+  const active = activeStatusSelection(FILTER_STATUS_ORDER);
+  if (selected.length === active.length && active.every((s) => selected.includes(s))) return "Active";
+  if (selected.length === 1) return STATUS_LABEL[selected[0]] || selected[0];
+  return `${selected.length} statuses`;
+}
+
+function updateStatusFilterButton() {
+  const label = $("#status-filter-label");
+  if (label) label.textContent = statusFilterLabel();
+  const btn = $("#status-filter-btn");
+  if (btn) btn.title = `Status filter: ${statusFilterLabel()}`;
+}
+
+function renderStatusFilterMenu() {
+  const menu = $("#status-filter-menu");
+  if (!menu) return;
+  const focused = document.activeElement;
+  const focusKey = focused && menu.contains(focused)
+    ? { value: focused.value || "", preset: focused.dataset ? focused.dataset.statusPreset || "" : "" }
+    : null;
+  menu.innerHTML = "";
+  const presets = el("div", "status-filter-presets");
+  const all = el("button", "chip tiny" + (state.statusFilter.length === 0 ? " active" : ""), "All");
+  all.type = "button"; all.dataset.statusPreset = "all";
+  const active = el("button", "chip tiny" + (statusFilterLabel() === "Active" ? " active" : ""), "Active");
+  active.type = "button"; active.dataset.statusPreset = "active";
+  presets.append(all, active);
+  menu.append(presets);
+  const { known, extra } = { known: FILTER_STATUS_ORDER.filter((s) => allFilterStatuses().includes(s)),
+    extra: allFilterStatuses().filter((s) => !FILTER_STATUS_ORDER.includes(s)) };
+  const addGroup = (title, statuses) => {
+    if (!statuses.length) return;
+    const group = el("div", "status-filter-group");
+    if (title) group.append(el("div", "status-filter-title muted", title));
+    for (const status of statuses) {
+      const label = el("label", "status-option");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = status;
+      input.checked = state.statusFilter.includes(status);
+      input.dataset.statusOption = "1";
+      label.append(input, el("span", "", STATUS_LABEL[status] || status));
+      group.append(label);
+    }
+    menu.append(group);
+  };
+  addGroup("", known);
+  addGroup("Other", extra);
+  updateStatusFilterButton();
+  if (focusKey) {
+    const target = focusKey.preset
+      ? menu.querySelector(`[data-status-preset="${focusKey.preset}"]`)
+      : [...menu.querySelectorAll("input[data-status-option]")].find((i) => i.value === focusKey.value);
+    if (target) target.focus();
+  }
+}
+
+function setStatusFilter(selected) {
+  state.statusFilter = [...new Set((selected || []).filter((v) => typeof v === "string" && v))];
+  saveStatusFilter();
+  renderStatusFilterMenu();
+  renderTable();
+  if (state.view === "board") renderBoard();
+}
+
+function toggleStatusMenu(open) {
+  const menu = $("#status-filter-menu");
+  const btn = $("#status-filter-btn");
+  if (!menu || !btn) return;
+  const currentlyOpen = !menu.classList.contains("hidden");
+  const want = open === undefined ? !currentlyOpen : open;
+  menu.classList.toggle("hidden", !want);
+  btn.setAttribute("aria-expanded", String(want));
+  if (want) renderStatusFilterMenu();
 }
 
 async function loadBuild() {
@@ -355,6 +482,7 @@ async function loadPlans() {
     if (state.spokePlans.has(id)) continue;
     if (!plans.some((p) => p.id === id)) state.plans.delete(id);
   }
+  renderStatusFilterMenu();
   renderTable();
   // A status change can change readiness, blocking, or "now"; keep the cached sets current.
   if (["ready", "blocked", "__now"].includes(state.filter)) {
@@ -423,10 +551,10 @@ function visiblePlans() {
     const name = state.repoFilter.slice(6);
     plans = plans.filter((p) => p.repository === name);
   }
-  if (state.statusFilter) plans = plans.filter((p) => p.status === state.statusFilter);
+  if (state.statusFilter.length) plans = plans.filter((p) => statusFilterMatches(p.status, state.statusFilter));
   if (state.search) {
     const q = state.search.toLowerCase();
-    plans = plans.filter((p) => `${p.name} ${p.slug}`.toLowerCase().includes(q));
+    plans = plans.filter((p) => `${p.name} ${p.slug} ${p.description || ""}`.toLowerCase().includes(q));
   }
   return plans;
 }
@@ -479,6 +607,11 @@ function planRow(p) {
   if (p.worker) title.append(el("span", "badge worker", `⬡ ${p.worker}`));
   name.append(title);
   name.append(el("div", "plan-sub", p.worker ? `${p.slug} · ${p.repository || ""}` : p.slug));
+  if (p.description) {
+    const desc = el("div", "plan-desc", p.description);
+    desc.title = p.description;
+    name.append(desc);
+  }
 
   const status = el("td", "col-status");
   status.append(el("span", `status status-${p.status}`, STATUS_LABEL[p.status] || p.status));
@@ -564,7 +697,8 @@ function mergeBoardPlan(item) {
   const existing = state.plans.get(item.id) || {};
   state.plans.set(item.id, {
     ...existing,
-    id: item.id, slug: item.slug, name: item.name, status: item.status, priority: item.priority,
+    id: item.id, slug: item.slug, name: item.name, description: item.description ?? existing.description ?? "",
+    status: item.status, priority: item.priority,
     blocked: item.blocked, blockedReason: item.blockedReason,
     session: item.session ? item.session.id : null,
     implementedBy: item.implementedBy ?? existing.implementedBy ?? null,
@@ -663,6 +797,11 @@ function boardCard(item, kind) {
 
   card.append(el("div", "card-title", item.name));
   card.append(el("div", "card-sub", item.worker ? `${item.slug} · ${item.repositoryId || ""}` : item.slug));
+  if (item.description) {
+    const desc = el("div", "card-desc", item.description);
+    desc.title = item.description;
+    card.append(desc);
+  }
   card.append(boardProgressEl(item));
 
   if (kind === "progress") {
@@ -727,16 +866,29 @@ function renderLane(listId, countId, list, total, kind, emptyText) {
   }
 }
 
-function renderAttention(d) {
+function boardFilteredLists(d) {
+  const keep = (item) => statusFilterMatches(item.status, state.statusFilter);
+  const attention = d.attention || {};
+  return {
+    inProgress: (d.inProgress || []).filter(keep),
+    queued: (d.queued || []).filter(keep),
+    verificationQueue: (d.verificationQueue || []).filter(keep),
+    recentlyFinished: (d.recentlyFinished || []).filter(keep),
+    blocked: (attention.blocked || []).filter(keep),
+    stalled: (attention.stalledInProgress || []).filter(keep),
+    attentionVerification: (attention.verificationQueue || []).filter(keep),
+  };
+}
+
+function renderAttention(filtered, attentionCount) {
   const strip = $("#attention-strip");
   strip.innerHTML = "";
-  const attention = d.attention || {};
-  const blocked = attention.blocked || [];
-  const stalled = attention.stalledInProgress || [];
-  const verification = attention.verificationQueue || [];
+  const blocked = filtered.blocked || [];
+  const stalled = filtered.stalled || [];
+  const verification = filtered.attentionVerification || [];
   const head = el("div", "attention-head");
   head.append(el("h2", "", "Attention"));
-  head.append(el("span", "lane-count", String(d.counts?.attention ?? 0)));
+  head.append(el("span", "lane-count", String(attentionCount ?? 0)));
   strip.append(head);
   if (!blocked.length && !stalled.length && !verification.length) {
     strip.append(el("div", "muted", "Nothing needs attention."));
@@ -761,19 +913,34 @@ function renderBoard() {
   const d = state.dashboard;
   if (!d) return;
   const counts = d.counts || {};
+  const minutes = d.finishedMinutes ?? 30;
+  const filtering = state.statusFilter.length > 0;
+  const filtered = boardFilteredLists(d);
+  const shown = {
+    inProgress: filtering ? filtered.inProgress.length : (counts.inProgress ?? filtered.inProgress.length),
+    queued: filtering ? filtered.queued.length : (counts.queued ?? filtered.queued.length),
+    verificationQueue: filtering ? filtered.verificationQueue.length : (counts.verificationQueue ?? filtered.verificationQueue.length),
+    recentlyFinished: filtering ? filtered.recentlyFinished.length : (counts.recentlyFinished ?? filtered.recentlyFinished.length),
+    attention: filtering
+      ? new Set([...filtered.blocked, ...filtered.stalled, ...filtered.attentionVerification].map((i) => i.id)).size
+      : (counts.attention ?? 0),
+  };
   $("#board-summary").textContent =
-    `${counts.inProgress ?? 0} in progress · ${counts.queued ?? 0} queued · `
-    + `${counts.verificationQueue ?? 0} in verification · ${counts.recentlyFinished ?? 0} finished in ${d.windowDays} days · `
-    + `${counts.attention ?? 0} need attention`;
-  renderLane("cards-in-progress", "count-in-progress", d.inProgress, counts.inProgress, "progress",
-    "Nothing in progress.");
-  renderLane("cards-queued", "count-queued", d.queued, counts.queued, "queued",
-    "No ready work queued.");
-  renderLane("cards-verification", "count-verification", d.verificationQueue, counts.verificationQueue, "verification",
-    "Verification queue is empty.");
-  renderLane("cards-recently-finished", "count-recently-finished", d.recentlyFinished, counts.recentlyFinished, "finished",
-    `Nothing finished in the last ${d.windowDays} days.`);
-  renderAttention(d);
+    `${shown.inProgress} in progress · ${shown.queued} queued · `
+    + `${shown.verificationQueue} in verification · ${shown.recentlyFinished} finished in last ${minutes} min · `
+    + `${shown.attention} need attention`
+    + (filtering ? ` · status filter: ${statusFilterLabel()} (counts match the filter)` : "");
+  const windowLabel = $("#recently-finished-window");
+  if (windowLabel) windowLabel.textContent = `last ${minutes} min`;
+  renderLane("cards-in-progress", "count-in-progress", filtered.inProgress, shown.inProgress, "progress",
+    filtering ? "Nothing in progress matches the status filter." : "Nothing in progress.");
+  renderLane("cards-queued", "count-queued", filtered.queued, shown.queued, "queued",
+    filtering ? "No ready work matches the status filter." : "No ready work queued.");
+  renderLane("cards-verification", "count-verification", filtered.verificationQueue, shown.verificationQueue, "verification",
+    filtering ? "Nothing in the verification queue matches the status filter." : "Verification queue is empty.");
+  renderLane("cards-recently-finished", "count-recently-finished", filtered.recentlyFinished, shown.recentlyFinished, "finished",
+    filtering ? `Nothing finished in the last ${minutes} min matches the status filter.` : `Nothing finished in the last ${minutes} min.`);
+  renderAttention(filtered, shown.attention);
   markSelected();
 }
 
@@ -1087,6 +1254,15 @@ function reconnectWithCursor() {
 
 // ---------- drawer ----------
 
+function renderDrawerDescription(plan) {
+  const node = $("#d-description");
+  if (!node) return;
+  const text = (plan.description || "").trim();
+  node.textContent = text;
+  node.title = text;
+  node.classList.toggle("hidden", !text);
+}
+
 async function openPlan(id, { keepTab = false, quiet = false } = {}) {
   const plan = state.plans.get(id);
   if (!plan) return;
@@ -1096,6 +1272,7 @@ async function openPlan(id, { keepTab = false, quiet = false } = {}) {
   markSelected();
   syncScrim();
   $("#d-name").textContent = plan.name;
+  renderDrawerDescription(plan);
   const repo = state.repos.find((r) => r.id === plan.repositoryId) || {};
   $("#d-meta").textContent = [plan.slug, repo.rootPath || "", STATUS_LABEL[plan.status] || plan.status,
     `v${plan.version}`, `updated ${ago(plan.updated)}`].filter(Boolean).join(" · ");
@@ -1104,11 +1281,20 @@ async function openPlan(id, { keepTab = false, quiet = false } = {}) {
   if (plan.worker) {
     // Spoke-projected plan: the hub store has no row — the projection IS the detail
     // (markdown rides the snapshot), and actions route to the owning spoke server-side.
-    detail = { history: [], dependencies: [] };
+    // R2: still ask GET /plans/{id} for the linked write-ups + history (evidence), falling
+    // back to the projection if the hub cannot answer.
+    detail = { history: [], dependencies: [], writeups: [] };
+    try { detail = await api(`/plans/${id}`); }
+    catch { /* projection is the fallback detail */ }
     if (!quiet) toast(`This plan lives on spoke ${plan.worker} — actions below execute there, attributed to you.`, "info");
+    if (detail) {
+      if (detail.description) { plan.description = detail.description; renderDrawerDescription(plan); }
+      if (detail.progress) plan.progress = detail.progress;
+    }
     $("#d-meta").textContent = [plan.slug, `spoke: ${plan.worker}`, plan.repository || "",
       STATUS_LABEL[plan.status] || plan.status, `updated ${ago(plan.updated)}`].filter(Boolean).join(" · ");
-    $("#d-content").innerHTML = plan.markdown ? renderMarkdown(plan.markdown) : "<p class='muted'>no content in projection</p>";
+    const markdown = detail && detail.content ? detail.content : plan.markdown;
+    $("#d-content").innerHTML = markdown ? renderMarkdown(markdown) : "<p class='muted'>no content in projection</p>";
   } else {
     try {
       [detail] = await Promise.all([api(`/plans/${id}`), (async () => {
@@ -1116,6 +1302,11 @@ async function openPlan(id, { keepTab = false, quiet = false } = {}) {
         const content = await api(`/plans/${id}/content`).catch(() => null);
         $("#d-content").innerHTML = content ? renderMarkdown(content) : "<p class='muted'>no content</p>";
       })()]);
+      if (detail && detail.description && detail.description !== plan.description) {
+        plan.description = detail.description;
+        state.plans.set(id, { ...plan, description: detail.description });
+        renderDrawerDescription(plan);
+      }
     } catch (e) {
       if (!quiet) toast(e.message, "error");
       return;
@@ -1125,6 +1316,7 @@ async function openPlan(id, { keepTab = false, quiet = false } = {}) {
   renderActions(plan, detail);
   $("#d-priority").value = plan.priority ?? 0;
   renderHistory(detail.history || []);
+  renderEvidence(plan, detail);
   renderDeps(detail.dependencies || [], detail);
   showTab(id, state.tab);
 }
@@ -1136,6 +1328,7 @@ function showTab(id, tab) {
   $("#d-content").classList.toggle("hidden", tab !== "content");
   $("#d-history").classList.toggle("hidden", tab !== "history");
   $("#d-messages").classList.toggle("hidden", tab !== "messages");
+  $("#d-evidence").classList.toggle("hidden", tab !== "evidence");
   if (tab === "messages") void renderMessages(id);
 }
 
@@ -1259,9 +1452,7 @@ async function run(fn) {
   }
 }
 
-function renderHistory(history) {
-  const box = $("#d-history");
-  box.innerHTML = "";
+function renderHistoryRows(box, history) {
   if (!history.length) { box.append(el("p", "muted", "No transitions yet.")); return; }
   for (const h of [...history].reverse()) {
     const row = el("div", "hrow");
@@ -1276,6 +1467,59 @@ function renderHistory(history) {
     if (h.separationOfDutiesWarning) row.append(el("div", "sod", "⚠ separation of duties: implemented and verified by the same session"));
     box.append(row);
   }
+}
+
+function renderHistory(history) {
+  const box = $("#d-history");
+  box.innerHTML = "";
+  renderHistoryRows(box, history);
+}
+
+const EVIDENCE_STATUSES = ["implemented", "verifying", "verified", "done"];
+
+// R2 completion evidence: linked write-ups (title/body/How to view + video/summary links),
+// checked-steps summary, and the status-history timeline. Non-terminal plans say so instead.
+function renderEvidence(plan, detail) {
+  const box = $("#d-evidence");
+  box.innerHTML = "";
+  if (!EVIDENCE_STATUSES.includes(plan.status)) {
+    box.append(el("p", "muted", "Not finished yet — evidence appears when the plan is implemented or finished."));
+    return;
+  }
+  const writeups = (detail && detail.writeups) || [];
+  box.append(el("h3", "", "Completion evidence"));
+  const wbox = el("div", "evidence-writeups");
+  if (!writeups.length) {
+    wbox.append(el("p", "muted", "No linked write-up yet. Published write-ups live under What's new."));
+  }
+  for (const w of writeups) {
+    const item = el("div", "evidence-item");
+    item.append(el("div", "evidence-title", w.title || "Feature write-up"));
+    if (w.body) item.append(el("p", "evidence-body", w.body));
+    if (w.howToView) item.append(el("div", "evidence-howto", `How to view: ${w.howToView}`));
+    const links = el("div", "evidence-links");
+    const addLink = (href, text, external = false) => {
+      const link = document.createElement("a");
+      link.href = href;
+      link.textContent = text;
+      if (external) { link.target = "_blank"; link.rel = "noopener"; }
+      links.append(link);
+    };
+    if (w.videoUrl || w.id) addLink(w.videoUrl || `/feature-videos/${encodeURIComponent(w.id)}`, "Watch video", true);
+    if (w.id) addLink(`/summary/${encodeURIComponent(w.id)}`, "Open write-up");
+    addLink("/summary", "What's new");
+    item.append(links);
+    wbox.append(item);
+  }
+  box.append(wbox);
+  const progress = (detail && detail.progress) || plan.progress || {};
+  const total = progress.total ?? 0;
+  const checked = progress.checkedCount ?? 0;
+  box.append(el("div", "evidence-steps", total ? `Steps: ${checked} of ${total} checked` : "Steps: none recorded"));
+  const timeline = el("div", "evidence-timeline");
+  timeline.append(el("div", "evidence-section-title", "Status timeline"));
+  renderHistoryRows(timeline, (detail && detail.history) || []);
+  box.append(timeline);
 }
 
 function renderDeps(deps, detail) {
@@ -1303,9 +1547,10 @@ async function submitPlan(event) {
   event.preventDefault();
   const repo = $("#s-repo").value;
   const name = $("#s-name").value.trim();
+  const description = $("#s-description") ? $("#s-description").value.trim() : "";
   const markdown = $("#s-markdown").value;
   try {
-    const result = await api("/plans", { method: "POST", body: JSON.stringify({ repo, name, markdown }) });
+    const result = await api("/plans", { method: "POST", body: JSON.stringify({ repo, name, description, markdown }) });
     if (result.warnings && result.warnings.length) {
       const box = $("#s-warnings");
       box.innerHTML = "";
@@ -1314,6 +1559,7 @@ async function submitPlan(event) {
     }
     $("#submit-dialog").close();
     $("#s-name").value = "";
+    if ($("#s-description")) $("#s-description").value = "";
     if (result.routed) {
       // Spoke-owned repository: the spoke writes and registers the file; it shows up on
       // the board after the next projection refresh.
@@ -1475,7 +1721,26 @@ $("#repo-filter").addEventListener("change", async (e) => {
   await loadPlans();
 });
 $("#search").addEventListener("input", (e) => { state.search = e.target.value; renderTable(); });
-$("#filter-status").addEventListener("change", (e) => { state.statusFilter = e.target.value; renderTable(); });
+$("#status-filter-btn").addEventListener("click", () => toggleStatusMenu());
+$("#status-filter-menu").addEventListener("change", (e) => {
+  const cb = e.target.closest("input[data-status-option]");
+  if (!cb) return;
+  const next = new Set(state.statusFilter);
+  if (cb.checked) next.add(cb.value);
+  else next.delete(cb.value);
+  setStatusFilter([...next]);
+});
+$("#status-filter-menu").addEventListener("click", (e) => {
+  const preset = e.target.closest("[data-status-preset]");
+  if (!preset) return;
+  if (preset.dataset.statusPreset === "all") setStatusFilter([]);
+  else setStatusFilter(activeStatusSelection(allFilterStatuses()));
+});
+document.addEventListener("click", (e) => {
+  const root = $("#filter-status");
+  if (!root || root.contains(e.target)) return;
+  toggleStatusMenu(false);
+});
 
 // Header click toggles direction on the current key and starts descending on a new one.
 for (const th of document.querySelectorAll("#plans-table thead th[data-sort]")) {
@@ -1538,6 +1803,12 @@ $("#scrim").addEventListener("click", () => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
+  const menu = $("#status-filter-menu");
+  if (menu && !menu.classList.contains("hidden")) {
+    toggleStatusMenu(false);
+    $("#status-filter-btn")?.focus();
+    return;
+  }
   if (!isClosed($("#drawer"))) closeDrawer();
   else if (!isClosed($("#activity-panel"))) setActivity(false);
 });
@@ -1575,6 +1846,8 @@ new ResizeObserver(syncTopbarHeight).observe($("#topbar"));
 (async function init() {
   syncTopbarHeight();
   restoreBuildPanel();
+  restoreStatusFilter();
+  updateStatusFilterButton();
   await loadHealth();
   await loadRepos();
   await loadPlans();

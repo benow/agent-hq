@@ -67,14 +67,14 @@ public class WebUiContractTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         // GET /plans (table rows)
         var plans = await app.Client.GetFromJsonAsync<JsonElement>("/plans");
         var row = plans.EnumerateArray().Single(p => p.GetProperty("id").GetString() == id);
-        foreach (var field in new[] { "name", "slug", "status", "priority", "blocked", "progress", "updated" })
+        foreach (var field in new[] { "name", "slug", "description", "status", "priority", "blocked", "progress", "updated" })
             Assert.True(row.TryGetProperty(field, out _), $"plans[].{field}");
         Assert.True(row.GetProperty("progress").TryGetProperty("checkedCount", out _));
         Assert.True(row.GetProperty("progress").TryGetProperty("total", out _));
 
         // GET /plans/{id} (drawer)
         var detail = await app.GetPlanAsync(id);
-        foreach (var field in new[] { "history", "dependencies", "version", "repositoryId" })
+        foreach (var field in new[] { "description", "history", "dependencies", "writeups", "version", "repositoryId" })
             Assert.True(detail.TryGetProperty(field, out _), $"plan.{field}");
 
         // GET /repositories, /sessions, /health, /events?sinceSeq
@@ -189,14 +189,16 @@ public class WebUiContractTests(AgentHQApp app) : IClassFixture<AgentHQApp>
     {
         var html = await app.Client.GetStringAsync("/index.html");
         var js = await app.Client.GetStringAsync("/app.js");
-        foreach (var tab in new[] { "content", "history", "messages" })
+        foreach (var tab in new[] { "content", "history", "messages", "evidence" })
         {
             Assert.Contains($"data-tab=\"{tab}\"", html);
             Assert.Contains($"d-{tab}", html);
         }
         Assert.Contains("showTab", js);
         Assert.Contains("renderMessages", js);
+        Assert.Contains("renderEvidence", js);
         Assert.Contains("d-messages", js);
+        Assert.Contains("d-evidence", js);
     }
 
     /// <summary>Activity-dashboard V5: the Board view's toggle, lanes, attention strip and
@@ -295,10 +297,11 @@ public class WebUiContractTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         var dash = await app.Client.GetFromJsonAsync<JsonElement>("/dashboard");
         foreach (var field in new[]
                  {
-                     "windowDays", "counts", "inProgress", "queued", "verificationQueue",
-                     "recentlyFinished", "attention", "activeSessions"
+                     "finishedMinutes", "windowDays", "finishedInWindow", "counts", "inProgress",
+                     "queued", "verificationQueue", "recentlyFinished", "attention", "activeSessions"
                  })
             Assert.True(dash.TryGetProperty(field, out _), $"dashboard.{field}");
+        Assert.Equal(30, dash.GetProperty("finishedMinutes").GetInt32());
         Assert.Equal(7, dash.GetProperty("windowDays").GetInt32());
         foreach (var field in new[]
                  {
@@ -313,7 +316,7 @@ public class WebUiContractTests(AgentHQApp app) : IClassFixture<AgentHQApp>
             .Single(i => i.GetProperty("id").GetString() == id);
         foreach (var field in new[]
                  {
-                     "id", "slug", "name", "status", "priority", "blocked", "progress",
+                     "id", "slug", "name", "description", "status", "priority", "blocked", "progress",
                      "sessionLive", "stalled", "version", "createdAt", "updatedAt",
                      "dependencies", "unmetDependencies"
                  })
@@ -328,9 +331,140 @@ public class WebUiContractTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         foreach (var field in new[] { "id", "live", "status" })
             Assert.True(session.TryGetProperty(field, out _), $"dashboard.inProgress[].session.{field}");
 
-        // windowDays is honoured and invalid values are refused.
+        // finishedMinutes is clamped 1..10080; windowDays (legacy) is honoured and invalid values refused.
+        var minutes = await app.Client.GetFromJsonAsync<JsonElement>("/dashboard?finishedMinutes=90");
+        Assert.Equal(90, minutes.GetProperty("finishedMinutes").GetInt32());
         var three = await app.Client.GetFromJsonAsync<JsonElement>("/dashboard?windowDays=3");
         Assert.Equal(3, three.GetProperty("windowDays").GetInt32());
         Assert.Equal(HttpStatusCode.BadRequest, (await app.Client.GetAsync("/dashboard?windowDays=0")).StatusCode);
+    }
+
+    /// <summary>dashboard-evidence-and-filters R1/R2 shell contracts: terse description in the
+    /// table row, board card and drawer header; Evidence tab; What's new topbar link; and the
+    /// recently-finished header naming the 30-minute window and evidence hint.</summary>
+    [Fact]
+    public async Task DescriptionEvidenceAndWhatsNewAreWiredIntoTheShell()
+    {
+        var html = await app.Client.GetStringAsync("/index.html");
+        var js = await app.Client.GetStringAsync("/app.js");
+        Assert.Contains("id=\"d-description\"", html);
+        Assert.Contains("id=\"whats-new\"", html);
+        Assert.Contains("href=\"/summary\"", html);
+        Assert.Contains("data-tab=\"evidence\"", html);
+        Assert.Contains("id=\"d-evidence\"", html);
+        Assert.Contains("id=\"recently-finished-window\"", html);
+        Assert.Contains("Finished work has evidence under its plan", html);
+        Assert.Contains("renderDrawerDescription", js);
+        Assert.Contains("plan-desc", js);
+        Assert.Contains("card-desc", js);
+        Assert.Contains("EVIDENCE_STATUSES", js);
+        Assert.Contains("Not finished yet", js);
+        Assert.Contains("How to view:", js);
+        Assert.Contains("/feature-videos/", js);
+        Assert.Contains("finishedMinutes", js);
+        Assert.Contains("recently-finished-window", js);
+        Assert.Contains("id=\"s-description\"", html);
+        Assert.Contains("s-description", js);
+        var css = await app.Client.GetStringAsync("/ui.css");
+        Assert.Contains(".plan-desc", css);
+        Assert.Contains("text-overflow: ellipsis", css);
+        Assert.Contains(".card-desc", css);
+        Assert.Contains("-webkit-line-clamp: 2", css);
+        Assert.Contains(".drawer-desc", css);
+    }
+
+    /// <summary>dashboard-evidence-and-filters R3: #filter-status is a multi-select checkbox
+    /// popover with All/Active presets, persisted in localStorage; pure helpers are exercised
+    /// in Node when available (source contract always runs).</summary>
+    [Fact]
+    public async Task StatusFilterIsMultiSelectPersistedAndPureMatchingWorks()
+    {
+        var html = await app.Client.GetStringAsync("/index.html");
+        var js = await app.Client.GetStringAsync("/app.js");
+        Assert.DoesNotContain("<select id=\"filter-status\"", html);
+        Assert.Contains("id=\"filter-status\"", html);
+        Assert.Contains("id=\"status-filter-btn\"", html);
+        Assert.Contains("aria-controls=\"status-filter-menu\"", html);
+        Assert.Contains("id=\"status-filter-menu\"", html);
+        Assert.Contains("status-filter-menu", js);
+        Assert.Contains("data-status-preset", js);
+        Assert.Contains("STATUS_FILTER_KEY", js);
+        Assert.Contains("localStorage.getItem(STATUS_FILTER_KEY)", js);
+        Assert.Contains("localStorage.setItem(STATUS_FILTER_KEY", js);
+        Assert.Contains("restoreStatusFilter();", js);
+        Assert.Contains("activeStatusSelection", js);
+        Assert.Contains("statusFilterMatches", js);
+        Assert.Contains("parseStatusFilter", js);
+        Assert.Contains("serializeStatusFilter", js);
+        Assert.Contains("statusFilterMatches(p.status, state.statusFilter)", js);
+        Assert.Contains("boardFilteredLists", js);
+        Assert.Contains("Escape", js);
+
+        var start = js.IndexOf("// STATUS_FILTER_HELPERS_BEGIN", StringComparison.Ordinal);
+        var end = js.IndexOf("// STATUS_FILTER_HELPERS_END", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start, "pure status-filter helpers block must be marked in app.js");
+        var helpers = js[(start + "// STATUS_FILTER_HELPERS_BEGIN".Length)..end];
+        var script = helpers + """
+
+            const assert = require("assert");
+            const lifecycle = ["submitted","refining","in_review","implementing","implemented","verifying","verified","done","deferred","abandoned","fixing"];
+            // empty selection behaves as All
+            assert.strictEqual(statusFilterMatches("submitted", []), true);
+            assert.strictEqual(statusFilterMatches("done", []), true);
+            // active preset = all except done/abandoned/deferred/cancelled (case-insensitive)
+            assert.deepStrictEqual(activeStatusSelection(lifecycle),
+              ["submitted","refining","in_review","implementing","implemented","verifying","verified","fixing"]);
+            assert.deepStrictEqual(activeStatusSelection(["DONE","Cancelled","in_review","unknown"]), ["in_review","unknown"]);
+            // multi-select matching (AND with other filters is the caller's visiblePlans chain)
+            assert.strictEqual(statusFilterMatches("done", ["done","verified"]), true);
+            assert.strictEqual(statusFilterMatches("implemented", ["done","verified"]), false);
+            assert.strictEqual(statusFilterMatches("in_review", ["in_review"]), true);
+            // unknown status stays selectable
+            assert.strictEqual(statusFilterMatches("weird_future_status", ["weird_future_status"]), true);
+            // persistence parsing: default All, round-trip, corrupt value falls back to All
+            assert.deepStrictEqual(parseStatusFilter(null), []);
+            assert.deepStrictEqual(parseStatusFilter(""), []);
+            assert.deepStrictEqual(parseStatusFilter("not-json"), []);
+            assert.deepStrictEqual(parseStatusFilter(JSON.stringify(["done","done","verified"])), ["done","verified"]);
+            assert.deepStrictEqual(parseStatusFilter(serializeStatusFilter(["done","in_review"])), ["done","in_review"]);
+            assert.strictEqual(serializeStatusFilter([]), "[]");
+            console.log("ok");
+            """;
+        var result = await RunNodeAsync(script);
+        if (result is null)
+        {
+            // Node absent: the source contract above still pins the helpers' presence.
+            Assert.Contains("ACTIVE_EXCLUDED_STATUSES", helpers);
+            return;
+        }
+        Assert.True(result.Value.Code == 0,
+            $"node status-filter helper assertions failed: {result.Value.Out}\n{result.Value.Err}");
+        Assert.Contains("ok", result.Value.Out);
+    }
+
+    private static async Task<(int Code, string Out, string Err)?> RunNodeAsync(string script)
+    {
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("node")
+            {
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            using var proc = System.Diagnostics.Process.Start(psi);
+            if (proc is null) return null;
+            await proc.StandardInput.WriteAsync(script);
+            proc.StandardInput.Close();
+            var stdout = await proc.StandardOutput.ReadToEndAsync();
+            var stderr = await proc.StandardError.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+            return (proc.ExitCode, stdout, stderr);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
     }
 }

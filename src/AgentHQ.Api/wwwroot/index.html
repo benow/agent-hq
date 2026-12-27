@@ -23,6 +23,7 @@
       <span class="seq" id="conn-seq">seq 0</span>
     </div>
     <div class="spacer"></div>
+    <a id="whats-new" class="btn whats-new" href="/summary" title="What's new — published feature write-ups and demos">What's new</a>
     <button id="btn-activity" class="btn" aria-expanded="false" aria-controls="activity-panel">
       Activity <span id="activity-count" class="count-badge hidden">0</span>
     </button>
@@ -39,21 +40,10 @@
           <button id="btn-view-table" class="chip active" type="button" aria-pressed="true">Table</button>
           <button id="btn-view-board" class="chip" type="button" aria-pressed="false">Board</button>
         </div>
-        <select id="filter-status" class="table-only" aria-label="Filter by status">
-          <option value="">All statuses</option>
-          <option value="__queue_implemented">Verification queue</option>
-          <option value="fixing">Fixing (rework)</option>
-          <option value="submitted">Submitted</option>
-          <option value="refining">Refining</option>
-          <option value="in_review">In review</option>
-          <option value="implementing">Implementing</option>
-          <option value="implemented">Implemented</option>
-          <option value="verifying">Verifying</option>
-          <option value="verified">Verified</option>
-          <option value="done">Done</option>
-          <option value="deferred">Deferred</option>
-          <option value="abandoned">Abandoned</option>
-        </select>
+        <div id="filter-status" class="status-filter">
+          <button id="status-filter-btn" class="chip" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="status-filter-menu">Status: <span id="status-filter-label">All</span></button>
+          <div id="status-filter-menu" class="status-filter-menu hidden" role="group" aria-label="Filter by status"></div>
+        </div>
         <button class="chip table-only" data-filter="ready">Ready</button>
         <button class="chip table-only" data-filter="blocked">Blocked</button>
         <button class="chip table-only" data-filter="__now" title="Moving (implementing/verifying/fixing/in review), blocked, or touched in the last 7 days — done and verified never count">Now</button>
@@ -97,7 +87,10 @@
             <div class="lane-cards" id="cards-verification"></div>
           </section>
           <section class="lane" id="lane-recently-finished" data-lane="recently-finished" aria-label="Recently finished">
-            <header class="lane-head"><h2>Recently finished <span class="lane-count" id="count-recently-finished">0</span></h2></header>
+            <header class="lane-head lane-head-stack">
+              <h2><span id="recently-finished-title">Recently finished</span> · <span id="recently-finished-window">last 30 min</span> · <span class="lane-count" id="count-recently-finished">0</span></h2>
+              <p class="lane-hint muted">Finished work has evidence under its plan — open a card and see its Evidence tab.</p>
+            </header>
             <div class="lane-cards" id="cards-recently-finished"></div>
           </section>
         </div>
@@ -158,6 +151,7 @@
     <div class="drawer-head">
       <div>
         <h2 id="d-name"></h2>
+        <div id="d-description" class="drawer-desc hidden"></div>
         <div class="muted" id="d-meta"></div>
       </div>
       <button id="btn-close-drawer" class="btn icon" aria-label="Close">✕</button>
@@ -168,9 +162,11 @@
           <button class="tab active" data-tab="content">Plan</button>
           <button class="tab" data-tab="history">History</button>
           <button class="tab" data-tab="messages">Messages</button>
+          <button class="tab" data-tab="evidence">Evidence</button>
         </div>
         <article id="d-content" class="markdown"></article>
         <div id="d-history" class="history hidden"></div>
+        <div id="d-evidence" class="history evidence hidden"></div>
         <div id="d-messages" class="history hidden">
           <div id="messages-thread"></div>
           <form id="message-form">
@@ -204,6 +200,9 @@
       </label>
       <label>Name
         <input id="s-name" name="name" required maxlength="120" placeholder="Short, verb-first">
+      </label>
+      <label>Description (optional, ≤240 chars — derived from the plan when empty)
+        <input id="s-description" name="description" maxlength="240" placeholder="One line: what this task is">
       </label>
       <label>Markdown
         <textarea id="s-markdown" name="markdown" rows="14" spellcheck="false"></textarea>

@@ -31,22 +31,27 @@ returns through `/login?next=` to the original same-origin path and query.
 
 ## The plans table
 
-One row per plan: name and slug, status, blocked badge with reason, step progress,
-priority, the session of record, and when it last changed.
+One row per plan: name and slug, its terse **description** (one-line ellipsis, full text in the
+row's `title`), status, blocked badge with reason, step progress, priority, the session of
+record, and when it last changed. The description is explicit when the submitter supplied one,
+otherwise derived deterministically from the plan's Summary / Decision / Goal section (never an
+AI summary).
 
 Every column header sorts (click again to reverse). Filters combine freely:
 
 | Control | What it does |
 |---|---|
-| Status dropdown | Any lifecycle state, plus *Verification queue* (`implemented`) and *Fixing (rework)* |
+| Status menu | Multi-select checkbox popover in lifecycle order (submitted … fixing) with **All** and **Active** shortcuts. Active = every status except `done`, `abandoned`, `deferred`, `cancelled`; selecting nothing behaves as All. State persists in `localStorage` (`agenthq.statusFilter`) and applies to both Table and Board. Any unknown status returned by the server appears under *Other* so no row is silently dropped |
 | **Ready** chip | `in_review`, not blocked, every dependency `verified` or `done` — the same set `GET /plans?ready=true` returns |
 | **Blocked** chip | The needs-attention queue (`?blocked=true`) |
 | **Now** chip | Moving (`implementing`/`verifying`/`fixing`/`in_review`), blocked, or touched within the last 7 days — `done` and `verified` never count, however recently they changed. One rule, server-side (`GET /plans?now=true`, `PlanNow.IsNow` in Core); the chip asks the server rather than re-deriving |
 | Repository | Narrow to one registered repository |
 | Search | Text match over the loaded rows |
 
-Chips toggle off when clicked again. Sorting is client-side on the loaded rows, because the list
-is small and already complete.
+Chips toggle off when clicked again. All filters compose with AND (status AND Ready/Blocked/Now
+AND repository AND search). Sorting is client-side on the loaded rows, because the list is small
+and already complete. The status filter also applies on the Board view; Ready/Blocked/Now,
+repository and search remain Table controls.
 
 The table follows the event stream, so a plan that changes in another tab, by an agent, or by a
 `/plan` command updates in place without a refresh.
@@ -69,14 +74,18 @@ The board renders the server's buckets directly; it never re-derives readiness o
   ordering lever; `created_at` ascending breaks ties.
 - **Verification** — `implemented` cards with the claiming session (`implemented by …`) and
   how long they have been waiting.
-- **Recently finished** — `verified`/`done` cards with their `finishedAt` in the window
-  (7 days; `windowDays` is server-side, a `?windowDays=` query on `/dashboard`).
+- **Recently finished** — `verified`/`done` cards with their `finishedAt` inside the rolling
+  **last 30 minutes** (`finishedMinutes`, default 30; `GET /dashboard?finishedMinutes=`). The lane
+  header states the window and count, and the hint says finished work has evidence under its
+  plan. The Table keeps the full history.
 - **Attention strip** above the lanes — blocked plans with their reason and unmet blockers,
   stalled in-progress plans, and the verification queue repeated so it is flagged separately.
 
-Each card is a button (click or Enter/Space) that opens the existing plan fly-out, so every
-action still goes through the same state machine. A short summary line above the strip shows the
-bucket totals and window.
+Each card carries the plan's terse description (clamped to at most two lines) and is a button
+(click or Enter/Space) that opens the existing plan fly-out, so every action still goes through
+the same state machine. A short summary line above the strip shows the bucket totals and the
+finished window; with a status filter active it says the counts match the filter. The status
+filter applies to the Board lanes and Attention strip as well as the Table.
 
 Live updates ride the existing `/events` stream: `plan.updated` patches the card's progress and
 version in place from the payload, while structural events (`plan.created`,
@@ -88,10 +97,14 @@ table.
 
 ## The plan fly-out
 
-Clicking a row opens a fly-out. The main area has two tabs — **Plan**, the rendered markdown with
-its Steps checkboxes and Status Log, so the evidence is readable without leaving the page, and
-**History**, every transition with actor, command, git head, note, and a visible
-separation-of-duties warning where one applies. The side panel holds the actions legal from the
+Clicking a row opens a fly-out. Its header shows the plan name with the terse description
+underneath. The main area has four tabs — **Plan**, the rendered markdown with its Steps
+checkboxes and Status Log; **History**, every transition with actor, command, git head, note,
+and a visible separation-of-duties warning where one applies; **Messages**, the plan-anchored
+thread; and **Evidence**, completion evidence for implemented/verifying/verified/done plans:
+linked feature write-ups (title, body, the **How to view** line, and links to
+`/feature-videos/{id}`, the write-up, and `/summary`), the checked-steps summary, and the
+status-history timeline. Non-terminal plans show a one-line "Not finished yet". The side panel holds the actions legal from the
 current state, the blocked state and its reason, the priority control, the dependencies, and any
 warnings the last action returned.
 
@@ -151,6 +164,12 @@ markdown. The dialog names the convention sections, and the response's soft-vali
 **Repositories** lists what is registered and registers a new directory by absolute path.
 Registering a directory starts its plans watcher immediately, so plans written there by hand are
 found as well as ones submitted through the API.
+
+## What's new
+
+The top bar links **What's new** to `/summary`, the published feature write-up digest (see
+[Feature summary](feature-summary.md)). A finished plan's **Evidence** tab carries the same
+write-up title/body/how-to-view and the video link directly beside its history and steps.
 
 ## Health and connection indicators
 
