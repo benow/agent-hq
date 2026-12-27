@@ -171,3 +171,66 @@ reader-role change.
   are numbered, and rebases onto their commits. Do not implement concurrently with them.
 - Do not modify the lifecycle states, the write gate, or the reader role. Everything is
   additive metadata and read-only reporting.
+
+## Status Log
+
+- 2026-12-27 — **implemented (worker `plan-report-metadata`)** on branch
+  `zcode/plan-report-metadata`, base `f361ac6` (main after Plans A and B), commit `f20b363`
+  (+ this Status Log commit). All R1–R7 implemented; no push/merge/archive/hub transition.
+
+  **What landed**
+  - **R1 title:** `PlanDocument.Title` first H1 outside fences (≤200 trim), fallback Name;
+    `plans.title`/`worker_plans.title` (SQLite `0016_PlanReportMetadata`, PG
+    `0014_PlanReportMetadata`); exposed in REST/MCP list/detail/overview/dashboard; UI cards,
+    rows and drawer show `title || name` with slug still secondary; startup/re-index backfill.
+  - **R2 summary/userImpact:** author-written `Summary:` (≤240) / `User impact:` (≤400) header
+    lines parsed deterministically; summary fallback reuses the R1 description extraction
+    (old rows backfilled, explicit never overwritten); userImpact has no fallback. Exposed in
+    list/detail/overview/read_plan/digest. MCP `set_plan_metadata` + REST
+    `PATCH /plans/{id}/metadata` (spoke-routed, history `metadata` + `plan.metadata_changed`,
+    who/when/harness); over-length/invalid refused (never truncated). Merge rule: doc parse
+    updates only declared fields; explicit undeclared writes survive. `/plan:start` and
+    `/plan:done` templates (v4) + docs tell authors to write/refresh these.
+  - **R3 relationships/origin:** `Depends on:` header or `## Dependencies` bullet list populates
+    existing `plan_dependencies`; `unblocks` derived inverse; `plan_supersessions` table for
+    `supersedes`/`supersededBy`; `origin`; unresolved slugs return warnings (never silently
+    dropped) and are not stored. All exposed as `{id, slug, status}` on list/detail/overview/
+    digest and projected through spoke snapshots (`worker_plans` JSON relation lists).
+  - **R4 blocked/waiting:** `plans.waiting_on` (`andy|agent|external`, case-insensitive,
+    invalid refused); `blockedReason` exposed in get_overview + list_plans + REST overview/list;
+    MCP `set_plan_blocked` and REST `PATCH status {blocked, blockedReason, waitingOn}`; overview
+    `waitingOn` counts by who; unblocking clears blockedReason + waitingOn (documented); block/
+    unblock now record history rows too; existing blocked data preserved.
+  - **R5 done facts:** `landedSha`, `deployedSha`, `deployRunId`, `verifiedBy`, `verifiedAt`,
+    `doneAt` columns + projection; supplied on `update_plan_status` / `PATCH status`, MCP
+    `record_plan_outcome`, REST `POST /plans/{id}/outcome` (same state machine when status given);
+    never inferred; done-only fields require done; leaving terminal clears terminal-only facts.
+  - **R6 event shape/harness/bulk:** event payloads enriched with `seq`/`at`/`type` at append
+    (both stores + spoke merge); transition/blocked/unblocked events carry `fromStatus`,
+    `toStatus`, `actor`, `actorType`, `actorSessionId`, `actorHarness`, one-line `note`;
+    explicit optional `harness` on write tools (omitted = `unknown`, never guessed); history
+    rows + worker_history carry `actor_harness`; reconcile abandons/mark-done and
+    `close_archived_plan` emit `plan.bulk_status_changed` (`bulk:true`), supersession emits
+    `plan.superseded` (`bulk:true`), metadata/outcome emit `plan.metadata_changed` /
+    `plan.outcome_recorded`; UI event `describe()` labels housekeeping.
+  - **R7 `get_daily_digest(since, until)`:** read-only MCP tool in `ReaderMcpCatalog.ReadTools`;
+    half-open `[since, until)`, `since < until`, max 31 days; ordered `(at, slug, seq)`; inline
+    title/slug/status/summary/userImpact/relationships/origin/blockedReason/waitingOn/done facts
+    and transition (no markdown); `housekeeping: true` for bulk/supersede; reader-role call test.
+  - **Docs/tests:** `docs/features/{mcp,api,events,plan-lifecycle,plan-workflow}.md` +
+    feature `AGENTS.md` files updated; new `PlanReportMetadataTests` (11 pure/host tests) and
+    updated block-history, reconcile bulk-event, reader tool-list, MCP tool-list tests.
+
+  **Tests:** `scripts/test.sh` full suite **488 passed, 0 failed, 4 skipped of 492** (final
+  run after all edits; skipped are the env-gated LiveSmokeTests). Two intermediate full runs hit
+  known parallel timing flakes (`SiblingReindexTests.Stale_Hash...` twice,
+  `RegistrationGapTests.SlugCollision...` / `WatcherAdoptsFileUnderDoneDirectoryAsDone`);
+  each class passed isolated (9/9 together; registration gap 8/8) and the final full run was
+  green. `node --check src/AgentHQ.Api/wwwroot/app.js` clean.
+
+  **Not done by implementation worker (lead-owned):** no push/merge/deploy, no hub status
+  change; live proof after landing (MCP `get_overview`/`list_plans`/`get_daily_digest`, external
+  reader door probe, browser DOM+screenshot) and feature write-up/recording send remain
+  lead-owned. `nastv-hq-close.sh` lives in the NASTV repo (not touched from this worktree);
+  its caller contract for done facts is documented in `docs/features/plan-lifecycle.md` and
+  `/plan:done`. No lifecycle state, write-gate, or reader-role semantics changed.
