@@ -1210,6 +1210,15 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
         Assert.Equal(JsonValueKind.Array, plainItem.GetProperty("writeups").ValueKind);
         Assert.Empty(plainItem.GetProperty("writeups").EnumerateArray());
 
+        // An unpublished step-by-step write-up carries its evidence text but no dead
+        // summary/video URLs (unpublished items are not on the summary page).
+        var stepByStep = await writeups.RecordAsync("Step-by-step title", "Explains the steps.",
+            "andy", planId: withoutId, howToView: "Do the first step, then the second.");
+        Assert.Null(stepByStep.PublishedAt);
+        var unpublished = (await writeups.ListByPlanAsync(withoutId)).Single();
+        Assert.Equal(stepByStep.Id, unpublished.Id);
+        Assert.Null(unpublished.PublishedAt);
+
         // Existing write-up view fields stay relative (UI contract unchanged).
         var views = await writeups.ListByPlanAsync(withId);
         var view = views.Single(v => v.Id == recorded.Id);

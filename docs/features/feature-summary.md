@@ -39,7 +39,7 @@ over-long howToView refused).
 Completion evidence: a write-up linked to a plan (via `planId`) appears in that plan's
 **Evidence** drawer tab (title, body, How to view, video/summary links, checked steps and status
 timeline) and inline in `get_daily_digest` report items as `writeups` (`id`, `title`,
-`howToView`, absolute `videoUrl`/`summaryUrl` on the configured public origin, `publishedAt`,
+`howToView`, absolute `videoUrl`/`summaryUrl` on the configured public origin when published (null for unpublished step-by-step evidence), `publishedAt`,
 `publishedDate`), so a daily report cites recorded evidence without a `read_plan` per plan. Existing write-ups are backfilled to a plan at hub startup only when the title/body
 clearly names exactly one plan (exact slug/name, or a keyword unique among plans); ambiguous or
 unmatched write-ups are logged and left unlinked. The `/summary` page also renders the

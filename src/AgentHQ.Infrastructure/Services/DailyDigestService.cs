@@ -10,7 +10,7 @@ public sealed record DailyDigestTransition(
     bool Housekeeping);
 
 public sealed record DailyDigestWriteup(
-    string Id, string Title, string? HowToView, string? VideoUrl, string SummaryUrl,
+    string Id, string Title, string? HowToView, string? VideoUrl, string? SummaryUrl,
     long? PublishedAt, string? PublishedDate);
 
 public sealed record DailyDigestItem(PlanView? Plan, string PlanId, string Slug,
@@ -137,8 +137,10 @@ public sealed class DailyDigestService
         view.Id,
         view.Title,
         view.HowToView,
-        view.VideoUrl is null ? null : _writeups.AbsoluteMediaUrl(view.Id),
-        _writeups.SummaryItemUrl(view.Id),
+        // Only a published write-up has a viewable summary page/video; unpublished
+        // step-by-step evidence carries its text and how-to-view with no dead links.
+        view.PublishedAt is not null && view.VideoUrl is not null ? _writeups.AbsoluteMediaUrl(view.Id) : null,
+        view.PublishedAt is not null ? _writeups.SummaryItemUrl(view.Id) : null,
         view.PublishedAt,
         view.PublishedDate);
 

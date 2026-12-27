@@ -510,7 +510,7 @@ one plan for its Evidence tab. `PATCH /api/feature-writeups/{id}/link` (same aut
 `feature_writeup_link`) links an existing write-up and/or sets `howToView` — empty/omitted `planId`
 keeps an existing link, `howToView=""` clears it, unknown plan `422`, missing id `404`. The MCP
 `get_daily_digest` report items carry the plan's linked write-ups inline (id, title, `howToView`,
-absolute `videoUrl` and `summaryUrl` built from `FeatureWriteupOptions.PublicOrigin`); the REST
+absolute `videoUrl` and `summaryUrl` built from `FeatureWriteupOptions.PublicOrigin` for published write-ups, null for unpublished step-by-step evidence); the REST
 write-up views keep their relative `videoUrl`. Full contract: [Feature summary](feature-summary.md).
 
 ## Web UI
