@@ -1162,6 +1162,61 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
     }
 
     [Fact]
+    public async Task Daily_Digest_Includes_Linked_Writeups_With_Absolute_Urls()
+    {
+        var (repoId, _) = await app.NewRepoAsync();
+        var withEvidence = await SubmitAsync(repoId, "digest evidence plan", HeaderMarkdown());
+        var noEvidence = await SubmitAsync(repoId, "digest no evidence", HeaderMarkdown());
+        var withId = withEvidence.GetProperty("id").GetString()!;
+        var withoutId = noEvidence.GetProperty("id").GetString()!;
+
+        var writeups = app.Get<FeatureWriteupService>();
+        var origin = writeups.Options.PublicOrigin.TrimEnd('/');
+        var recorded = await writeups.RecordAsync("Digest evidence title", "Shows the recorded demo.",
+            "andy", planId: withId, howToView: "Open the summary link and play the video.");
+        await writeups.AttachVideoAsync(recorded.Id,
+            new MemoryStream(new byte[] { 0, 1, 2, 3, 4, 5, 6, 7 }), "video/mp4");
+        var (published, _) = await writeups.PublishAsync(recorded.Id);
+        Assert.NotNull(published.PublishedAt);
+
+        var since = DateTimeOffset.UtcNow.AddSeconds(-2);
+        await MoveAsync(withId, "start");
+        await MoveAsync(withoutId, "start");
+        var until = DateTimeOffset.UtcNow.AddSeconds(2);
+
+        await using var client = await ConnectMcpAsync();
+        using var doc = JsonDocument.Parse(McpText(await client.CallToolAsync("get_daily_digest",
+            new Dictionary<string, object?>
+            {
+                ["since"] = since.ToString("O"), ["until"] = until.ToString("O")
+            })));
+        var items = doc.RootElement.GetProperty("items").EnumerateArray().ToList();
+        var evidenceItem = items.First(i => i.GetProperty("planId").GetString() == withId);
+        var plainItem = items.First(i => i.GetProperty("planId").GetString() == withoutId);
+
+        var linked = evidenceItem.GetProperty("writeups").EnumerateArray().Single();
+        Assert.Equal(recorded.Id, linked.GetProperty("id").GetString());
+        Assert.Equal("Digest evidence title", linked.GetProperty("title").GetString());
+        Assert.Equal("Open the summary link and play the video.", linked.GetProperty("howToView").GetString());
+        Assert.Equal($"{origin}/feature-videos/{recorded.Id}", linked.GetProperty("videoUrl").GetString());
+        Assert.Equal($"{origin}/summary/{recorded.Id}", linked.GetProperty("summaryUrl").GetString());
+        Assert.Equal(published.PublishedAt!.Value, linked.GetProperty("publishedAt").GetInt64());
+        Assert.Equal(FeatureWriteupService.ToReginaDate(published.PublishedAt!.Value).ToString("yyyy-MM-dd"),
+            linked.GetProperty("publishedDate").GetString());
+        Assert.StartsWith("http", linked.GetProperty("videoUrl").GetString());
+        Assert.StartsWith("http", linked.GetProperty("summaryUrl").GetString());
+
+        // A plan with no linked write-up still carries the field as an empty array.
+        Assert.Equal(JsonValueKind.Array, plainItem.GetProperty("writeups").ValueKind);
+        Assert.Empty(plainItem.GetProperty("writeups").EnumerateArray());
+
+        // Existing write-up view fields stay relative (UI contract unchanged).
+        var views = await writeups.ListByPlanAsync(withId);
+        var view = views.Single(v => v.Id == recorded.Id);
+        Assert.Equal($"/feature-videos/{recorded.Id}", view.VideoUrl);
+    }
+
+    [Fact]
     public async Task Local_Submit_Created_Event_And_Response_Carry_Doc_Metadata_Warnings()
     {
         var (repoId, _) = await app.NewRepoAsync();

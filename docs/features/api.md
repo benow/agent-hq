@@ -286,7 +286,10 @@ the first time.
 ```
 
 Closes a plan whose file is already under `docs/plans/done/` or `docs/plans/archive/`:
-re-points the registration at that copy and marks `done`. Optional outcome facts
+re-points the registration at that copy and marks `done`. For rows that are inactive before
+done (`submitted`/`refining`/`in_review`/`deferred`) or already `done` (re-point); active work
+including `verified` is refused, so a verified plan closes through `update_plan_status` /
+`record_plan_outcome` with status `done` after archiving. Optional outcome facts
 (`landedSha`, `deployedSha`, `deployRunId`, `verifiedBy`, `verifiedAt`, `doneAt`) are
 persisted on the `done` transition with the same semantics as `PATCH /plans/{id}/status` /
 `POST /plans/{id}/outcome`: omitted is not inferred, `doneAt` defaults to now on entering
@@ -505,8 +508,10 @@ hub or spoke-projected plan; `422` otherwise) and `howToView` (≤ 400 chars); l
 carry both fields, and `GET /api/feature-writeups/plan/{planId}` returns the write-ups linked to
 one plan for its Evidence tab. `PATCH /api/feature-writeups/{id}/link` (same auth as POST; MCP
 `feature_writeup_link`) links an existing write-up and/or sets `howToView` — empty/omitted `planId`
-keeps an existing link, `howToView=""` clears it, unknown plan `422`, missing id `404`. Full
-contract: [Feature summary](feature-summary.md).
+keeps an existing link, `howToView=""` clears it, unknown plan `422`, missing id `404`. The MCP
+`get_daily_digest` report items carry the plan's linked write-ups inline (id, title, `howToView`,
+absolute `videoUrl` and `summaryUrl` built from `FeatureWriteupOptions.PublicOrigin`); the REST
+write-up views keep their relative `videoUrl`. Full contract: [Feature summary](feature-summary.md).
 
 ## Web UI
 

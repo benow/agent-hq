@@ -390,9 +390,11 @@ planner actions through `PlanService` — never raw `SetStatusAsync`/`RepointAsy
   built by `SpokeSnapshotBuilder`). `SpokeForwarder` executes routed metadata/outcome/blocked
   commands through the same `PlanService` methods.
 - `DailyDigestService` is read-only over `IEventStore.ReadRangeAsync([from,to))` + FleetService
-  views; order `(at, slug, seq)`; housekeeping marks `plan.bulk_status_changed`,
+  views + linked write-ups (`FeatureWriteupService.ListByPlanAsync`, cached per unique plan id);
+  order `(at, slug, seq)`; housekeeping marks `plan.bulk_status_changed`,
   `plan.superseded`, priority-only `plan.reconciled` (included and marked, not dropped); order
-  `(at, slug, seq)`.
+  `(at, slug, seq)`. Digest write-ups carry absolute `videoUrl`/`summaryUrl` from
+  `FeatureWriteupOptions.PublicOrigin`; existing `FeatureWriteupView` fields stay relative.
 - `plan_supersessions` edge direction is `(plan_id = superseder, supersedes_plan_id = the
   superseded)`. `ReplaceSupersededByAsync(planId, supersederIds)` inserts `id -> planId` (the
   old code inserted `planId -> id`, so `supersededBy` read back empty); fixed in both stores.
@@ -409,6 +411,7 @@ planner actions through `PlanService` — never raw `SetStatusAsync`/`RepointAsy
   → `ApplyCommandAsync(..., note:)`, where `command.ReasonTail ?? note` feeds
   `RecordTransitionAsync` (reason-taking commands keep their tail; hook-fed prompts unchanged).
   Routed submits preflight `PlanDocumentMetadataService.PreflightDocumentWarnings` against
-  fleet-known plan ids/slugs (hub rows + spoke projections) and return `warnings`; the spoke's
-  `plan.created` event now carries `warnings` (metadata/soft-validation/relationship) alongside
-  `slugWarning`.
+  fleet-known plan ids/slugs (hub rows + spoke projections + queued `worker_commands` submits
+  for the same worker/repository, parsed for the explicit slug or `PlanSlug.Derive(name)` with
+  the collision suffix) and return `warnings`; the spoke's `plan.created` event now carries
+  `warnings` (metadata/soft-validation/relationship) alongside `slugWarning`.

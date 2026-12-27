@@ -421,7 +421,7 @@ public static class AgentHqTools
         };
     }
 
-    [McpServerTool, Description("Read-only daily report feed (plan-report-metadata): the plans that changed status in the half-open window [since, until), with title, slug, status, summary, userImpact, origin, blockedReason, waitingOn, dependsOn/unblocks/supersedes/supersededBy, and done-state facts inline (no full markdown), plus the transition (fromStatus→toStatus, at, actor, actorHarness, note). Bulk/reconcile/archive and supersede housekeeping is marked housekeeping=true so a report can separate it from a real day's work. since and until are ISO-8601 timestamps or numeric strings of epoch milliseconds (a JSON number is not a string parameter); since must be before until and the range is at most 31 days. Ordered deterministically by time, then slug. Read-only; reader role allowed.")]
+    [McpServerTool, Description("Read-only daily report feed (plan-report-metadata): the plans that changed status in the half-open window [since, until), with title, slug, status, summary, userImpact, origin, blockedReason, waitingOn, dependsOn/unblocks/supersedes/supersededBy, and done-state facts inline (no full markdown), plus the transition (fromStatus→toStatus, at, actor, actorHarness, note) and the plan's linked completion write-ups inline as writeups [{id, title, howToView, videoUrl, summaryUrl, publishedAt, publishedDate}] (empty array when none; videoUrl/summaryUrl are absolute URLs built from the configured public origin so the report can cite recorded evidence without a read_plan per plan). Bulk/reconcile/archive and supersede housekeeping is marked housekeeping=true so a report can separate it from a real day's work. since and until are ISO-8601 timestamps or numeric strings of epoch milliseconds (a JSON number is not a string parameter); since must be before until and the range is at most 31 days. Ordered deterministically by time, then slug. Read-only; reader role allowed.")]
     public static async Task<object> GetDailyDigest(string since, string until, DailyDigestService digest)
     {
         if (!TryParseTimeString(since, out var sinceValue) || sinceValue is null)
@@ -461,6 +461,12 @@ public static class AgentHqTools
                     landedSha = p?.LandedSha, deployedSha = p?.DeployedSha,
                     deployRunId = p?.DeployRunId, verifiedBy = p?.VerifiedBy,
                     verifiedAt = p?.VerifiedAt, doneAt = p?.DoneAt,
+                    writeups = i.Writeups.Select(w => new
+                    {
+                        id = w.Id, title = w.Title, howToView = w.HowToView,
+                        videoUrl = w.VideoUrl, summaryUrl = w.SummaryUrl,
+                        publishedAt = w.PublishedAt, publishedDate = w.PublishedDate
+                    }).ToList(),
                     housekeeping = i.Transition.Housekeeping,
                     transition = new
                     {
@@ -475,7 +481,7 @@ public static class AgentHqTools
         };
     }
 
-    [McpServerTool, Description("Close a plan whose file is already archived. Marks done only when the plan file is under docs/plans/done/ or docs/plans/archive/, and re-points the registration at that copy. Refuses a live (unarchived) file, active work, abandoned rows, and a path another plan already holds. archivedPath = \"\" discovers done/<basename> then a unique archive/ match; pass a path when several copies exist. Optional outcome facts recorded on the done transition (same semantics as update_plan_status): landedSha (merged), deployedSha/deployRunId (live), verifiedBy/verifiedAt, doneAt — omitted/null means not inferred; doneAt defaults to now on entering done. Optional harness records the actor harness explicitly (omitted = unknown). sessionId/by/note use \"\" for not supplied. Hub-local plans apply immediately; spoke-projected plans are routed to the owning spoke and return routed=true. This is the submitted-to-done edge for files already in the archive; update_plan_status still follows the lifecycle and cannot jump submitted → done.")]
+    [McpServerTool, Description("Close a plan whose file is already archived. Marks done only when the plan file is under docs/plans/done/ or docs/plans/archive/, and re-points the registration at that copy. For rows that are inactive before done (submitted, refining, in_review, deferred) or already done (re-point), and it refuses a live (unarchived) file, abandoned rows, a path another plan already holds, and active work — implementing, implemented, verifying, fixing, and verified. A verified plan closes through the normal lifecycle instead: update_plan_status with status done (or record_plan_outcome with status done) after the file is archived. archivedPath = \"\" discovers done/<basename> then a unique archive/ match; pass a path when several copies exist. Optional outcome facts recorded on the done transition (same semantics as update_plan_status): landedSha (merged), deployedSha/deployRunId (live), verifiedBy/verifiedAt, doneAt — omitted/null means not inferred; doneAt defaults to now on entering done. Optional harness records the actor harness explicitly (omitted = unknown). sessionId/by/note use \"\" for not supplied. Hub-local plans apply immediately; spoke-projected plans are routed to the owning spoke and return routed=true. This is the inactive-before-done edge for files already in the archive; update_plan_status still follows the lifecycle and cannot jump submitted → done.")]
     public static async Task<object> CloseArchivedPlan(string planId, string archivedPath,
         string sessionId, string by, string note, FleetService fleet,
         Microsoft.AspNetCore.Http.IHttpContextAccessor accessor,

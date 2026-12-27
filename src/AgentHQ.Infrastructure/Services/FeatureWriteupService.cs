@@ -287,6 +287,15 @@ public sealed class FeatureWriteupService
 
     public string MediaUrl(string id) => $"/feature-videos/{FeatureVideoStore.SafeId(id)}";
 
+    /// <summary>Absolute playback URL for reports/digests (existing view fields keep the
+    /// relative same-origin path; callers outside the browser need a usable URL).</summary>
+    public string AbsoluteMediaUrl(string id) =>
+        $"{_options.PublicOrigin.TrimEnd('/')}{MediaUrl(id)}";
+
+    /// <summary>Absolute link to one published write-up's summary page.</summary>
+    public string SummaryItemUrl(string id) =>
+        $"{_options.PublicOrigin.TrimEnd('/')}/summary/{FeatureVideoStore.SafeId(id)}";
+
     public async Task<object> RetentionAsync()
     {
         var bytes = _videos.DirectoryBytes();

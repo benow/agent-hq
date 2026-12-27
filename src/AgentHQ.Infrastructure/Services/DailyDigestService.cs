@@ -9,8 +9,12 @@ public sealed record DailyDigestTransition(
     string Actor, string? ActorType, string ActorHarness, string? Note, string? Command,
     bool Housekeeping);
 
+public sealed record DailyDigestWriteup(
+    string Id, string Title, string? HowToView, string? VideoUrl, string SummaryUrl,
+    long? PublishedAt, string? PublishedDate);
+
 public sealed record DailyDigestItem(PlanView? Plan, string PlanId, string Slug,
-    DailyDigestTransition Transition);
+    DailyDigestTransition Transition, IReadOnlyList<DailyDigestWriteup> Writeups);
 
 public sealed record DailyDigestResult(DateTimeOffset Since, DateTimeOffset Until,
     IReadOnlyList<DailyDigestItem> Items);
@@ -28,12 +32,15 @@ public sealed class DailyDigestService
 
     private readonly IEventStore _events;
     private readonly FleetService _fleet;
+    private readonly FeatureWriteupService _writeups;
     private readonly Serilog.ILogger _log;
 
-    public DailyDigestService(IEventStore events, FleetService fleet, Serilog.ILogger? logger = null)
+    public DailyDigestService(IEventStore events, FleetService fleet, FeatureWriteupService writeups,
+        Serilog.ILogger? logger = null)
     {
         _events = events;
         _fleet = fleet;
+        _writeups = writeups;
         _log = (logger ?? Serilog.Log.ForContext<DailyDigestService>()).ForContext("Subsystem", "plans");
     }
 
@@ -94,18 +101,46 @@ public sealed class DailyDigestService
                 Str(p, "note") ?? Str(p, "reason"),
                 Str(p, "command"),
                 housekeeping);
-            items.Add(new DailyDigestItem(plan, planId ?? plan?.Id ?? "", slug, transition));
+            items.Add(new DailyDigestItem(plan, planId ?? plan?.Id ?? "", slug, transition,
+                Array.Empty<DailyDigestWriteup>()));
+        }
+
+        // Evidence lookup is cached per unique plan id: digest items repeat a plan when it had
+        // several transitions in the window, and the report should not pay an N+1 read per event.
+        var writeupsByPlan = new Dictionary<string, IReadOnlyList<DailyDigestWriteup>>(StringComparer.Ordinal);
+        foreach (var id in items.Select(i => i.PlanId)
+                     .Where(id => !string.IsNullOrWhiteSpace(id))
+                     .Distinct(StringComparer.Ordinal))
+        {
+            var linked = await _writeups.ListByPlanAsync(id);
+            writeupsByPlan[id] = linked.Select(ToDigestWriteup).ToList();
         }
 
         var ordered = items
+            .Select(i => i with
+            {
+                Writeups = writeupsByPlan.TryGetValue(i.PlanId, out var linked)
+                    ? linked
+                    : Array.Empty<DailyDigestWriteup>()
+            })
             .OrderBy(i => i.Transition.At)
             .ThenBy(i => i.Slug, StringComparer.Ordinal)
             .ThenBy(i => i.Transition.Seq)
             .ToList();
-        _log.Debug("daily digest since={Since:O} until={Until:O} events={Events} items={Items}",
-            since, until, events.Count, ordered.Count);
+        _log.Debug("daily digest since={Since:O} until={Until:O} events={Events} items={Items} plansWithWriteups={PlansWithWriteups}",
+            since, until, events.Count, ordered.Count,
+            writeupsByPlan.Count(kv => kv.Value.Count > 0));
         return new DailyDigestResult(since, until, ordered);
     }
+
+    private DailyDigestWriteup ToDigestWriteup(FeatureWriteupView view) => new(
+        view.Id,
+        view.Title,
+        view.HowToView,
+        view.VideoUrl is null ? null : _writeups.AbsoluteMediaUrl(view.Id),
+        _writeups.SummaryItemUrl(view.Id),
+        view.PublishedAt,
+        view.PublishedDate);
 
     private static string? Str(JsonElement obj, string name)
     {

@@ -346,10 +346,12 @@ public static class AgentHqHost
             sp.GetRequiredService<IWorkerStore>(),
             sp.GetRequiredService<PlanService>(),
             sp.GetRequiredService<CommandQueueService>(),
-            claimTtl));
+            claimTtl,
+            logger.ForContext("Subsystem", "plans")));
         builder.Services.AddSingleton(sp => new DailyDigestService(
             sp.GetRequiredService<IEventStore>(),
             sp.GetRequiredService<FleetService>(),
+            sp.GetRequiredService<FeatureWriteupService>(),
             logger.ForContext("Subsystem", "plans")));
         // MCP tool attribution: a tool call carries the authenticated identity as its actor
         // (parity with sessions); the accessor is how the tool façade reads the request.

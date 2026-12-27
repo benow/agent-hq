@@ -78,9 +78,11 @@ public sealed class FleetService
     private readonly PlanService _planService;
     private readonly CommandQueueService _queue;
     private readonly TimeSpan _claimTtl;
+    private readonly Serilog.ILogger _log;
 
     public FleetService(IRepositoryStore repos, IPlanStore plans, IWorkerStore workers,
-        PlanService planService, CommandQueueService queue, TimeSpan? claimTtl = null)
+        PlanService planService, CommandQueueService queue, TimeSpan? claimTtl = null,
+        Serilog.ILogger? logger = null)
     {
         _repos = repos;
         _plans = plans;
@@ -88,6 +90,7 @@ public sealed class FleetService
         _planService = planService;
         _queue = queue;
         _claimTtl = claimTtl ?? planService.ClaimTtl;
+        _log = (logger ?? Serilog.Log.ForContext<FleetService>()).ForContext("Subsystem", "plans");
     }
 
     // ---- repository claims ----
@@ -763,20 +766,67 @@ public sealed class FleetService
 
     /// <summary>Hub-side preflight warnings for a routed submit: the same soft-section and
     /// document-metadata checks the spoke will run, with relationship tokens resolved against
-    /// every fleet-known plan id/slug (hub rows plus spoke projections) so a known dependency
-    /// never produces a false warning. Unresolved tokens are warnings, never stored links.</summary>
+    /// every fleet-known plan id/slug (hub rows plus spoke projections) and queued routed
+    /// submit targets for the same worker/repository (a create still in flight is not
+    /// projected yet) so a known dependency never produces a false warning. Unresolved tokens
+    /// are warnings, never stored links; the spoke remains the authoritative resolver.</summary>
     private async Task<IReadOnlyList<string>> SubmitPreflightWarningsAsync(string markdown,
-        string repositoryId)
+        string repositoryId, string workerId, string repoName)
     {
         var known = new List<(string Id, string Slug)>();
         foreach (var p in await _plans.ListAsync()) known.Add((p.Id, p.Slug));
         foreach (var p in await _workers.ListPlansAsync()) known.Add((p.Id, p.Slug));
+        var takenSlugs = known.Select(k => k.Slug)
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var cmd in await _workers.ListUnfinishedCommandsAsync(workerId,
+                     AgentHqContract.CommandKindPlan, repoName))
+        {
+            string? target;
+            try
+            {
+                using var doc = JsonDocument.Parse(cmd.Payload);
+                target = PendingSubmitTarget(doc.RootElement, slug => takenSlugs.Contains(slug));
+            }
+            catch (JsonException ex)
+            {
+                _log.Warning(ex,
+                    "routed submit preflight: skipping unreadable queued command payload command={CommandId} worker={WorkerId} — payload is not valid JSON; the spoke remains authoritative for the queued submit",
+                    cmd.Id, workerId);
+                continue;
+            }
+            if (target is null) continue;
+            known.Add((target, target));
+            takenSlugs.Add(target);
+        }
         var warnings = PlanDocument.MissingSections(markdown)
             .Select(s => $"plan is missing the '{s}' section (soft validation)")
             .ToList();
         warnings.AddRange(PlanDocumentMetadataService.PreflightDocumentWarnings(
             markdown, repositoryId, known));
         return warnings;
+    }
+
+    /// <summary>Target slug a queued routed submit will create on the spoke: the explicit
+    /// slug when supplied (validated like ChooseSlugAsync), else the same derived default
+    /// with the collision suffix chain (PlanSlug.Derive) computed against the taken set.
+    /// Null for non-submit/synthetic commands and unparseable shapes.</summary>
+    private static string? PendingSubmitTarget(JsonElement payload, Func<string, bool> slugTaken)
+    {
+        if (payload.ValueKind != JsonValueKind.Object) return null;
+        if (!payload.TryGetProperty("submit", out var submit) || submit.ValueKind != JsonValueKind.True)
+            return null;
+        if (payload.TryGetProperty("slug", out var slugEl) && slugEl.ValueKind == JsonValueKind.String)
+        {
+            var explicitSlug = (slugEl.GetString() ?? "").Trim();
+            if (explicitSlug.Length > 0)
+                return PlanSlug.IsValid(explicitSlug) ? explicitSlug : null;
+        }
+        if (!payload.TryGetProperty("name", out var nameEl) || nameEl.ValueKind != JsonValueKind.String)
+            return null;
+        var name = nameEl.GetString();
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        return PlanSlug.Derive(name, slugTaken);
     }
 
     public async Task<SubmitOutcome> SubmitAsync(string repoRef, string? name, string? markdown,
@@ -827,7 +877,8 @@ public sealed class FleetService
             // Preflight the document's metadata/relationship warnings against the fleet-known
             // plans so a routed submit is not silent about unresolved slugs (the spoke still
             // applies the authoritative resolution and emits its own warnings on plan.created).
-            var routedWarnings = await SubmitPreflightWarningsAsync(markdown, spokeClaim.RepoId);
+            var routedWarnings = await SubmitPreflightWarningsAsync(markdown, spokeClaim.RepoId,
+                spokeClaim.WorkerId, spokeClaim.RepoName);
             var commandId = await RouteSubmitAsync(spokeClaim, name, markdown, slug, actor,
                 explicitDescription is { Length: > 0 } ? explicitDescription : null, scope);
             return new(true, 202, null, null, true, spokeClaim.WorkerId, commandId, null, false, false,

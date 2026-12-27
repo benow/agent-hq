@@ -73,6 +73,11 @@ public interface IWorkerStore
     // ---- command queue (rule 4) ----
     Task<WorkerCommandRow> InsertCommandAsync(WorkerCommandRow row);
     Task<WorkerCommandRow?> GetCommandAsync(string id);
+    /// <summary>Un-finished commands (result_ok IS NULL) for a worker, optionally narrowed to
+    /// one kind and repository, oldest first and bounded. Read-only; routed-submit preflight
+    /// uses it to see queued creates whose plans are not yet projected.</summary>
+    Task<IReadOnlyList<WorkerCommandRow>> ListUnfinishedCommandsAsync(string workerId,
+        string? kind = null, string? repo = null, int limit = 500);
     /// <summary>Claims up to <paramref name="max"/> queued (un-leased, no result) envelopes
     /// and sets the lease; returns them with LeaseUntil set.</summary>
     Task<IReadOnlyList<WorkerCommandRow>> ClaimAsync(string workerId, long now, long leaseUntil, int max);

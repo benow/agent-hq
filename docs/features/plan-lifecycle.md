@@ -206,11 +206,15 @@ action is even recorded under its equivalent command name (`PATCH:/verify`), so 
 history does not depend on where the action came from.
 
 `close_archived_plan` is the lasting close for a file that already sits in `done/` or
-`archive/`. It does **not** add a `submitted → done` edge to the state machine:
-`update_plan_status` still refuses that jump. The close refuses a live (unarchived) file,
-active work (`implementing` / `implemented` / `verifying` / `fixing` / `verified`), and
-abandoned rows. On success it re-points the registration at the archived copy and records
-history `command = close_archived_plan`. Spoke-owned plans are routed to the owning spoke.
+`archive/`, for rows that are inactive before done (`submitted` / `refining` / `in_review` /
+`deferred`) or already `done` (re-point). It does **not** add a `submitted → done` edge to the
+state machine: `update_plan_status` still refuses that jump. The close refuses a live
+(unarchived) file, abandoned rows, and active work — `implementing` / `implemented` /
+`verifying` / `fixing` **and `verified`**. A `verified` plan instead closes through the normal
+lifecycle after its file is archived: `update_plan_status` with status `done` (or
+`record_plan_outcome` with status `done`). On success the close re-points the registration at
+the archived copy and records history `command = close_archived_plan`. Spoke-owned plans are
+routed to the owning spoke.
 
 If a watcher-created duplicate (`{slug}-2`) already holds the archive path, close refuses.
 `retire_duplicate_holder` deletes that extra registration and keeps the file; then the

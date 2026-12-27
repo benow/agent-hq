@@ -363,6 +363,24 @@ public sealed class WorkerStore : IWorkerStore
             "SELECT " + Columns.WorkerCommand + " FROM worker_commands WHERE id = @id", new { id });
     }
 
+    public async Task<IReadOnlyList<WorkerCommandRow>> ListUnfinishedCommandsAsync(string workerId,
+        string? kind = null, string? repo = null, int limit = 500)
+    {
+        await using var conn = _db.Open();
+        var sql = "SELECT " + Columns.WorkerCommand +
+            " FROM worker_commands WHERE worker_id = @workerId AND result_ok IS NULL";
+        if (!string.IsNullOrEmpty(kind)) sql += " AND kind = @Kind";
+        if (!string.IsNullOrEmpty(repo)) sql += " AND repo = @Repo";
+        sql += " ORDER BY issued_at, id LIMIT @RowLimit";
+        return (await conn.QueryAsync<WorkerCommandRow>(sql, new
+        {
+            workerId,
+            Kind = kind,
+            Repo = repo,
+            RowLimit = Math.Clamp(limit, 1, 1000)
+        })).ToList();
+    }
+
     public async Task<IReadOnlyList<WorkerCommandRow>> ClaimAsync(string workerId, long now, long leaseUntil, int max)
     {
         await using var conn = _db.Open();

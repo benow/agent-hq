@@ -752,4 +752,83 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
             w => w.GetString()!.Contains("no-such-prm-dep-xyz"));
     }
 
+    [Fact]
+    public async Task McpRoutedSubmitPreflightTreatsQueuedSubmitTargetsAsKnown()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var repoName = "preflight-repo-" + suffix;
+        var seedSlug = "preflight-seed-" + suffix;
+        var (_, repoId, _, _) = await SeedSpokeAsync("legion-preflight-" + suffix, repoName,
+            "preflight-plan-" + suffix, seedSlug, "submitted", "# Seed\n\n## Goal\nx\n");
+        var otherRepoName = "preflight-other-" + suffix;
+        await SeedSpokeAsync("legion-preflight-other-" + suffix, otherRepoName,
+            "preflight-other-plan-" + suffix, "preflight-other-plan-" + suffix, "submitted",
+            "# Other\n\n## Goal\nx\n");
+        await using var client = await ConnectAsync();
+
+        // A queued submit for a different repository/worker is not a known target here.
+        var foreignName = "foreign queued base " + suffix;
+        var foreignSlug = PlanSlug.Normalize(foreignName);
+        using var foreign = Json(await client.CallToolAsync("submit_plan", new Dictionary<string, object?>
+        {
+            ["repo"] = otherRepoName, ["name"] = foreignName,
+            ["markdown"] = AgentHQApp.PlanMarkdown("foreign queued base")
+        }));
+        Assert.True(foreign.RootElement.GetProperty("routed").GetBoolean(), foreign.RootElement.ToString());
+
+        // Back-to-back routed submits: the second depends on the first, whose create is still
+        // queued (not projected). Derivation matches the spoke: PlanSlug.Derive(name) = slug.
+        var baseName = "queued base " + suffix;
+        var derivedSlug = PlanSlug.Normalize(baseName);
+        using var baseResp = Json(await client.CallToolAsync("submit_plan", new Dictionary<string, object?>
+        {
+            ["repo"] = repoId, ["name"] = baseName,
+            ["markdown"] = AgentHQApp.PlanMarkdown("queued base")
+        }));
+        Assert.True(baseResp.RootElement.GetProperty("routed").GetBoolean(), baseResp.RootElement.ToString());
+
+        var mainMd = $"Depends on: {derivedSlug}\n" + AgentHQApp.PlanMarkdown("queued main");
+        using var mainResp = Json(await client.CallToolAsync("submit_plan", new Dictionary<string, object?>
+        {
+            ["repo"] = repoId, ["name"] = "queued main " + suffix, ["markdown"] = mainMd
+        }));
+        Assert.True(mainResp.RootElement.GetProperty("routed").GetBoolean(), mainResp.RootElement.ToString());
+        var mainWarnings = mainResp.RootElement.GetProperty("warnings").EnumerateArray()
+            .Select(w => w.GetString()!).ToList();
+        Assert.DoesNotContain(mainWarnings, w => w.Contains(derivedSlug));
+        Assert.DoesNotContain(mainWarnings, w => w.Contains("unresolved plan"));
+
+        // Explicit slug payload: the queued target is usable immediately too, and a projected
+        // slug still resolves alongside it.
+        var fleet = app.Get<FleetService>();
+        var explicitSlug = "explicit-base-" + suffix;
+        var explicitQueued = await fleet.SubmitAsync(repoId, "explicit base " + suffix,
+            AgentHQApp.PlanMarkdown("explicit base"), slug: explicitSlug);
+        Assert.True(explicitQueued.Ok, explicitQueued.Error);
+        Assert.True(explicitQueued.Routed);
+        var explicitDepMd = $"Depends on: {explicitSlug}, {seedSlug}\n" + AgentHQApp.PlanMarkdown("explicit dep");
+        using var explicitDep = Json(await client.CallToolAsync("submit_plan", new Dictionary<string, object?>
+        {
+            ["repo"] = repoId, ["name"] = "explicit dep " + suffix, ["markdown"] = explicitDepMd
+        }));
+        var explicitWarnings = explicitDep.RootElement.GetProperty("warnings").EnumerateArray()
+            .Select(w => w.GetString()!).ToList();
+        Assert.DoesNotContain(explicitWarnings, w => w.Contains(explicitSlug));
+        Assert.DoesNotContain(explicitWarnings, w => w.Contains(seedSlug));
+        Assert.DoesNotContain(explicitWarnings, w => w.Contains("unresolved plan"));
+
+        // Unknown tokens still warn (the spoke remains authoritative; queued targets do not
+        // blanket-suppress the unknown-slug warning), including one only queued in another repo.
+        var unknownMd = $"Depends on: no-such-routed-dep-{suffix}, {foreignSlug}\n" +
+            AgentHQApp.PlanMarkdown("unknown dep");
+        using var unknown = Json(await client.CallToolAsync("submit_plan", new Dictionary<string, object?>
+        {
+            ["repo"] = repoId, ["name"] = "unknown dep " + suffix, ["markdown"] = unknownMd
+        }));
+        var unknownWarnings = unknown.RootElement.GetProperty("warnings").EnumerateArray()
+            .Select(w => w.GetString()!).ToList();
+        Assert.Contains(unknownWarnings, w => w.Contains($"no-such-routed-dep-{suffix}"));
+        Assert.Contains(unknownWarnings, w => w.Contains(foreignSlug));
+    }
+
 }

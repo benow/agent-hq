@@ -149,7 +149,28 @@ public class ReaderMcpTests(ReaderMcpFixture app) : IClassFixture<ReaderMcpFixtu
             Assert.Equal(HttpStatusCode.OK, buildResp.StatusCode);
             Assert.False(CallFailed(build), build.ToString());
 
-            // plan-report-metadata R7: the reader role can call the read-only daily digest.
+            // plan-report-metadata R7: the reader role can call the read-only daily digest,
+            // and it carries the linked completion write-up evidence inline (absolute URLs).
+            var (repoId, _) = await app.NewRepoAsync();
+            var submitResp = await app.Client.PostAsJsonAsync("/plans", new
+            {
+                repo = repoId, name = "reader digest evidence",
+                markdown = AgentHQApp.PlanMarkdown("reader evidence")
+            });
+            submitResp.EnsureSuccessStatusCode();
+            var planId = (await submitResp.Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("id").GetString()!;
+            var moved = await app.Client.PostAsJsonAsync($"/plans/{planId}/commands",
+                new { command = "start", note = "", by = "andy" });
+            moved.EnsureSuccessStatusCode();
+            var writeups = app.Get<FeatureWriteupService>();
+            var origin = writeups.Options.PublicOrigin.TrimEnd('/');
+            var recorded = await writeups.RecordAsync("Reader evidence title", "Reader can see this.",
+                "andy", planId: planId, howToView: "Open the video");
+            await writeups.AttachVideoAsync(recorded.Id,
+                new MemoryStream(new byte[] { 0, 1, 2, 3 }), "video/mp4");
+            var (published, _) = await writeups.PublishAsync(recorded.Id);
+
             var now = DateTimeOffset.UtcNow;
             var (digestResp, digest) = await McpAsync(client, session, new
             {
@@ -166,8 +187,20 @@ public class ReaderMcpTests(ReaderMcpFixture app) : IClassFixture<ReaderMcpFixtu
             });
             Assert.Equal(HttpStatusCode.OK, digestResp.StatusCode);
             Assert.False(CallFailed(digest), digest.ToString());
-            Assert.True(digest.GetProperty("result").GetProperty("content")[0]
-                .GetProperty("text").GetString()!.Contains("\"items\""));
+            var digestText = digest.GetProperty("result").GetProperty("content")[0]
+                .GetProperty("text").GetString()!;
+            Assert.Contains("\"items\"", digestText);
+            using var digestDoc = JsonDocument.Parse(digestText);
+            var item = digestDoc.RootElement.GetProperty("items").EnumerateArray()
+                .First(i => i.GetProperty("planId").GetString() == planId);
+            var linked = item.GetProperty("writeups").EnumerateArray().Single();
+            Assert.Equal(recorded.Id, linked.GetProperty("id").GetString());
+            Assert.Equal("Open the video", linked.GetProperty("howToView").GetString());
+            Assert.Equal($"{origin}/feature-videos/{recorded.Id}", linked.GetProperty("videoUrl").GetString());
+            Assert.Equal($"{origin}/summary/{recorded.Id}", linked.GetProperty("summaryUrl").GetString());
+            // Read-only: the reader's digest call did not mark the write-up seen or edit it.
+            Assert.Equal(published.PublishedAt, (await writeups.GetAsync(recorded.Id))!.PublishedAt);
+            Assert.Contains(await writeups.ListUnseenAsync("andy"), v => v.Id == recorded.Id);
         }
     }
 
