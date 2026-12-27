@@ -137,6 +137,60 @@ public class PlanBoardTests
     }
 
     [Fact]
+    public void Build_Liveness_And_Blocked_InProgress_On_The_Board()
+    {
+        var buildLive = Plan("build-live", "implementing", session: "bc-build");
+        var buildStale = Plan("build-stale", "implementing", session: "bc-stale");
+        var both = Plan("both", "implementing", session: "s-both");
+        var blocked = Plan("blocked-ip", "verifying", blocked: true, reason: "parked on a human", session: "s-none");
+        var sessions = new[]
+        {
+            // build.step rows: live at exactly the 15-minute boundary, stale 1 ms past it.
+            new BoardSession("bc-build", "build activity", Now - PlanBoard.BuildLiveWindow, null, "build"),
+            new BoardSession("bc-stale", "build activity", Now - PlanBoard.BuildLiveWindow - TimeSpan.FromMilliseconds(1), null, "build"),
+            // registry row stale at 40 min, build step 5 min ago -> live through the build step.
+            new BoardSession("s-both", "Both", Now.AddMinutes(-40), null),
+            new BoardSession("s-both", "build activity", Now.AddMinutes(-5), null, "build"),
+            // fresh registry row + build step -> live, source registry (the stronger source).
+            new BoardSession("s-reg", "Registry", Now.AddMinutes(-2), null),
+            new BoardSession("s-reg", "build activity", Now.AddMinutes(-1), null, "build"),
+        };
+
+        var snap = PlanBoard.Build(new[] { buildLive, buildStale, both, blocked }, NoDeps, sessions, 7, Now);
+
+        // Blocked in-progress row: not in inProgress, not stalled, still in attention.blocked.
+        Assert.DoesNotContain(snap.InProgress, i => i.Id == "blocked-ip");
+        var blockedRow = snap.Attention.Blocked.Single(i => i.Id == "blocked-ip");
+        Assert.True(blockedRow.Blocked);
+        Assert.Equal("parked on a human", blockedRow.BlockedReason);
+        Assert.False(blockedRow.Stalled);
+        Assert.DoesNotContain(snap.Attention.StalledInProgress, i => i.Id == "blocked-ip");
+        Assert.Equal(3, snap.Counts.InProgress);   // build-live, build-stale, both
+        Assert.Equal(1, snap.Counts.Stalled);      // build-stale only
+
+        var live = snap.InProgress.Single(i => i.Id == "build-live");
+        Assert.True(live.SessionLive);
+        Assert.False(live.Stalled);
+        Assert.Equal("active", live.Session!.Status);
+        var stale = snap.InProgress.Single(i => i.Id == "build-stale");
+        Assert.False(stale.SessionLive);
+        Assert.True(stale.Stalled);
+        Assert.Equal("idle", stale.Session!.Status);
+        var bothItem = snap.InProgress.Single(i => i.Id == "both");
+        Assert.True(bothItem.SessionLive);
+        Assert.False(bothItem.Stalled);
+        Assert.Equal("Both", bothItem.Session!.Title); // registry metadata wins over the build row
+
+        var active = snap.ActiveSessions.ToDictionary(s => s.Id);
+        Assert.Equal("build", active["bc-build"].Source);
+        Assert.DoesNotContain("bc-stale", active.Keys);
+        Assert.Equal("build", active["s-both"].Source);
+        Assert.Equal("build-live", active["bc-build"].PlanId);
+        Assert.Equal("both", active["s-both"].PlanId);
+        Assert.Equal("registry", active["s-reg"].Source);
+    }
+
+    [Fact]
     public void Queued_Ordering_Pins_Priority_Then_CreatedAt_Ascending_And_Rank()
     {
         // V1: priority desc, then created_at asc — not updated_at, not status order.
@@ -670,6 +724,58 @@ public class ActivityDashboardTests(DashboardApp app) : IClassFixture<DashboardA
             new Dictionary<string, object?> { ["windowDays"] = 0L });
         using var badDoc = JsonDocument.Parse(McpText(bad));
         Assert.True(badDoc.RootElement.TryGetProperty("error", out _));
+    }
+
+    [Fact]
+    public async Task Build_Step_Liveness_And_Blocked_InProgress_On_Dashboard()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var repoId = await NewQuietRepoAsync();
+        var session = "bc-" + suffix;
+
+        var liveId = await SubmitAsync(repoId, "dash build live " + suffix);
+        await MoveAsync(liveId, "start", "review", "implement");
+        (await app.Client.PatchAsJsonAsync($"/plans/{liveId}", new { sessionId = session }))
+            .EnsureSuccessStatusCode();
+
+        var blockedId = await SubmitAsync(repoId, "dash blocked ip " + suffix);
+        await MoveAsync(blockedId, "start", "review", "implement");
+        (await app.Client.PatchAsJsonAsync($"/plans/{blockedId}/status",
+            new { blocked = true, note = "parked on a human", by = "andy" })).EnsureSuccessStatusCode();
+
+        // A build.step for a Cursor-style session that the registry has never seen makes the
+        // linked plan live and puts the session in activeSessions with source "build".
+        var step = "liveness-" + suffix;
+        var open = new Dictionary<string, object?>
+        {
+            ["step"] = step, ["phase"] = "start", ["session"] = session, ["host"] = "test"
+        };
+        (await app.Client.PostAsJsonAsync("/build/events", open)).EnsureSuccessStatusCode();
+        var close = new Dictionary<string, object?>(open) { ["phase"] = "end", ["durationMs"] = 5 };
+        (await app.Client.PostAsJsonAsync("/build/events", close)).EnsureSuccessStatusCode();
+
+        var dash = await DashboardAsync();
+        var inProgress = dash.GetProperty("inProgress").EnumerateArray().ToList();
+        var live = inProgress.Single(i => i.GetProperty("id").GetString() == liveId);
+        Assert.True(live.GetProperty("sessionLive").GetBoolean());
+        Assert.False(live.GetProperty("stalled").GetBoolean());
+        Assert.True(live.GetProperty("session").GetProperty("live").GetBoolean());
+        Assert.Equal("active", live.GetProperty("session").GetProperty("status").GetString());
+
+        // Blocked implementing row: out of inProgress and out of stalled, in attention.blocked.
+        Assert.DoesNotContain(inProgress, i => i.GetProperty("id").GetString() == blockedId);
+        var attention = dash.GetProperty("attention");
+        var blockedRow = attention.GetProperty("blocked").EnumerateArray()
+            .Single(i => i.GetProperty("id").GetString() == blockedId);
+        Assert.Equal("parked on a human", blockedRow.GetProperty("blockedReason").GetString());
+        Assert.False(blockedRow.GetProperty("stalled").GetBoolean());
+        Assert.DoesNotContain(attention.GetProperty("stalledInProgress").EnumerateArray(),
+            i => i.GetProperty("id").GetString() == blockedId);
+
+        var active = dash.GetProperty("activeSessions").EnumerateArray()
+            .Single(s => s.GetProperty("id").GetString() == session);
+        Assert.Equal("build", active.GetProperty("source").GetString());
+        Assert.Equal(liveId, active.GetProperty("planId").GetString());
     }
 
     [Fact]

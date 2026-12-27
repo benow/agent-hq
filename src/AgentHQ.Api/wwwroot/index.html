@@ -33,34 +33,6 @@
   </header>
 
   <main>
-    <section id="build-panel" class="build-panel" aria-label="Build system">
-      <div class="build-head">
-        <h2>Build</h2>
-        <span class="muted" id="build-collected">no snapshot yet</span>
-      </div>
-      <div id="build-diagnosis" class="muted">diagnosis unknown</div>
-      <div class="build-grid">
-        <div>
-          <h3>Leases</h3>
-          <table class="plans" id="build-leases">
-            <thead><tr><th>Resource</th><th>Holder</th><th>Since</th><th>PID</th></tr></thead>
-            <tbody id="build-leases-body"></tbody>
-          </table>
-        </div>
-        <div>
-          <h3>Stack</h3>
-          <div id="build-stack" class="muted">unknown</div>
-          <h3>Current step</h3>
-          <div id="build-step" class="muted">idle</div>
-        </div>
-        <div>
-          <h3>Recent steps</h3>
-          <ul id="build-recent" class="build-list"></ul>
-          <h3>Problems</h3>
-          <ul id="build-problems" class="build-list"></ul>
-        </div>
-      </div>
-    </section>
     <section id="board" aria-label="Plans">
       <div class="filters" id="filters">
         <div class="view-toggle" role="group" aria-label="View">
@@ -132,15 +104,47 @@
       </div>
     </section>
 
+    <section id="build-panel" class="build-panel collapsed" aria-label="Build system">
+      <div class="build-head">
+        <h2>Build</h2>
+        <span class="muted" id="build-summary">collapsed · no snapshot yet</span>
+      </div>
+      <div id="build-diagnosis" class="muted">diagnosis unknown</div>
+      <div class="build-grid">
+        <div>
+          <h3>Leases</h3>
+          <table class="plans" id="build-leases">
+            <thead><tr><th>Resource</th><th>Holder</th><th>Since</th><th>PID</th></tr></thead>
+            <tbody id="build-leases-body"></tbody>
+          </table>
+        </div>
+        <div>
+          <h3>Stack</h3>
+          <div id="build-stack" class="muted">unknown</div>
+          <h3>Current step</h3>
+          <div id="build-step" class="muted">idle</div>
+        </div>
+        <div>
+          <h3>Recent steps</h3>
+          <ul id="build-recent" class="build-list"></ul>
+          <h3>Problems</h3>
+          <ul id="build-problems" class="build-list"></ul>
+          <button id="btn-build-problems-all" class="btn tiny hidden" type="button">Show all</button>
+        </div>
+      </div>
+    </section>
+
     <aside id="activity-panel" class="activity-panel hidden" aria-label="Activity" aria-hidden="true">
       <div class="panel-head">
         <h2>Activity</h2>
         <div class="panel-actions">
+          <label class="check activity-build-toggle"><input type="checkbox" id="show-build-activity"> Show build activity</label>
           <button id="btn-clear" class="btn tiny">clear</button>
           <button id="btn-close-activity" class="btn icon" aria-label="Close activity">✕</button>
         </div>
       </div>
       <div class="panel-scroll">
+        <div id="activity-breakdown" class="muted activity-breakdown">in view: nothing yet</div>
         <ol id="activity-list" class="timeline"></ol>
         <div class="panel-head sub"><h2>Recent sessions</h2></div>
         <ul id="sessions" class="sessions"></ul>

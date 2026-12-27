@@ -20,6 +20,20 @@ public interface IPlanStore
     Task<IReadOnlyList<PlanRow>> DependentsAsync(string planId);
     Task<IReadOnlyList<PlanRow>> ResolveFileArgAsync(RepositoryRow repo, string fileArg);
     Task<PlanRow?> UpdateContentAsync(string id, string contentHash, PlanProgress progress, bool externalEdit);
+    /// <summary>
+    /// First-index bootstrap: records content_hash/progress on a row whose content_hash is
+    /// still empty WITHOUT touching updated_at or version (and the watcher emits no
+    /// plan.updated event) — indexing an existing file is not an external edit. Compare-and-set
+    /// on the empty hash; returns the row as indexed, or null when the row already had a hash.
+    /// </summary>
+    Task<PlanRow?> IndexContentAsync(string id, string contentHash, PlanProgress progress);
+    /// <summary>
+    /// Re-index a drifted content_hash/progress WITHOUT touching updated_at or version (the
+    /// caller emits no event): a stale hash whose visible progress is unchanged is bookkeeping,
+    /// not an edit. Compare-and-set on the current hash; returns the row, or null when the hash
+    /// already matches.
+    /// </summary>
+    Task<PlanRow?> ReindexContentAsync(string id, string contentHash, PlanProgress progress);
     Task UpdateMetaAsync(string id, long? priority = null, string? sessionExternalId = null);
     Task SetStatusAsync(string id, string status);
     /// <summary>Adoption bootstrap: backdate a freshly registered row to its file's mtime

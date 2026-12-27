@@ -2,6 +2,8 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using AgentHQ.Infrastructure;
 using AgentHQ.Infrastructure.Stores;
+using Dapper;
+using Npgsql;
 using Testcontainers.PostgreSql;
 using Xunit;
 
@@ -259,5 +261,94 @@ public sealed class PostgresHubTests(PostgresFixture pg) : IClassFixture<Postgre
         Assert.Equal(session, current.GetProperty("session").GetString());
         Assert.Equal("testdb-budget", current.GetProperty("resource").GetString());
         await app.DisposeAsync();
+    }
+
+    [SkippableFact]
+    public async Task Build_Problem_Dedupe_Event_Prune_And_Session_Activity_On_Postgres()
+    {
+        var connStr = await pg.NewDatabaseAsync();
+        var app = await StartAppAsync(connStr);
+        try
+        {
+            var store = app.Get<IBuildStore>();
+            // Step 2 store contract: emit only for newly opened/re-opened or changed title.
+            Assert.True(await store.UpsertProblemAsync("build/pg/slow", "t", "d1", 1000));
+            Assert.False(await store.UpsertProblemAsync("build/pg/slow", "t", "d2", 2000));
+            Assert.True(await store.UpsertProblemAsync("build/pg/slow", "t2", "d3", 3000));
+            await store.ResolveFingerprintAsync("build/pg/slow", 4000);
+            Assert.True(await store.UpsertProblemAsync("build/pg/slow", "t2", "d4", 5000));
+            var row = (await store.ListProblemsAsync(openOnly: true))
+                .Single(p => p.Fingerprint == "build/pg/slow");
+            Assert.Equal(4, row.Seen);
+            Assert.Equal("t2", row.Title);
+
+            // Step 8 read: newest build-step timestamp per session at/after the cutoff.
+            await store.InsertEventAsync(new BuildStepEventRow
+            {
+                Step = "s", Phase = "end", Session = "pg-s1", Ts = 100, DurationMs = 1, Skipped = 1, Payload = "{}"
+            });
+            await store.InsertEventAsync(new BuildStepEventRow
+            {
+                Step = "s", Phase = "end", Session = "pg-s1", Ts = 200, DurationMs = 1, Skipped = 1, Payload = "{}"
+            });
+            await store.InsertEventAsync(new BuildStepEventRow
+            {
+                Step = "s", Phase = "end", Session = "pg-s2", Ts = 100, DurationMs = 1, Skipped = 1, Payload = "{}"
+            });
+            var activity = await store.ListSessionActivitySinceAsync(150);
+            Assert.Equal(200, activity.Single(a => a.Session == "pg-s1").LastTs);
+            Assert.DoesNotContain(activity, a => a.Session == "pg-s2");
+
+            // Step 4 on PostgreSQL: build.problem events pruned to 48 h and 50 per fingerprint.
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var storm = "build/pg-storm-" + Guid.NewGuid().ToString("N")[..8];
+            var fresh = "build/pg-fresh-" + Guid.NewGuid().ToString("N")[..8];
+            var stormPayload = JsonSerializer.Serialize(new { fingerprint = storm, title = "t", detail = "d" });
+            var freshPayload = JsonSerializer.Serialize(new { fingerprint = fresh, title = "t", detail = "d" });
+            await using (var conn = new NpgsqlConnection(connStr))
+            {
+                await conn.OpenAsync();
+                for (var i = 0; i < 60; i++)
+                    await conn.ExecuteAsync(
+                        "INSERT INTO events (type, payload, at) VALUES ('build.problem', @p, @at)",
+                        new { p = stormPayload, at = now - i * 1000L });
+                for (var i = 0; i < 5; i++)
+                    await conn.ExecuteAsync(
+                        "INSERT INTO events (type, payload, at) VALUES ('build.problem', @p, @at)",
+                        new { p = stormPayload, at = now - 49L * 3600 * 1000 - i * 1000 });
+                for (var i = 0; i < 3; i++)
+                    await conn.ExecuteAsync(
+                        "INSERT INTO events (type, payload, at) VALUES ('build.problem', @p, @at)",
+                        new { p = freshPayload, at = now - i * 1000L });
+                await conn.ExecuteAsync(
+                    "INSERT INTO events (type, payload, at) VALUES ('plan.updated', '{}', @at)",
+                    new { at = now - 100L * 3600 * 1000 });
+            }
+
+            var events = app.Get<AgentHQ.Infrastructure.Events.IEventStore>();
+            await events.PruneBuildProblemsAsync(now - 48L * 3600 * 1000, 50);
+
+            await using (var conn = new NpgsqlConnection(connStr))
+            {
+                await conn.OpenAsync();
+                var cutoff = now - 48L * 3600 * 1000;
+                Assert.Equal(50, await conn.ExecuteScalarAsync<int>(
+                    "SELECT COUNT(*) FROM events WHERE type = 'build.problem' AND payload::jsonb ->> 'fingerprint' = @fp",
+                    new { fp = storm }));
+                Assert.Equal(0, await conn.ExecuteScalarAsync<int>(
+                    "SELECT COUNT(*) FROM events WHERE type = 'build.problem' AND payload::jsonb ->> 'fingerprint' = @fp AND at < @cut",
+                    new { fp = storm, cut = cutoff }));
+                Assert.Equal(3, await conn.ExecuteScalarAsync<int>(
+                    "SELECT COUNT(*) FROM events WHERE type = 'build.problem' AND payload::jsonb ->> 'fingerprint' = @fp",
+                    new { fp = fresh }));
+                Assert.Equal(1, await conn.ExecuteScalarAsync<int>(
+                    "SELECT COUNT(*) FROM events WHERE type = 'plan.updated' AND at = @at",
+                    new { at = now - 100L * 3600 * 1000 }));
+            }
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
     }
 }

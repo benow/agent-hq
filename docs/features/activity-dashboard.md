@@ -22,6 +22,14 @@ result. The browser never re-derives a bucket, ordering or readiness rule.
   touched within the last 30 minutes — the same rule as `SessionStore.DeriveStatus` and the
   session pulse. An offline spoke's sessions are stale by definition and cannot make a plan
   "live".
+- **Build activity**: `build_step_events` rows in `IBuildStore` (the last
+  `PlanBoard.BuildLiveMinutes` = 15 minutes). A session with a `build.step` in that window is
+  live even when the tool-session registry has never seen it (Cursor `bc-…`, DSH and other
+  external agents emit build steps without a registry row). Those rows are projected as
+  sessions with source `build`; liveness is by source (30 min registry, 15 min build), and a
+  plan whose session is in either is live. `activeSessions` reports `source: "build"` when the
+  build step is what makes it live, `"registry"` when the registry row is fresh (the stronger
+  source, even if a build step is also present).
 - **Finish time**: `plans.finished_at` (unix ms), set when a plan enters `verified` or `done`
   and cleared when it leaves. Spoke projections carry the same column through `worker_plans`
   (and the snapshot). Plans that were already terminal when the migration ran were backfilled
@@ -55,7 +63,7 @@ bearer or cookie elsewhere; worker tokens are refused like `/plans`).
   },
   "activeSessions": [
     { "id": "ses_…", "title": "…", "worker": "legion", "updated": "…",
-      "status": "active", "planId": "…", "planSlug": "…" }
+      "status": "active", "planId": "…", "planSlug": "…", "source": "registry" }
   ]
 }
 ```
@@ -69,7 +77,7 @@ bearer or cookie elsewhere; worker tokens are refused like `/plans`).
 | `blocked`, `blockedReason` | The orthogonal blocked flag and its reason |
 | `progress` | `{checkedCount, total}` from the plan's `## Steps` checkboxes |
 | `session` | Linked-session state, or omitted when the plan has no session of record: `{id, live, status, title?, worker?, updated?}`. `status` is `active` (live), `idle` (known but quiet), or `missing` (the plan names a session the registry cannot see) |
-| `sessionLive`, `stalled` | Convenience booleans. `stalled` is true only on an in-progress row with no live session |
+| `sessionLive`, `stalled` | Convenience booleans. `sessionLive` merges registry freshness (30 min) and build-step activity (15 min). `stalled` is true only on a non-blocked in-progress row with no live session |
 | `implementedBy` | The session that claimed `implemented` (verification lane) |
 | `version`, `createdAt`, `updatedAt`, `finishedAt` | Recency/bookkeeping; `finishedAt` is present only for terminal rows with a recorded finish time |
 | `rank` | Present on queued rows only: 1 is the next plan to pick up |
@@ -79,17 +87,19 @@ bearer or cookie elsewhere; worker tokens are refused like `/plans`).
 
 | Bucket | Definition | Ordering |
 |---|---|---|
-| **inProgress** | Status `implementing`, `verifying` or `fixing` | priority desc, then `updatedAt` desc |
+| **inProgress** | Status `implementing`, `verifying` or `fixing`, **excluding blocked rows** (a parked lane is `attention.blocked`, not current activity) | priority desc, then `updatedAt` desc |
 | **queued** | **Ready**: `in_review`, not blocked, and **every** direct dependency `verified` or `done` (a missing dependency is unmet) | priority desc, then `createdAt` asc; rank 1 = next up |
 | **verificationQueue** | Status `implemented` (the verification queue) | priority desc, then `updatedAt` desc (most recently touched first) |
 | **recentlyFinished** | `verified` or `done` with `finishedAt` inside the window (inclusive boundary) | `finishedAt` desc |
 | **attention.blocked** | The blocked flag set, on any status | priority desc, then `updatedAt` desc |
-| **attention.stalledInProgress** | In-progress plans whose linked session is absent or not live | same as `inProgress` |
+| **attention.stalledInProgress** | Non-blocked in-progress plans whose linked session is absent or not live (registry stale and no build step in 15 min) | same as `inProgress` |
 | **attention.verificationQueue** | The verification queue repeated so it is flagged separately from the lane | same as `verificationQueue` |
 
 `blocked` is a flag, not a status: a blocked `in_review` plan appears in `attention.blocked` and
-is excluded from `queued`. A plan can appear in more than one place (an `implemented` plan is in
-the verification lane and in `attention.verificationQueue`; a blocked plan that is also
+is excluded from `queued`; a blocked `implementing`/`verifying`/`fixing` plan appears in
+`attention.blocked` only — it is excluded from `inProgress` and is never `stalled` (a parked
+lane is not expected to move). A plan can appear in more than one place (an `implemented` plan is
+in the verification lane and in `attention.verificationQueue`; a blocked plan that is also
 implemented appears in both attention groups). `counts.attention` is the number of **distinct**
 plans across the three attention lists; the other counts are the true bucket totals.
 
@@ -107,9 +117,10 @@ Lists are bounded so one snapshot stays small enough for an MCP context and a br
 `inProgress` 60, `queued` 100, `verificationQueue` 60, `recentlyFinished` 60,
 `attention.blocked` 100, `attention.stalledInProgress` 60, `activeSessions` 15. Cards are
 ordered before the cap, so only the tail of the priority order is trimmed; `counts` always
-reports the true totals. `activeSessions` contains live sessions only, newest activity first,
-each joined to the plan whose session of record it is (an in-progress plan preferred, then the
-most recently updated plan).
+reports the true totals. `activeSessions` contains live sessions only (registry fresh or build
+step in the last 15 min), newest activity first, each joined to the plan whose session of record
+it is (an in-progress plan preferred, then the most recently updated plan) and carrying its
+`source` (`registry` | `build`).
 
 ## MCP `get_dashboard`
 
@@ -151,9 +162,13 @@ No external requests are made: the board uses only relative `/dashboard` and the
 ## Verification notes
 
 - **V1** — `PlanBoardTests` pins every bucket, the queued ordering (priority desc, then
-  `created_at` asc), blocked exclusion, unmet dependencies, terminal plans with/without a
-  recent `finishedAt`, the 30-minute session-liveness boundary (both sides), the finished-window
-  boundary (both sides) and list bounds vs. totals.
+  `created_at` asc), blocked exclusion (including blocked in-progress rows out of `inProgress`
+  and `stalled`, still in `attention.blocked`), unmet dependencies, terminal plans with/without a
+  recent `finishedAt`, the 30-minute registry liveness boundary (both sides), the 15-minute
+  build-step liveness boundary (both sides; `Build_Liveness_And_Blocked_InProgress_On_The_Board`),
+  the finished-window boundary (both sides) and list bounds vs. totals.
+  `ActivityDashboardTests.Build_Step_Liveness_And_Blocked_InProgress_On_Dashboard` proves the
+  build-step → `sessionLive` / `activeSessions.source = build` path over the real host.
 - **V2** — `ActivityDashboardTests.FinishedAt_Is_Set_On_Terminal_Transitions_And_Cleared_When_Leaving`
   drives a real host through `verified` (set), `deferred` (clear), `done` (set) and `abandon`
   (clear). `Migration_Backfills_FinishedAt_For_Existing_Terminal_Rows_On_Sqlite` builds a

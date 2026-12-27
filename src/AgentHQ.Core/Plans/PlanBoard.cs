@@ -16,8 +16,13 @@ public sealed record BoardPlan(
 /// <summary>A direct dependency edge: <see cref="PlanId"/> requires <see cref="RequiresPlanId"/>.</summary>
 public sealed record BoardDependency(string PlanId, string RequiresPlanId);
 
-/// <summary>One session from the fleet registry (hub mirror or an online spoke's projection).</summary>
-public sealed record BoardSession(string ExternalId, string Title, DateTimeOffset Updated, string? Worker);
+/// <summary>One session from the fleet registry (hub mirror or an online spoke's projection),
+/// or a build-active session derived from build.step events (<see cref="Source"/> = "build").
+/// A build row lives only while its step is inside <see cref="PlanBoard.BuildLiveWindow"/>; a
+/// registry row lives for <see cref="PlanBoard.SessionLiveWindow"/>.</summary>
+public sealed record BoardSession(
+    string ExternalId, string Title, DateTimeOffset Updated, string? Worker,
+    string Source = "registry");
 
 public sealed record BoardProgress(int CheckedCount, int Total);
 
@@ -57,11 +62,13 @@ public sealed record BoardCounts(
     int InProgress, int Queued, int VerificationQueue, int RecentlyFinished,
     int Blocked, int Stalled, int Attention);
 
-/// <summary>A live session in the fleet registry, with the plan it is working when its id is
-/// a plan's session of record.</summary>
+/// <summary>A live session, with the plan it is working when its id is a plan's session of
+/// record. Source is "registry" when the fleet registry row is fresh, "build" when the session
+/// is live only because a build.step for it landed inside <see cref="PlanBoard.BuildLiveWindow"/>
+/// (Cursor/DSH/external agents that never enter the registry).</summary>
 public sealed record BoardActiveSession(
     string Id, string Title, string? Worker, DateTimeOffset Updated, string Status,
-    string? PlanId, string? PlanSlug);
+    string? PlanId, string? PlanSlug, string Source = "registry");
 
 /// <summary>The wire snapshot shared by GET /dashboard and the MCP get_dashboard tool.</summary>
 public sealed record DashboardSnapshot(
@@ -81,16 +88,18 @@ public sealed record DashboardSnapshot(
 /// result; the web UI renders it and never re-derives a bucket.
 ///
 /// Buckets:
-///   inProgress        implementing, verifying, fixing
+///   inProgress        implementing, verifying, fixing — excluding blocked rows (a parked
+///                     lane is attention.blocked, not current activity)
 ///   queued            ready: in_review, not blocked, every dependency verified/done
 ///                     (ordered priority DESC, then created_at ASC; rank 1 = next up)
 ///   verificationQueue implemented
 ///   recentlyFinished  verified/done with finishedAt inside the window
-///   attention         blocked (a flag, any status); stalled in-progress (no live session);
-///                     the verification queue repeated
+///   attention         blocked (a flag, any status); stalled in-progress (not blocked, no live
+///                     session); the verification queue repeated
 /// A plan may appear in more than one bucket (e.g. an implemented plan is in the verification
 /// queue and in attention.verificationQueue; a blocked in_review plan is in attention.blocked
-/// and — because it is blocked — not in queued).
+/// and — because it is blocked — not in queued; a blocked implementing plan is in
+/// attention.blocked only, not in inProgress and not stalled).
 /// </summary>
 public static class PlanBoard
 {
@@ -101,6 +110,12 @@ public static class PlanBoard
     /// <summary>Same liveness rule as the sessions registry (SessionStore.DeriveStatus and
     /// /overview's session pulse): touched within the last 30 minutes.</summary>
     public static readonly TimeSpan SessionLiveWindow = TimeSpan.FromMinutes(30);
+
+    /// <summary>A session with a build.step event inside this window is live even when the
+    /// tool-session registry has never seen it (Cursor/DSH/external agents emit build steps
+    /// without a registry row). Both sides of the boundary are tested.</summary>
+    public const int BuildLiveMinutes = 15;
+    public static readonly TimeSpan BuildLiveWindow = TimeSpan.FromMinutes(BuildLiveMinutes);
 
     // Bounded list sizes: the snapshot stays small enough for an MCP context and a browser
     // render while the counts keep the true totals. Cards are ordered before the cap, so the
@@ -143,8 +158,11 @@ public static class PlanBoard
         return true;
     }
 
+    /// <summary>Liveness by source: a registry row for <see cref="SessionLiveWindow"/> (30 min),
+    /// a build row for <see cref="BuildLiveWindow"/> (15 min).</summary>
     public static bool IsSessionLive(BoardSession? session, DateTimeOffset now) =>
-        session is not null && now - session.Updated <= SessionLiveWindow;
+        session is not null
+        && now - session.Updated <= (session.Source == "build" ? BuildLiveWindow : SessionLiveWindow);
 
     /// <summary>The windowDays contract shared by REST and MCP: null means the default 7;
     /// anything outside 1..365 is invalid and reported by the caller, never silently clamped.</summary>
@@ -166,27 +184,41 @@ public static class PlanBoard
         foreach (var p in plans) byId.TryAdd(p.Id, p);
 
         var dependencyLookup = dependencies.ToLookup(d => d.PlanId, d => d.RequiresPlanId, StringComparer.Ordinal);
-        // Sessions: one row per id; the newest update wins if both a hub mirror and a spoke
-        // projection name the same external id.
-        var sessionById = sessions
+        // Sessions: group by id — a hub mirror row, a spoke projection and a build-active row
+        // can name the same external id. A group is live when ANY row is live by its source's
+        // window; the newest row supplies the timestamp and the registry row (when present)
+        // supplies title/worker, since build rows carry no metadata.
+        var sessionGroups = sessions
             .GroupBy(s => s.ExternalId, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.OrderByDescending(s => s.Updated).First(), StringComparer.Ordinal);
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+        bool IsGroupLive(List<BoardSession> rows) => rows.Any(s => IsSessionLive(s, now));
+        BoardSession? RegistryRow(List<BoardSession> rows) => rows
+            .Where(s => s.Source != "build").OrderByDescending(s => s.Updated).FirstOrDefault();
+        BoardSession NewestRow(List<BoardSession> rows) =>
+            rows.OrderByDescending(s => s.Updated).First();
+        bool IsPlanSessionLive(BoardPlan p) =>
+            !string.IsNullOrWhiteSpace(p.SessionExternalId)
+            && sessionGroups.TryGetValue(p.SessionExternalId!, out var rows)
+            && IsGroupLive(rows);
 
         BoardItem Item(BoardPlan p, bool withDependencies, int? rank = null)
         {
             BoardSessionState? sessionState = null;
             if (!string.IsNullOrWhiteSpace(p.SessionExternalId))
             {
-                if (sessionById.TryGetValue(p.SessionExternalId, out var s))
+                if (sessionGroups.TryGetValue(p.SessionExternalId, out var rows))
                 {
-                    var live = IsSessionLive(s, now);
-                    sessionState = new BoardSessionState(s.ExternalId, live, live ? "active" : "idle",
-                        s.Title, s.Worker, s.Updated);
+                    var live = IsGroupLive(rows);
+                    var newest = NewestRow(rows);
+                    var registry = RegistryRow(rows);
+                    sessionState = new BoardSessionState(p.SessionExternalId, live, live ? "active" : "idle",
+                        registry?.Title ?? newest.Title, registry?.Worker ?? newest.Worker, newest.Updated);
                 }
                 else
                 {
-                    // The plan names a session the registry cannot see (never mirrored, or
-                    // aged out): it cannot be live, and the card says so instead of guessing.
+                    // The plan names a session neither the registry nor a build step knows
+                    // (never mirrored, or aged out): it cannot be live, and the card says so
+                    // instead of guessing.
                     sessionState = new BoardSessionState(p.SessionExternalId, false, "missing",
                         null, null, null);
                 }
@@ -194,6 +226,9 @@ public static class PlanBoard
 
             var sessionLive = sessionState?.Live ?? false;
             var inProgress = IsInProgress(p.Status);
+            // Blocked is a flag, not an activity: a parked in-progress row is not "stalled"
+            // (it is not expected to move) — it lives in attention.blocked with its reason.
+            var stalled = inProgress && !p.IsBlocked && !sessionLive;
             var deps = withDependencies
                 ? dependencyLookup[p.Id].Select(requires =>
                 {
@@ -208,13 +243,15 @@ public static class PlanBoard
             return new BoardItem(
                 p.Id, p.Slug, p.Name, p.RepositoryId, p.Status, p.Priority,
                 p.IsBlocked, p.BlockedReason,
-                sessionState, sessionLive, inProgress && !sessionLive,
+                sessionState, sessionLive, stalled,
                 p.ImplementedBySessionId, new BoardProgress((int)p.Checked, (int)p.Total), p.Version,
                 p.CreatedAt, p.UpdatedAt, p.FinishedAt, p.Worker,
                 rank, deps, unmet);
         }
 
-        var inProgressPlans = plans.Where(p => IsInProgress(p.Status))
+        // Blocked in-progress rows are parked, not current activity: the lane and its count
+        // exclude them; they stay in attention.blocked with their reason.
+        var inProgressPlans = plans.Where(p => IsInProgress(p.Status) && !p.IsBlocked)
             .OrderByDescending(p => p.Priority).ThenByDescending(p => p.UpdatedAt)
             .ThenBy(p => p.Id, StringComparer.Ordinal).ToList();
         var verificationPlans = plans.Where(p => IsVerificationQueue(p.Status))
@@ -231,11 +268,9 @@ public static class PlanBoard
             .OrderByDescending(p => p.Priority).ThenByDescending(p => p.UpdatedAt)
             .ThenBy(p => p.Id, StringComparer.Ordinal).ToList();
         // A stalled in-progress plan is one whose linked session is absent or not live: the
-        // exact complement of the card's SessionLive within the in-progress bucket.
-        var stalledPlans = inProgressPlans.Where(p =>
-            p.SessionExternalId is null
-            || !sessionById.TryGetValue(p.SessionExternalId, out var s)
-            || !IsSessionLive(s, now)).ToList();
+        // exact complement of the card's SessionLive within the in-progress bucket (blocked
+        // rows are already out of inProgressPlans and are never stalled).
+        var stalledPlans = inProgressPlans.Where(p => !IsPlanSessionLive(p)).ToList();
 
         var inProgress = inProgressPlans.Take(MaxInProgress).Select(p => Item(p, false)).ToList();
         var queued = queuedPlans.Take(MaxQueued)
@@ -269,18 +304,22 @@ public static class PlanBoard
                 .ThenBy(p => p.Id, StringComparer.Ordinal)
                 .First();
         }
-        var activeSessions = sessions
-            .Where(s => IsSessionLive(s, now))
-            .GroupBy(s => s.ExternalId, StringComparer.Ordinal)
-            .Select(g => g.OrderByDescending(s => s.Updated).First())
-            .OrderByDescending(s => s.Updated).ThenBy(s => s.ExternalId, StringComparer.Ordinal)
-            .Take(MaxActiveSessions)
-            .Select(s =>
+        var activeSessions = sessionGroups
+            .Where(g => IsGroupLive(g.Value))
+            .Select(g =>
             {
-                planBySession.TryGetValue(s.ExternalId, out var plan);
-                return new BoardActiveSession(s.ExternalId, s.Title, s.Worker, s.Updated, "active",
-                    plan?.Id, plan?.Slug);
+                var newest = NewestRow(g.Value);
+                var registry = RegistryRow(g.Value);
+                // "build" only when the build step is what makes the session live; a fresh
+                // registry row is the stronger source.
+                var source = registry is not null && IsSessionLive(registry, now) ? "registry" : "build";
+                planBySession.TryGetValue(g.Key, out var plan);
+                return new BoardActiveSession(g.Key, registry?.Title ?? newest.Title,
+                    registry?.Worker ?? newest.Worker, newest.Updated, "active",
+                    plan?.Id, plan?.Slug, source);
             })
+            .OrderByDescending(s => s.Updated).ThenBy(s => s.Id, StringComparer.Ordinal)
+            .Take(MaxActiveSessions)
             .ToList();
 
         return new DashboardSnapshot(

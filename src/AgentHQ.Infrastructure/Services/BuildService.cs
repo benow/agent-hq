@@ -25,6 +25,10 @@ public sealed class BuildService
     public const int EventKeepDays = 14;
     public const int EventKeepPerStep = 500;
     public const int ResolvedProblemKeepDays = 30;
+    /// <summary>build.problem event rows (the main event log) are pruned to 48 h.</summary>
+    public const int ProblemEventKeepHours = 48;
+    /// <summary>...and to at most 50 rows per fingerprint, so a read-triggered storm self-cleans.</summary>
+    public const int ProblemEventKeepPerFingerprint = 50;
     /// <summary>Unmatched starts older than the lease wait deadline (default 90 min) are orphans.</summary>
     public const int OpenStartMaxAgeSeconds = 5400;
 
@@ -150,7 +154,8 @@ public sealed class BuildService
     public async Task<object> StatusAsync()
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        await EvaluateOpenStepsAsync(now);
+        // Read-only by contract: slow-step evaluation runs on ingest paths only. Polling the
+        // status must not append events, bump problem `seen` counters, or open new problems.
         var snap = await ReadSnapshotAsync();
         var leases = NormalizeLeases(snap);
         var stack = NormalizeStack(snap);
@@ -251,7 +256,9 @@ public sealed class BuildService
             problemRows = problems,
             openProblems = open,
             eventKeepDays = EventKeepDays,
-            eventKeepPerStep = EventKeepPerStep
+            eventKeepPerStep = EventKeepPerStep,
+            problemEventKeepHours = ProblemEventKeepHours,
+            problemEventKeepPerFingerprint = ProblemEventKeepPerFingerprint
         };
     }
 
@@ -297,7 +304,10 @@ public sealed class BuildService
 
     /// <summary>
     /// Live open starts: FIFO-paired, then age-orphaned, then leftover
-    /// <c>lease-acquire</c> closed when that session already holds the resource.
+    /// <c>lease-acquire</c> closed when that session already holds the resource, and
+    /// leftover <c>lease-release</c> closed when the snapshot shows that session no
+    /// longer holds the resource (empty or held by another) — a killed script leaves
+    /// neither kind of ghost for the 90-minute age-out.
     /// A <c>lease-wait</c> younger than <see cref="OpenStartMaxAgeSeconds"/> stays
     /// open even when the snapshot shows no holder — a live waiter never holds
     /// the resource it is waiting for.
@@ -326,6 +336,19 @@ public sealed class BuildService
                 if (BuildStartPairing.LogCloseOnce(start, "holder"))
                     _log.Information(
                         "BUILD: holder-close leftover acquire session={Session} resource={Resource} pidAlive-not-required",
+                        start.Session, start.Resource ?? "");
+                continue;
+            }
+
+            // A release that started while the snapshot still names this session as holder
+            // is still in flight; once the snapshot shows the resource empty or held by
+            // someone else, the release is done (the close event was lost or never came).
+            if (start.Step == "lease-release"
+                && !holders.Contains(HolderKey(start.Session, start.Resource)))
+            {
+                if (BuildStartPairing.LogCloseOnce(start, "released"))
+                    _log.Information(
+                        "BUILD: snapshot-close leftover release session={Session} resource={Resource} reason=not-holder",
                         start.Session, start.Resource ?? "");
                 continue;
             }
@@ -469,9 +492,14 @@ public sealed class BuildService
 
     private async Task OpenProblemAsync(string fingerprint, string title, string detail, long now)
     {
-        await _store.UpsertProblemAsync(fingerprint, title, detail, now);
-        _log.Warning("BUILD: problem fingerprint={Fingerprint} detail={Detail}", fingerprint, detail);
-        await _events.AppendAsync("build.problem", new { fingerprint, title, detail });
+        // UpsertProblemAsync reports whether this evaluation opened/re-opened the problem or
+        // changed its title; only then is a build.problem event appended. The row's
+        // seen/detail/last_seen still update on every evaluation.
+        var emitEvent = await _store.UpsertProblemAsync(fingerprint, title, detail, now);
+        _log.Warning("BUILD: problem fingerprint={Fingerprint} detail={Detail} emitEvent={Emit}",
+            fingerprint, detail, emitEvent);
+        if (emitEvent)
+            await _events.AppendAsync("build.problem", new { fingerprint, title, detail });
     }
 
     private async Task PruneAsync(long now)
@@ -480,8 +508,17 @@ public sealed class BuildService
         var olderProblems = now - ResolvedProblemKeepDays * 24L * 3600L * 1000L;
         await _store.PruneEventsAsync(olderEvents, EventKeepPerStep);
         await _store.PruneResolvedProblemsAsync(olderProblems);
+        // build.problem rows live in the main event log (appended by OpenProblemAsync), so
+        // EventKeepPerStep cannot bound them — prune them explicitly to 48 h and ≤50 per
+        // fingerprint. A read-triggered storm therefore self-cleans at the next ingest prune
+        // and cannot rebuild once the read path stops appending.
+        var olderProblemEvents = now - ProblemEventKeepHours * 3600L * 1000L;
+        var prunedProblemEvents = await _events.PruneBuildProblemsAsync(
+            olderProblemEvents, ProblemEventKeepPerFingerprint);
         await _store.SetMetaAsync("lastPruneAt", now.ToString());
-        _log.Information("BUILD: prune complete lastPruneAt={At}", now);
+        _log.Information(
+            "BUILD: prune complete lastPruneAt={At} problemEventsRemoved={Removed} problemEventKeepHours={Hours} problemEventKeepPerFingerprint={Keep}",
+            now, prunedProblemEvents, ProblemEventKeepHours, ProblemEventKeepPerFingerprint);
     }
 
     private async Task<JsonElement?> ReadSnapshotAsync()

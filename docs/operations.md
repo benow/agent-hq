@@ -216,6 +216,99 @@ need to see requests.
 
 `providerSchema: "missing"` on a machine with no ZCode is normal, not an error.
 
+## Build monitoring and retention
+
+The build monitor (`BuildService`) reads the collector snapshot and step events into Agent HQ's
+build store (`build_snapshot`, `build_step_events`, `build_problems`, `build_meta`) and publishes
+`build.snapshot`, `build.step`, `build.problem` on the event log.
+
+- **Reads are side-effect-free.** `GET /build/status` (and `get_build_status`) never evaluates
+  slow steps, appends events, opens problems or bumps `seen`; slow/failure evaluation runs only
+  on ingest (`POST /build/events`, `POST /build/snapshot`).
+- **A problem event is emitted once per opening.** `UpsertProblemAsync` returns true only when
+  the problem is newly opened/re-opened (no row, or the prior row was resolved) or its title
+  changed; `seen`/`detail`/`last_seen` still update on every evaluation. A repeated open problem
+  therefore adds no `build.problem` row.
+- **Ghost `lease-release` closes from snapshot evidence.** A `lease-release` start is closed
+  (logged once) when the latest snapshot shows that session no longer holds the resource
+  (empty, or held by another). `lease-acquire` closes when the snapshot shows that session
+  already holds it; both keep the 90-minute age-out as a backstop.
+- **Retention.** `build_step_events`: 14 days and at most 500 rows per step id. Resolved
+  `build_problems`: 30 days. `build.problem` rows in the **main event log**: 48 hours and at most
+  50 rows per payload `fingerprint` (`BuildService.ProblemEventKeepHours` /
+  `ProblemEventKeepPerFingerprint`, both SQLite and PostgreSQL event stores). Retention runs on
+  every build ingest, so a legacy storm self-cleans at the next ingest after deploy; other event
+  types are never touched by that prune.
+
+## Demo rows and cleanup
+
+`scripts/seed-demo.sh` seeds a demo repository and plans at every lifecycle stage. **It is for a
+scratch hub only.** The script refuses a non-loopback target (`SEED_API`/`AGENTHQ_API` host not
+`127.*`/`localhost`/`::1`) unless `--allow-remote` is passed; never pass it against production.
+(`PORT` is still the scratch-hub convenience; the default target remains `127.0.0.1`.)
+
+The demo rows written into the production hub on 2026-12-26 were
+`-tmp-agenthq-demo-repo` (2 in-progress, 1 queued, 1 verification, 1 blocked), plus the related
+`-data-demo` and `-tmp-hub-mirror-agent-hq` rows the lead removes in the same cleanup. There is
+**no repository-delete API** (and `DELETE /plans/{id}` only removes hub-local plan rows), so a
+full cleanup is SQL against the hub PostgreSQL database (in the compose stack on the builds host,
+database `agent_hq`, user `agent_hq`) and any spoke SQLite that projected the demo repo. Take a
+backup first.
+
+Hub (builds host, from the hub compose directory, e.g. `~/apps/agent-hq`):
+
+```bash
+# 1. Backup (consistent dump before any delete).
+docker compose exec -T db pg_dump -U agent_hq agent_hq | gzip > backups/demo-cleanup-$(date -u +%Y%m%dT%H%M%SZ).sql.gz
+
+# 2. Inspect what will go.
+docker compose exec -T db psql -U agent_hq -d agent_hq -c \
+  "SELECT id, root_path FROM repositories WHERE root_path LIKE '%-tmp-agenthq-demo-repo%' OR root_path LIKE '%-data-demo%' OR root_path LIKE '%-tmp-hub-mirror-agent-hq%';"
+
+# 3. Delete the demo repositories and every row keyed to them, in one transaction.
+#    (Repeat the id list for whichever demo repositories were found; the plan rows cascade by
+#    repository_id in the statements below.)
+docker compose exec -T db psql -U agent_hq -d agent_hq -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+CREATE TEMP TABLE demo_repos AS
+  SELECT id FROM repositories
+  WHERE root_path LIKE '%-tmp-agenthq-demo-repo%'
+     OR root_path LIKE '%-data-demo%'
+     OR root_path LIKE '%-tmp-hub-mirror-agent-hq%';
+DELETE FROM plan_status_history WHERE plan_id IN (SELECT id FROM plans WHERE repository_id IN (SELECT id FROM demo_repos));
+DELETE FROM plan_blocks WHERE plan_id IN (SELECT id FROM plans WHERE repository_id IN (SELECT id FROM demo_repos));
+DELETE FROM plan_dependencies WHERE plan_id IN (SELECT id FROM plans WHERE repository_id IN (SELECT id FROM demo_repos))
+   OR requires_plan_id IN (SELECT id FROM plans WHERE repository_id IN (SELECT id FROM demo_repos));
+DELETE FROM plan_messages WHERE plan_id IN (SELECT id FROM plans WHERE repository_id IN (SELECT id FROM demo_repos));
+DELETE FROM plans WHERE repository_id IN (SELECT id FROM demo_repos);
+DELETE FROM lessons WHERE repository_id IN (SELECT id FROM demo_repos);
+DELETE FROM repositories WHERE id IN (SELECT id FROM demo_repos);
+COMMIT;
+SQL
+```
+
+Spoke SQLite (laptop: `~/.local/share/agent-hq/agent-hq.sqlite`; backup with
+`sqlite3 <db> ".backup '<path>.bak'"` first): delete the projected demo rows
+(`worker_plans`, `worker_history`, `worker_sessions`, `worker_lessons`, `worker_repos` where
+`repo_name`/`repository_id` names the demo repo), using the same repository-name match. Then run
+`GET /dashboard` and `list_repositories` to confirm the demo rows are gone and the counts dropped.
+
+## First-index and re-index semantics
+
+Indexing a plan file is not an edit:
+
+- A plan row with an **empty `content_hash`** (first index of a file that already existed) gets
+  its hash and progress recorded via `IPlanStore.IndexContentAsync` with **no** `updated_at`
+  change, **no** version bump and **no** `plan.updated` event. `plan.updated` fires only for a
+  non-empty hash change (an external edit).
+- When a registration changes a plan directory, `RefreshPlanDirectoryAsync` recomputes registered
+  siblings. If a sibling's hash drifted but its progress (`checked`/`total`) is unchanged, the
+  hash is re-indexed via `ReindexContentAsync` — again no `updated_at`/version bump and no
+  `plan.updated`. Only a progress change bumps/emits. `abandoned` siblings are skipped entirely.
+
+These rules stop first-index/re-registration from stamping old plans "updated now" in the
+`Updated desc` order.
+
 ## CI
 
 `.github/workflows/deploy.yml` runs build → test → publish → deploy → check on pushes to `main`

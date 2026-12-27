@@ -233,6 +233,50 @@ public class WebUiContractTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         Assert.Contains("openPlan(item.id)", js);
     }
 
+    /// <summary>dashboard-reliability steps 6–7: the board comes first, the Build panel is a
+    /// collapsed persistent summary, lists are capped, build events are hidden from the
+    /// Activity feed behind a toggle, and all three build types are known to the stream.</summary>
+    [Fact]
+    public async Task BuildPanelIsCollapsedBelowTheBoardAndBuildActivityIsHiddenByDefault()
+    {
+        var html = await app.Client.GetStringAsync("/index.html");
+        var js = await app.Client.GetStringAsync("/app.js");
+
+        // The plan board is the first thing on load; the Build panel follows it, collapsed.
+        var boardAt = html.IndexOf("<section id=\"board\"", StringComparison.Ordinal);
+        var buildAt = html.IndexOf("<section id=\"build-panel\"", StringComparison.Ordinal);
+        Assert.True(boardAt >= 0 && buildAt > boardAt,
+            "the plan board must precede the Build panel (board visible on load without a click)");
+        Assert.Contains("id=\"build-panel\" class=\"build-panel collapsed\"", html);
+        Assert.Contains("id=\"build-summary\"", html);
+        Assert.Contains("id=\"btn-build-problems-all\"", html);
+        Assert.Contains("id=\"show-build-activity\"", html);
+        Assert.Contains("Show build activity", html);
+        Assert.Contains("id=\"activity-breakdown\"", html);
+
+        // Collapse choice persists; lists are capped client-side while counts stay server-side.
+        Assert.Contains("localStorage.getItem(BUILD_PANEL_KEY)", js);
+        Assert.Contains("localStorage.setItem(BUILD_PANEL_KEY", js);
+        Assert.Contains("restoreBuildPanel();", js);
+        Assert.Contains("problems.slice(0, 5)", js);
+        Assert.Contains("recent.slice(0, 10)", js);
+        Assert.Contains("problemShowAll", js);
+
+        // Build events are hidden by default behind the toggle, excluded from the breakdown,
+        // and known to the event stream (so the unknown-type scanner no longer re-applies them).
+        Assert.Contains("if (!state.showBuildActivity && isBuildEvent(evt)) return;", js);
+        Assert.Contains("renderActivityBreakdown", js);
+        Assert.Contains("showBuildActivity", js);
+        foreach (var t in new[] { "build.snapshot", "build.step", "build.problem" })
+            Assert.Contains($"\"{t}\"", js);
+        // Known types must be in KNOWN_EVENTS (named listeners), not left to the unknown scan.
+        var knownStart = js.IndexOf("const KNOWN_EVENTS = [", StringComparison.Ordinal);
+        Assert.True(knownStart >= 0);
+        var knownBlock = js.Substring(knownStart, js.IndexOf("];", knownStart, StringComparison.Ordinal) - knownStart);
+        foreach (var t in new[] { "build.snapshot", "build.step", "build.problem" })
+            Assert.Contains($"\"{t}\"", knownBlock);
+    }
+
     /// <summary>Activity-dashboard V5: every field the board renderer reads is present in
     /// the GET /dashboard response (camelCase), served by the real host.</summary>
     [Fact]

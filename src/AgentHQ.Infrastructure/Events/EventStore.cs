@@ -96,4 +96,32 @@ public sealed class EventStore : IEventStore
         return await conn.ExecuteScalarAsync<long?>(
             "SELECT MIN(seq) FROM events WHERE at >= @atMs", new { atMs });
     }
+
+    public async Task<int> PruneBuildProblemsAsync(long olderThanMs, int keepPerFingerprint)
+    {
+        await using var conn = _db.Open();
+        var removed = await conn.ExecuteAsync(
+            "DELETE FROM events WHERE type = 'build.problem' AND at < @olderThanMs",
+            new { olderThanMs });
+        // Fingerprint is a payload field (no step column on these rows); JSON1 is built into
+        // the bundled SQLite. '' groups rows whose payload carries no fingerprint.
+        var fingerprints = (await conn.QueryAsync<string>(
+            @"SELECT DISTINCT COALESCE(json_extract(payload, '$.fingerprint'), '')
+              FROM events WHERE type = 'build.problem'")).ToList();
+        foreach (var fp in fingerprints)
+        {
+            removed += await conn.ExecuteAsync(
+                @"DELETE FROM events WHERE type = 'build.problem'
+                    AND COALESCE(json_extract(payload, '$.fingerprint'), '') = @fp
+                    AND seq NOT IN (
+                      SELECT seq FROM events WHERE type = 'build.problem'
+                        AND COALESCE(json_extract(payload, '$.fingerprint'), '') = @fp
+                      ORDER BY seq DESC LIMIT @keep)",
+                new { fp, keep = keepPerFingerprint });
+        }
+        _log.Information(
+            "events.prune build.problem removed={Removed} olderThanMs={OlderThan} keepPerFingerprint={Keep}",
+            removed, olderThanMs, keepPerFingerprint);
+        return removed;
+    }
 }

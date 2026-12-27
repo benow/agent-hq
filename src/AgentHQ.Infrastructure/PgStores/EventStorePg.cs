@@ -99,4 +99,30 @@ public sealed class EventStorePg : IEventStore
         return await conn.ExecuteScalarAsync<long?>(
             "SELECT MIN(seq) FROM events WHERE at >= @atMs", new { atMs });
     }
+
+    public async Task<int> PruneBuildProblemsAsync(long olderThanMs, int keepPerFingerprint)
+    {
+        await using var conn = await _db.OpenAsync();
+        var removed = await conn.ExecuteAsync(
+            "DELETE FROM events WHERE type = 'build.problem' AND at < @olderThanMs",
+            new { olderThanMs });
+        var fingerprints = (await conn.QueryAsync<string>(
+            @"SELECT DISTINCT COALESCE(payload::jsonb ->> 'fingerprint', '')
+              FROM events WHERE type = 'build.problem'")).ToList();
+        foreach (var fp in fingerprints)
+        {
+            removed += await conn.ExecuteAsync(
+                @"DELETE FROM events WHERE type = 'build.problem'
+                    AND COALESCE(payload::jsonb ->> 'fingerprint', '') = @fp
+                    AND seq NOT IN (
+                      SELECT seq FROM events WHERE type = 'build.problem'
+                        AND COALESCE(payload::jsonb ->> 'fingerprint', '') = @fp
+                      ORDER BY seq DESC LIMIT @keep)",
+                new { fp, keep = keepPerFingerprint });
+        }
+        _log.Information(
+            "events.prune build.problem removed={Removed} olderThanMs={OlderThan} keepPerFingerprint={Keep}",
+            removed, olderThanMs, keepPerFingerprint);
+        return removed;
+    }
 }
