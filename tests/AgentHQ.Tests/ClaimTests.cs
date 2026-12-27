@@ -5,6 +5,8 @@ using AgentHQ.Core.Events;
 using AgentHQ.Core.Plans;
 using AgentHQ.Infrastructure.Services;
 using AgentHQ.Infrastructure.Stores;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 using Xunit;
 
 namespace AgentHQ.Tests;
@@ -330,5 +332,134 @@ public class ClaimTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         Assert.Equal("wt", projected.GetProperty("claimWorktree").GetString());
         Assert.Equal("zcode/wt", projected.GetProperty("claimBranch").GetString());
         Assert.Equal(JsonValueKind.Array, projected.GetProperty("writeScope").ValueKind);
+    }
+
+    private async Task<McpClient> ConnectMcpAsync()
+    {
+        var transport = new HttpClientTransport(new HttpClientTransportOptions
+        {
+            Endpoint = new Uri(app.Client.BaseAddress!, "/mcp"),
+            TransportMode = HttpTransportMode.StreamableHttp
+        }, app.Client);
+        return await McpClient.CreateAsync(transport);
+    }
+
+    private static string McpText(CallToolResult result) =>
+        string.Concat(result.Content.OfType<TextContentBlock>().Select(b => b.Text));
+
+    private static JsonDocument McpJson(CallToolResult result) => JsonDocument.Parse(McpText(result));
+
+    [Fact]
+    public async Task Mcp_ClaimReleaseScopeAndSubmit_WireEndToEnd()
+    {
+        await app.RegisterRepositoryAsync();
+        var created = await app.SubmitPlanAsync("mcp claim plan", AgentHQApp.PlanMarkdown());
+        var id = created.GetProperty("id").GetString()!;
+        var scopePlan = await app.SubmitPlanAsync("mcp scope plan", AgentHQApp.PlanMarkdown());
+        var scopeId = scopePlan.GetProperty("id").GetString()!;
+
+        await using var client = await ConnectMcpAsync();
+
+        // claim_plan: first writer wins; a foreign live claim is refused naming the holder.
+        using var claimed = McpJson(await client.CallToolAsync("claim_plan", new Dictionary<string, object?>
+        {
+            ["planId"] = id, ["sessionId"] = "mcp-holder", ["worktree"] = "wt-mcp",
+            ["branch"] = "zcode/wt-mcp", ["note"] = "taking via mcp"
+        }));
+        Assert.True(claimed.RootElement.GetProperty("ok").GetBoolean(), claimed.RootElement.ToString());
+        Assert.Equal("mcp-holder", claimed.RootElement.GetProperty("claimedBy").GetString());
+        Assert.Equal("wt-mcp", claimed.RootElement.GetProperty("worktree").GetString());
+
+        using var refused = McpJson(await client.CallToolAsync("claim_plan", new Dictionary<string, object?>
+        {
+            ["planId"] = id, ["sessionId"] = "mcp-other", ["worktree"] = "", ["branch"] = "", ["note"] = ""
+        }));
+        Assert.False(refused.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Contains("mcp-holder", refused.RootElement.GetProperty("error").GetString());
+
+        // list_plans carries the claim fields + filters; includeClaimed keeps claimed ready rows.
+        using var listed = McpJson(await client.CallToolAsync("list_plans", new Dictionary<string, object?>
+        {
+            ["repo"] = app.RepoRoot, ["status"] = "", ["ready"] = "", ["blocked"] = "",
+            ["includeClaimed"] = true
+        }));
+        var row = listed.RootElement.EnumerateArray().Single(p => p.GetProperty("id").GetString() == id);
+        Assert.Equal("mcp-holder", row.GetProperty("claimedBy").GetString());
+        Assert.Equal("wt-mcp", row.GetProperty("claimWorktree").GetString());
+
+        // set_plan_write_scope: claimant updates; a foreign session is refused naming holder.
+        using var scopeSet = McpJson(await client.CallToolAsync("set_plan_write_scope", new Dictionary<string, object?>
+        {
+            ["planId"] = id, ["writeScope"] = "[\"src/mcp\",\"docs/mcp\"]",
+            ["sessionId"] = "mcp-holder", ["by"] = ""
+        }));
+        Assert.True(scopeSet.RootElement.GetProperty("ok").GetBoolean(), scopeSet.RootElement.ToString());
+        Assert.Equal(new[] { "src/mcp", "docs/mcp" },
+            scopeSet.RootElement.GetProperty("writeScope").EnumerateArray().Select(e => e.GetString()).ToList());
+
+        using var scopeRefused = McpJson(await client.CallToolAsync("set_plan_write_scope", new Dictionary<string, object?>
+        {
+            ["planId"] = id, ["writeScope"] = "src/other", ["sessionId"] = "mcp-other", ["by"] = ""
+        }));
+        Assert.False(scopeRefused.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Contains("mcp-holder", scopeRefused.RootElement.GetProperty("error").GetString());
+
+        // release_plan: a live foreign claim is refused; the holder releases it.
+        using var earlyRelease = McpJson(await client.CallToolAsync("release_plan", new Dictionary<string, object?>
+        {
+            ["planId"] = id, ["sessionId"] = "mcp-other", ["note"] = "not mine", ["by"] = ""
+        }));
+        Assert.False(earlyRelease.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Contains("mcp-holder", earlyRelease.RootElement.GetProperty("error").GetString());
+        using var released = McpJson(await client.CallToolAsync("release_plan", new Dictionary<string, object?>
+        {
+            ["planId"] = id, ["sessionId"] = "mcp-holder", ["note"] = "done", ["by"] = ""
+        }));
+        Assert.True(released.RootElement.GetProperty("ok").GetBoolean(), released.RootElement.ToString());
+
+        // submit_plan keeps both A (description) and B (writeScope array) on the wire.
+        using var submitted = McpJson(await client.CallToolAsync("submit_plan", new Dictionary<string, object?>
+        {
+            ["repo"] = app.RepoRoot, ["name"] = "mcp both features",
+            ["markdown"] = AgentHQApp.PlanMarkdown(),
+            ["description"] = "MCP both features",
+            ["writeScope"] = new[] { "src/mcp2" }
+        }));
+        Assert.Equal("MCP both features", submitted.RootElement.GetProperty("description").GetString());
+        var bothId = submitted.RootElement.GetProperty("id").GetString()!;
+        using var read = McpJson(await client.CallToolAsync("read_plan", new Dictionary<string, object?>
+        {
+            ["planId"] = bothId
+        }));
+        Assert.Equal(new[] { "src/mcp2" },
+            read.RootElement.GetProperty("writeScope").EnumerateArray().Select(e => e.GetString()).ToList());
+
+        // set_plan_write_scope on the unrelated plan clears cleanly (empty string).
+        using var cleared = McpJson(await client.CallToolAsync("set_plan_write_scope", new Dictionary<string, object?>
+        {
+            ["planId"] = scopeId, ["writeScope"] = "", ["sessionId"] = "", ["by"] = ""
+        }));
+        Assert.True(cleared.RootElement.GetProperty("ok").GetBoolean(), cleared.RootElement.ToString());
+    }
+
+    [Fact]
+    public async Task Claim_Clears_On_CloseArchived()
+    {
+        var id = await NewPlanAsync("claim clear archive");
+        await ClaimOkAsync(id, new { sessionId = "ses-archive", note = "owned" });
+        var detail = await app.GetPlanAsync(id);
+        var file = detail.GetProperty("file").GetString()!;
+        var slug = detail.GetProperty("slug").GetString()!;
+        var doneDir = Path.Combine(app.PlansDir, "done");
+        Directory.CreateDirectory(doneDir);
+        var archived = Path.Combine(doneDir, slug + ".md");
+        File.Move(file, archived);
+
+        var closed = await app.Client.PostAsJsonAsync($"/plans/{id}/close-archived",
+            new { archivedPath = archived, sessionId = "ses-archive", by = "andy", note = "archived" });
+        Assert.True(closed.IsSuccessStatusCode, await closed.Content.ReadAsStringAsync());
+        var after = await app.GetPlanAsync(id);
+        Assert.Equal("done", after.GetProperty("status").GetString());
+        Assert.False(after.TryGetProperty("claimedBy", out _), "claim must clear when archived/done");
     }
 }

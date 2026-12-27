@@ -721,8 +721,10 @@ public static class ApiEndpoints
                         outcome.Plan.IsBlockedBool, outcome.Plan.BlockedReason, outcome.Plan.SessionExternalId,
                         outcome.Plan.ImplementedBySessionId, outcome.Plan.Checked, outcome.Plan.Total,
                         outcome.Plan.Version, outcome.Plan.Created, outcome.Plan.Updated, outcome.Plan.Finished,
-                        Worker: null, outcome.Plan.ClaimedBy, outcome.Plan.Claimed, outcome.Plan.ClaimWorktree,
-                        outcome.Plan.ClaimBranch, WriteScope.Parse(outcome.Plan.WriteScope))),
+                        Worker: null, Description: outcome.Plan.Description ?? "",
+                        ClaimedBy: outcome.Plan.ClaimedBy, ClaimedAt: outcome.Plan.Claimed,
+                        ClaimWorktree: outcome.Plan.ClaimWorktree, ClaimBranch: outcome.Plan.ClaimBranch,
+                        WriteScope: WriteScope.Parse(outcome.Plan.WriteScope))),
                 warnings = outcome.Warnings
             }),
             202 => Results.Accepted(null, new

@@ -57,9 +57,15 @@ public class PlanLifecycleIntegrationTests(AgentHQApp app) : IClassFixture<Agent
         Assert.Equal("verified", Get(detail, "status"));
         Assert.Equal("sess1", Get(detail, "implementedBy"));
         var history = detail.GetProperty("history").EnumerateArray().ToList();
+        // The implement transition also records the plan's claim as a history row (command
+        // "claim", from==to); the lifecycle sequence itself is the non-metadata rows.
+        Assert.Contains(history, h => h.GetProperty("command").GetString() == "claim"
+            && h.GetProperty("actorSessionId").GetString() == "sess1");
+        var transitions = history.Where(h =>
+            h.GetProperty("command").GetString() is not ("claim" or "release"));
         Assert.Equal(new[] { "submitted→refining", "refining→in_review", "in_review→implementing",
                               "implementing→implemented", "implemented→verifying", "verifying→verified" },
-            history.Select(h => $"{h.GetProperty("fromStatus")}→{h.GetProperty("toStatus")}"));
+            transitions.Select(h => $"{h.GetProperty("fromStatus")}→{h.GetProperty("toStatus")}"));
         // Nulls are omitted from JSON: absence of gitHead means "not a git repo" (the temp
         // repository is not one), so no gitHead key is expected at all.
         Assert.All(history, h => Assert.False(h.TryGetProperty("gitHead", out _)));

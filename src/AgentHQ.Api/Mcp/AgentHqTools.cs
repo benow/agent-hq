@@ -83,13 +83,13 @@ public static class AgentHqTools
             set.Contains("reasoning"), set.Contains("tool"), set.Contains("steps")));
     }
 
-    [McpServerTool, Description("Submit a plan (markdown shape: the hub writes docs/plans/<slug>.md; for a spoke-owned repository the submit is queued to the owning spoke, which writes and registers the file and returns routed=true + workerId/commandId). Convention sections: Goal, Context, Steps (markdown checkboxes = progress), Dependencies, Verification Criteria, Documentation, Status Log. Draft against list_lessons so past oversight classes are designed out. Optional description = terse one-line plan summary (≤240 chars); pass \"\" or omit to derive it deterministically from the plan's Summary/Decision/Goal section, and a longer value is refused (422-style error). writeScope = \"\" for none, else the repo-relative path prefixes this plan will touch (JSON array string or comma-separated list; collision-guards: entries must be relative, no '..'). Returns slug, description + soft-validation warnings; repo accepts a repository id, root path, or spoke repo name from list_repositories. To register a plan file that already exists on disk (a drafted single file or a multi-file plan's overview), use the hub UI or POST /plans with filePath — the hub adopts it without writing; the MCP tool does not take filePath to keep this call's contract stable.")]
-    public static async Task<object> SubmitPlan(string repo, string name, string markdown, string writeScope,
-        FleetService fleet, JsonElement? description = null)
+    [McpServerTool, Description("Submit a plan (markdown shape: the hub writes docs/plans/<slug>.md; for a spoke-owned repository the submit is queued to the owning spoke, which writes and registers the file and returns routed=true + workerId/commandId). Convention sections: Goal, Context, Steps (markdown checkboxes = progress), Dependencies, Verification Criteria, Documentation, Status Log. Draft against list_lessons so past oversight classes are designed out. Optional description = terse one-line plan summary (≤240 chars); pass \"\" or omit to derive it deterministically from the plan's Summary/Decision/Goal section, and a longer value is refused (422-style error). optional writeScope = omitted/\"\" for none, else the repo-relative path prefixes this plan will touch (JSON array or comma-separated string; collision-guards: entries must be relative, no '..'). Returns slug, description + soft-validation warnings; repo accepts a repository id, root path, or spoke repo name from list_repositories. To register a plan file that already exists on disk (a drafted single file or a multi-file plan's overview), use the hub UI or POST /plans with filePath — the hub adopts it without writing; the MCP tool does not take filePath to keep this call's contract stable.")]
+    public static async Task<object> SubmitPlan(string repo, string name, string markdown,
+        FleetService fleet, JsonElement? description = null, JsonElement? writeScope = null)
     {
         if (!TryParseOptionalString(description, out var descriptionText))
             return new { error = "description must be a string" };
-        var (scope, scopeError) = ParseScopeArgument(writeScope);
+        var (scope, scopeError) = ParseScopeElement(writeScope);
         if (scopeError is not null) return new { error = scopeError };
         var outcome = await fleet.SubmitAsync(repo, name, markdown,
             description: descriptionText, writeScope: scope);
@@ -372,6 +372,26 @@ public static class AgentHqTools
 
     /// <summary>set_plan_write_scope's text argument: a JSON array string is parsed strictly
     /// (a malformed array is refused, never half-read); otherwise comma/newline separation.</summary>
+    private static (IReadOnlyList<string>? Scope, string? Error) ParseScopeElement(JsonElement? element)
+    {
+        if (element is null || element.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+            return (Array.Empty<string>(), null);
+        if (element.Value.ValueKind == JsonValueKind.String)
+            return ParseScopeArgument(element.Value.GetString() ?? "");
+        if (element.Value.ValueKind == JsonValueKind.Array)
+        {
+            var list = new List<string>();
+            foreach (var item in element.Value.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String)
+                    return (null, "writeScope must be a JSON array of strings or a comma-separated list");
+                list.Add(item.GetString() ?? "");
+            }
+            return (list, null);
+        }
+        return (null, "writeScope must be a JSON array of strings or a comma-separated list");
+    }
+
     private static (IReadOnlyList<string>? Scope, string? Error) ParseScopeArgument(string raw)
     {
         var text = (raw ?? "").Trim();

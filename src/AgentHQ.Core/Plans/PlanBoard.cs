@@ -26,7 +26,6 @@ public sealed record BoardClash(string PlanId, string Slug, IReadOnlyList<string
 /// and the paths both declared. Advisory — the strip shows it, nothing blocks.</summary>
 public sealed record BoardClashPair(string PlanId, string PlanSlug, string OtherPlanId,
     string OtherPlanSlug, IReadOnlyList<string> Paths);
->>>>>>> 4150630 (plans: claim fields, write scope, and first-writer-wins store paths (R1/R2 core))
 
 /// <summary>A direct dependency edge: <see cref="PlanId"/> requires <see cref="RequiresPlanId"/>.</summary>
 public sealed record BoardDependency(string PlanId, string RequiresPlanId);
