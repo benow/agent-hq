@@ -120,7 +120,7 @@ agent tools (Cursor, DSH, ZCode — no single-tool dependency).
   a plan's linked session as live when the registry is fresh (existing 30 min) **or** a
   `build.step` for that session landed within the last 15 min; `activeSessions` includes those
   build-active sessions (source `build`). Tests in `PlanBoardTests` / dashboard tests.
-- [ ] 9. Demo exclusion: remove the `-tmp-agenthq-demo-repo` repository and its plans from the
+- [x] 9. Demo exclusion: remove the `-tmp-agenthq-demo-repo` repository and its plans from the
   production hub (document the exact cleanup in `docs/operations.md`), and make
   `scripts/seed-demo.sh` refuse a non-loopback target unless an explicit `--allow-remote`.
   Verify dashboard counts drop and demo rows are gone. **Code + procedure done** (non-loopback
@@ -129,7 +129,7 @@ agent tools (Cursor, DSH, ZCode — no single-tool dependency).
   `-tmp-hub-mirror-agent-hq` and their plans, hub Pg + laptop spoke SQLite with backups) and
   the live count verification are done by the lead — the implementation worker did not touch
   production data.
-- [ ] 10. Docs + gate: update `docs/operations.md`, affected `AGENTS.md` feature files, and
+- [x] 10. Docs + gate: update `docs/operations.md`, affected `AGENTS.md` feature files, and
   `docs/features/mcp.md` if tool text changes; run `scripts/test.sh`; `node --check
   src/AgentHQ.Api/wwwroot/app.js`; deploy via `scripts/agent-hq-deploy.sh`; live-verify MCP and
   browser (DOM + screenshot); record evidence in the Status Log. **Done in the branch:**
@@ -281,3 +281,15 @@ agent tools (Cursor, DSH, ZCode — no single-tool dependency).
     and passed on retry; no test files were changed by this fix.
   - Steps 9 and 10 remain unchecked for their lead-owned live parts (production demo cleanup,
     deploy, post-deploy verify).
+
+### 2026-12-26/27 — landed, deployed, live-verified, archived (lead)
+
+- **Landing:** D1 fix (`42ec34f`) independently re-verified PASS (dashboard-verify: `.scratch/verify-reliability/ui/reverify.json`, `r2-1440-*`, `r2-1280-*`, `full-suite-2.out`; 429 passed / 0 failed / 4 skipped). Merged to main as `bab7fe8` (CI run **52028914918**: build-and-test + deploy success). Hub image `agent-hq:bab7fe8` started 2026-12-27T00:10:06Z. Laptop spoke rebuilt/deployed from the same main (`scripts/agent-hq-deploy.sh`): release `20261227T001157Z-bab7fe8`, healthy after 16 s, current switched.
+- **V1 live PASS** — 10 consecutive `get_build_status` calls on the deployed hub: `lastEventSeq` 332436 → 332436 (0 events), `currentStep: idle`.
+- **V3 live PASS** — before: `events` total 40,835 with build.problem backlog; hub prune at 00:10:22Z logged `events.prune build.problem removed=291601`. After: build.problem events **444** (was **292,041**); `over50 = 0` (max 50 per fingerprint), `older48h = 0`; 11 fingerprints within bounds. `build_problems` table: 25 rows (13 open, 12 resolved); `get_build_status` shows 13 open problems. The 292k storm is gone.
+- **V4 live PASS (with a board-length nuance)** — production hub, 1440×1000, real `/login`: on load board first (`boardTop=52`, height 948), Build collapsed, `main` overflow-y auto; summary text after the fetch settles: `fresh · idle · 13 open problems · snapshot 48s ago` (the first paint briefly reads `collapsed · no snapshot yet` before `/build/status` returns); topbar Build expands and scrolls (`buildTop=52`, `mainScrollTop=960`); 5 problems → `Show all (13)` → 13; 10 recent steps; three states persist across reload; Activity 9 plan rows / 0 build → toggle 50 rows / 41 build → off 9 / 0; Now chip 31 of 402 once the filter applies (~1 s). **Nuance:** on the full 402-row board a wheel over the table scrolls the table first (internal scroll), so the collapsed summary below the fold is reached by the topbar Build button (one click) — or after the table reaches its end; the scroll-reachability verified in scratch at 28/40 rows holds when the table is short. Console errors: only the pre-existing `/favicon.ico` 401; 0 failed responses/requests. Evidence: `~/.nastv/verify-reliability-live/live-ui-result.json`, `live-01..05-*.png`, `now-probe.cjs`, `live-06-now.png`.
+- **V5 live PASS** — `get_dashboard {windowDays:7}`: counts `{inProgress:5, queued:4, verificationQueue:5, recentlyFinished:54, blocked:0, stalled:4, attention:9}`, activeSessions 3. Manual recount (list_plans): inProgress 5 = implementing 2 + verifying 2 + fixing 1; 402 plans / 18 repos, no demo slug or demo repo; blocked 0 so absent from stalled; Cursor qa-batch `epg-matcher-and-suggestions` (`session bc-94791888…`) is `sessionLive=true`, `stalled=false`, in activeSessions with `source:"build"`; `canary-01` and `soak-wipe` also active (`source:"build"`). `build-queue-reliability` reads stalled because the canary harness posts build activity under its own session ids, not the plan's recorded `bc-2ff42d03…` — filed as finding `agenthq/plan-stalled-despite-harness-build-activity`.
+- **V6 live PASS** — after the laptop spoke restart (00:12:35Z, `bab7fe8`), 0 `plan.updated` / `sibling-registered` events from re-indexing; the only recent plan.updated is the canary plan-doc commit at 00:11:45Z before the upgrade; watcher re-point moves (QA landings) are intended.
+- **V7 PASS** — full suite green (worker + verifier: 429 passed / 0 failed / 4 skipped; CI build-and-test success), `node --check` clean, deploy check green, live probes recorded, worktree removed, branch merged, plan archived.
+- **Step 9 (lead-owned)** — production demo cleanup was completed earlier on 2026-12-26 (spoke SQLite `-tmp-agenthq-demo-repo` 10 plans + dependents + repo; hub PG `-data-demo` 2 plans and `-tmp-hub-mirror-agent-hq` repos; backups in `~/.nastv/backups/agent-hq-demo-cleanup-20261226T231540Z/` and `~/agent-hq-backups/hub-20261226T231540Z.sql.gz`); live verification above confirms no demo rows/repos; `seed-demo.sh` non-loopback guard verified (D2).
+- **Also filed:** `deploy/frontend-recreate-brief-api-outage` (from E1's live run; frontend-only restart briefly refused :8500 while backend was up).
