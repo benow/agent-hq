@@ -268,3 +268,24 @@ refusal.
 onto `origin/main` @ `4d03b8e` (base `f361ac6`). Post-land: run `scripts/hq-install-hooks.sh` in `/home/andy/Projects/agent-hq` (and in
 each pushing worktree, or set an absolute `core.hooksPath`) so the live guard becomes effective.
 
+
+## Landing + re-verification (2026-12-27)
+
+- Verifier-defect fixes landed on `main` as `866a411` (`d6f08eb` code, `22a1dd6` plan log);
+  CI run **52044450438 success**, hub deployed. Shared checkout hook installed with
+  `scripts/hq-install-hooks.sh`; `core.hooksPath` set to the absolute
+  `/home/andy/Projects/agent-hq/.githooks` so every worktree resolves the live guard (the legacy
+  inert `.git/hooks/pre-push` was removed).
+- Independent re-verification (`dashboard-verify`): **Defect 1 PASS** (hook resolution from
+  shared checkout + worktrees; `hq-scripts-test.sh` 88/0; scratch repo/worktree and real-worktree
+  pushes to a scratch bare remote refused by a foreign claim then allowed after release;
+  `HQ_LAND_IGNORE_CLAIMS=1` bypass remains by design) and **Defect 2 PASS** (live hub: foreign
+  `claim_plan`, `set_plan_write_scope`, `release_plan` and outsider release all return a single
+  synchronous `{ok:false,error}` naming holder, claim time and release path; same-holder operations
+  succeed; no command queued on refusal). Evidence: `~/.nastv/verify-collision-guards-fixes/VERDICT.md`.
+- Residual risks recorded: the guard is local/advisory (`--no-verify`, `HQ_LAND_IGNORE_CLAIMS=1`);
+  claims live in the clone's `hq-claims.json`, not the hub store; a fresh clone/reset needs
+  `hq-install-hooks.sh` re-run; a stale-projection race still resolves at the spoke
+  (first-writer-wins).
+- Archived to `docs/plans/done/agent-hq-collision-guards.md`; hub row verified → done with
+  landed/deployed facts via the close path.
