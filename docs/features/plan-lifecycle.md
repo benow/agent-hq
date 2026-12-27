@@ -19,7 +19,11 @@ The header block above the first `## ` section may declare `Summary:`, `User imp
 `Origin:`, `Depends on:`, `Supersedes:`, `Superseded by:`, and `Waiting on:` lines (a
 bullet list under `## Dependencies` also declares `dependsOn`). Parsing is deterministic and
 literal; only declared fields update, unresolved relationship slugs are warnings (never a
-silent drop), and over-long explicit values are refused rather than truncated. `summary`
+silent drop), and over-long explicit values are refused rather than truncated. On a routed
+submit, the hub preflights relationships against fleet-known plans — hub rows, spoke
+projections, and routed submits for the same worker/repository that are queued **or
+successfully finished but not yet projected** (failed commands do not count); unknown slugs
+still warn, and the spoke remains the authoritative resolver. `summary`
 falls back to the terse description extraction; `userImpact` has no derived fallback. The
 metadata setter (`set_plan_metadata` / `PATCH /plans/{id}/metadata`) updates the same fields
 and records who/when plus `plan.metadata_changed`; a metadata write to an undeclared field is

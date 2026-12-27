@@ -766,10 +766,11 @@ public sealed class FleetService
 
     /// <summary>Hub-side preflight warnings for a routed submit: the same soft-section and
     /// document-metadata checks the spoke will run, with relationship tokens resolved against
-    /// every fleet-known plan id/slug (hub rows plus spoke projections) and queued routed
-    /// submit targets for the same worker/repository (a create still in flight is not
-    /// projected yet) so a known dependency never produces a false warning. Unresolved tokens
-    /// are warnings, never stored links; the spoke remains the authoritative resolver.</summary>
+    /// every fleet-known plan id/slug (hub rows plus spoke projections) and preflight-relevant
+    /// routed submit targets for the same worker/repository — queued creates AND creates whose
+    /// command finished successfully but whose plan is not projected yet (projection lag); failed
+    /// commands are excluded — so a known dependency never produces a false warning. Unresolved
+    /// tokens are warnings, never stored links; the spoke remains the authoritative resolver.</summary>
     private async Task<IReadOnlyList<string>> SubmitPreflightWarningsAsync(string markdown,
         string repositoryId, string workerId, string repoName)
     {
@@ -779,7 +780,7 @@ public sealed class FleetService
         var takenSlugs = known.Select(k => k.Slug)
             .Where(s => !string.IsNullOrWhiteSpace(s))
             .ToHashSet(StringComparer.Ordinal);
-        foreach (var cmd in await _workers.ListUnfinishedCommandsAsync(workerId,
+        foreach (var cmd in await _workers.ListPreflightCommandsAsync(workerId,
                      AgentHqContract.CommandKindPlan, repoName))
         {
             string? target;
@@ -791,7 +792,7 @@ public sealed class FleetService
             catch (JsonException ex)
             {
                 _log.Warning(ex,
-                    "routed submit preflight: skipping unreadable queued command payload command={CommandId} worker={WorkerId} — payload is not valid JSON; the spoke remains authoritative for the queued submit",
+                    "routed submit preflight: skipping unreadable preflight command payload command={CommandId} worker={WorkerId} — payload is not valid JSON; the spoke remains authoritative for the queued/finished submit",
                     cmd.Id, workerId);
                 continue;
             }

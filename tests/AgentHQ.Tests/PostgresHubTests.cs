@@ -542,11 +542,28 @@ public sealed class PostgresHubTests(PostgresFixture pg) : IClassFixture<Postgre
                 Payload = "{}", IssuedAt = issued + 3
             });
             Assert.True(await workerStore.TrySaveResultAsync(first.Id, true, null, "h", issued + 4));
+            var failed = await workerStore.InsertCommandAsync(new WorkerCommandRow
+            {
+                Id = "pg-cmd-5-" + Guid.NewGuid().ToString("N")[..6], WorkerId = worker.Id,
+                Kind = "plan.command", Repo = "pg-preflight-repo", Actor = "a",
+                Payload = "{}", IssuedAt = issued + 5
+            });
+            Assert.True(await workerStore.TrySaveResultAsync(failed.Id, false, "nope", "h", issued + 6));
             var pending = await workerStore.ListUnfinishedCommandsAsync(
                 worker.Id, "plan.command", "pg-preflight-repo", 10);
             Assert.Equal(second.Id, Assert.Single(pending).Id);
             var limited = await workerStore.ListUnfinishedCommandsAsync(worker.Id, "plan.command", null, 1);
             Assert.Equal(second.Id, Assert.Single(limited).Id);
+
+            // Preflight listing returns unfinished PLUS successfully finished commands for the
+            // worker+repo, most recent first, bounded; failed, other-repo and other-kind commands
+            // are excluded.
+            var preflight = await workerStore.ListPreflightCommandsAsync(
+                worker.Id, "plan.command", "pg-preflight-repo", 10);
+            Assert.Equal([first.Id, second.Id], preflight.Select(c => c.Id).ToList());
+            var preflightLimited = await workerStore.ListPreflightCommandsAsync(
+                worker.Id, "plan.command", "pg-preflight-repo", 1);
+            Assert.Equal(first.Id, Assert.Single(preflightLimited).Id);
         }
         finally
         {

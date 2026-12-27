@@ -411,7 +411,9 @@ planner actions through `PlanService` — never raw `SetStatusAsync`/`RepointAsy
   → `ApplyCommandAsync(..., note:)`, where `command.ReasonTail ?? note` feeds
   `RecordTransitionAsync` (reason-taking commands keep their tail; hook-fed prompts unchanged).
   Routed submits preflight `PlanDocumentMetadataService.PreflightDocumentWarnings` against
-  fleet-known plan ids/slugs (hub rows + spoke projections + queued `worker_commands` submits
-  for the same worker/repository, parsed for the explicit slug or `PlanSlug.Derive(name)` with
-  the collision suffix) and return `warnings`; the spoke's `plan.created` event now carries
+  fleet-known plan ids/slugs (hub rows + spoke projections + `worker_commands` submits for the
+  same worker/repository that are **queued OR successfully finished (`result_ok = 1`) but not yet
+  projected** — `IWorkerStore.ListPreflightCommandsAsync`, most recent first, bounded; failed
+  commands do NOT count — parsed for the explicit slug or `PlanSlug.Derive(name)` with the
+  collision suffix) and return `warnings`; the spoke's `plan.created` event now carries
   `warnings` (metadata/soft-validation/relationship) alongside `slugWarning`.

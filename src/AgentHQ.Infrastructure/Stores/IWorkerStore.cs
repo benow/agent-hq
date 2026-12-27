@@ -78,6 +78,13 @@ public interface IWorkerStore
     /// uses it to see queued creates whose plans are not yet projected.</summary>
     Task<IReadOnlyList<WorkerCommandRow>> ListUnfinishedCommandsAsync(string workerId,
         string? kind = null, string? repo = null, int limit = 500);
+    /// <summary>Preflight-relevant commands for a worker: unfinished (result_ok IS NULL) plus
+    /// successfully finished (result_ok = 1), optionally narrowed to one kind and repository,
+    /// most recent first and bounded. Read-only; routed-submit preflight uses it to see queued
+    /// creates AND creates that just succeeded before their plan is projected. Failed commands
+    /// are excluded — the spoke remains authoritative for resolution.</summary>
+    Task<IReadOnlyList<WorkerCommandRow>> ListPreflightCommandsAsync(string workerId,
+        string? kind = null, string? repo = null, int limit = 500);
     /// <summary>Claims up to <paramref name="max"/> queued (un-leased, no result) envelopes
     /// and sets the lease; returns them with LeaseUntil set.</summary>
     Task<IReadOnlyList<WorkerCommandRow>> ClaimAsync(string workerId, long now, long leaseUntil, int max);

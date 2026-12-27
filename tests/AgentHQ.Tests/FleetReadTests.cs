@@ -831,4 +831,114 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
         Assert.Contains(unknownWarnings, w => w.Contains(foreignSlug));
     }
 
+    [Fact]
+    public async Task McpRoutedSubmitPreflightTreatsSuccessfullyFinishedSubmitTargetsAsKnown()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var repoName = "preflight-finished-repo-" + suffix;
+        await SeedSpokeAsync("legion-preflight-finished-" + suffix, repoName,
+            "preflight-finished-plan-" + suffix, "preflight-finished-seed-" + suffix, "submitted",
+            "# Seed\n\n## Goal\nx\n");
+        await using var client = await ConnectAsync();
+        var fleet = app.Get<FleetService>();
+        var workerStore = app.Get<IWorkerStore>();
+
+        // A routed submit whose command finished successfully, but whose plan is NOT projected
+        // yet (projection lag): the immediate dependent must not get a false unresolved warning.
+        var baseName = "finished base " + suffix;
+        var derivedSlug = PlanSlug.Normalize(baseName);
+        var finishedBase = await fleet.SubmitAsync(repoName, baseName,
+            AgentHQApp.PlanMarkdown("finished base"));
+        Assert.True(finishedBase.Ok, finishedBase.Error);
+        Assert.True(finishedBase.Routed);
+        Assert.NotNull(finishedBase.CommandId);
+        Assert.True(await workerStore.TrySaveResultAsync(finishedBase.CommandId!, true, null, "h",
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        var dependentMd = $"Depends on: {derivedSlug}\n" +
+            AgentHQApp.PlanMarkdown("finished dependent");
+        using var dependent = Json(await client.CallToolAsync("submit_plan", new Dictionary<string, object?>
+        {
+            ["repo"] = repoName, ["name"] = "finished dependent " + suffix, ["markdown"] = dependentMd
+        }));
+        Assert.True(dependent.RootElement.GetProperty("routed").GetBoolean(),
+            dependent.RootElement.ToString());
+        var dependentWarnings = dependent.RootElement.GetProperty("warnings").EnumerateArray()
+            .Select(w => w.GetString()!).ToList();
+        Assert.DoesNotContain(dependentWarnings, w => w.Contains(derivedSlug));
+        Assert.DoesNotContain(dependentWarnings, w => w.Contains("unresolved plan"));
+
+        // The explicit slug is used directly when present on the finished command.
+        var explicitSlug = "finished-explicit-" + suffix;
+        var explicitBase = await fleet.SubmitAsync(repoName, "finished explicit " + suffix,
+            AgentHQApp.PlanMarkdown("finished explicit"), slug: explicitSlug);
+        Assert.True(explicitBase.Ok, explicitBase.Error);
+        Assert.True(explicitBase.Routed);
+        Assert.NotNull(explicitBase.CommandId);
+        Assert.True(await workerStore.TrySaveResultAsync(explicitBase.CommandId!, true, null, "h",
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 1));
+        var explicitDepMd = $"Depends on: {explicitSlug}\n" +
+            AgentHQApp.PlanMarkdown("finished explicit dep");
+        using var explicitDep = Json(await client.CallToolAsync("submit_plan", new Dictionary<string, object?>
+        {
+            ["repo"] = repoName, ["name"] = "finished explicit dep " + suffix,
+            ["markdown"] = explicitDepMd
+        }));
+        var explicitWarnings = explicitDep.RootElement.GetProperty("warnings").EnumerateArray()
+            .Select(w => w.GetString()!).ToList();
+        Assert.DoesNotContain(explicitWarnings, w => w.Contains(explicitSlug));
+        Assert.DoesNotContain(explicitWarnings, w => w.Contains("unresolved plan"));
+    }
+
+    [Fact]
+    public async Task McpRoutedSubmitPreflightIgnoresFailedAndForeignFinishedSubmitTargets()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var repoName = "preflight-failed-repo-" + suffix;
+        var otherRepoName = "preflight-finished-other-" + suffix;
+        await SeedSpokeAsync("legion-preflight-failed-" + suffix, repoName,
+            "preflight-failed-plan-" + suffix, "preflight-failed-seed-" + suffix, "submitted",
+            "# Seed\n\n## Goal\nx\n");
+        await SeedSpokeAsync("legion-preflight-finished-other-" + suffix, otherRepoName,
+            "preflight-finished-other-plan-" + suffix, "preflight-finished-other-seed-" + suffix,
+            "submitted", "# Other\n\n## Goal\nx\n");
+        await using var client = await ConnectAsync();
+        var fleet = app.Get<FleetService>();
+        var workerStore = app.Get<IWorkerStore>();
+
+        // A failed command must NOT count: the spoke remains authoritative, so the dependency
+        // still warns as unresolved.
+        var failedName = "failed base " + suffix;
+        var failedSlug = PlanSlug.Normalize(failedName);
+        var failedBase = await fleet.SubmitAsync(repoName, failedName,
+            AgentHQApp.PlanMarkdown("failed base"));
+        Assert.True(failedBase.Ok, failedBase.Error);
+        Assert.True(failedBase.Routed);
+        Assert.NotNull(failedBase.CommandId);
+        Assert.True(await workerStore.TrySaveResultAsync(failedBase.CommandId!, false,
+            "spoke refused the submit", "h", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+
+        // A successfully finished submit in another repository/worker is not a known target here.
+        var foreignName = "finished foreign base " + suffix;
+        var foreignSlug = PlanSlug.Normalize(foreignName);
+        var foreignBase = await fleet.SubmitAsync(otherRepoName, foreignName,
+            AgentHQApp.PlanMarkdown("finished foreign base"));
+        Assert.True(foreignBase.Ok, foreignBase.Error);
+        Assert.True(foreignBase.Routed);
+        Assert.NotNull(foreignBase.CommandId);
+        Assert.True(await workerStore.TrySaveResultAsync(foreignBase.CommandId!, true, null, "h",
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 1));
+
+        var unknownMd = $"Depends on: {failedSlug}, {foreignSlug}\n" +
+            AgentHQApp.PlanMarkdown("failed foreign dep");
+        using var unknown = Json(await client.CallToolAsync("submit_plan", new Dictionary<string, object?>
+        {
+            ["repo"] = repoName, ["name"] = "failed foreign dep " + suffix, ["markdown"] = unknownMd
+        }));
+        var unknownWarnings = unknown.RootElement.GetProperty("warnings").EnumerateArray()
+            .Select(w => w.GetString()!).ToList();
+        Assert.Contains(unknownWarnings, w => w.Contains(failedSlug));
+        Assert.Contains(unknownWarnings, w => w.Contains(foreignSlug));
+        Assert.Contains(unknownWarnings, w => w.Contains("unresolved plan"));
+    }
+
 }
