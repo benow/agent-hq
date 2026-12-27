@@ -171,7 +171,7 @@ public class AgentHQApp : IAsyncLifetime
         return false;
     }
 
-    public async Task WaitForEventAsync(string type, long sinceSeq, int timeoutMs = 8000)
+    public async Task WaitForEventAsync(string type, long sinceSeq, int timeoutMs = 20000)
     {
         var ok = await WaitForAsync(async () =>
             (await EventsSinceAsync(sinceSeq)).Any(e => e.Type == type), timeoutMs);

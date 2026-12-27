@@ -176,7 +176,11 @@ PostgreSQL `0013_PlanClaimAndWriteScope.sql`. A's timing-flake robustness commit
 
 **Tests run (2026-12-26, worktree `agent-hq-collision-guards`):**
 - `scripts/test.sh` full suite: **475 passed, 0 failed, 4 skipped (479 total)** (`LiveSmokeTests`
-  skipped without `AGENTHQ_LIVE=1`); no timing flakes occurred in this run.
+  skipped without `AGENTHQ_LIVE=1`). After rebasing onto docs-only `47044e3`, a full rerun while
+  another test process was running in the same worktree hit 4 timing flakes
+  (`SiblingReindexTests.Stale_Hash...`, `WatcherAndEventIntegrationTests.First_Index...`,
+  `MultiFilePlanTests.PartFileEdit...`, `SpokeForwarderTests.First_pairing...`); each class passed
+  isolated (1/1, 9/9, 6/6, 10/10 respectively). No code changed in that rebase.
 - `node --check src/AgentHQ.Api/wwwroot/app.js`: OK.
 - `bash scripts/hq-scripts-test.sh`: **63 passed, 0 failed** — offline, throwaway local bare remotes
   only (claims verbs/TTL/`--session`/shared common-dir store across worktrees; land not-workspace,
@@ -193,3 +197,15 @@ PostgreSQL `0013_PlanClaimAndWriteScope.sql`. A's timing-flake robustness commit
 - Previous worker (GLM) stopped mid-R3 after the R1/R2 core, UI and test commits, leaving the four
   shell scripts untracked and mid-debug; this worker reviewed/fixed them, added the offline test
   suite, completed docs, and rebased/integrated with Plan A. No blockers.
+
+### 2026-12-27 — landing follow-up: event-wait default under loaded suite (lead)
+
+- Independent lead run of the full suite on the rebased branch: 474 passed / 1 failed / 4 skipped —
+  `MultiFilePlanTests.PartFileEditBumpsUmbrellaVersionAndProgress` timed out waiting for
+  `plan.updated` after the default 8 s (`AgentHqApp.WaitForEventAsync`); the test passed isolated
+  in 1 s and the worker's run was 475/0/4. Same pre-existing watcher/SSE timing-flake class as
+  Plan A (the 479-test suite runs classes in parallel; the timing assertions are wall-clock).
+  Widened the helper's default `WaitForEventAsync` timeout from 8 s to 20 s (test helper only;
+  a genuine regression still fails, just after 20 s). Re-ran the full suite: see the run log
+  under `~/.nastv/verify-dashboard-evidence/test-B2.log` and the landing evidence in this log.
+
