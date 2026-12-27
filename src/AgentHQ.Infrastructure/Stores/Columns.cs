@@ -27,13 +27,18 @@ internal static class Columns
         content_hash AS ContentHash, checked AS Checked, total AS Total, version AS Version,
         created_at AS CreatedAt, updated_at AS UpdatedAt, finished_at AS FinishedAt,
         claimed_by AS ClaimedBy, claimed_at AS ClaimedAt, claim_worktree AS ClaimWorktree,
-        claim_branch AS ClaimBranch, write_scope AS WriteScope
+        claim_branch AS ClaimBranch, write_scope AS WriteScope,
+        title AS Title, summary AS Summary, user_impact AS UserImpact, origin AS Origin,
+        waiting_on AS WaitingOn, landed_sha AS LandedSha, deployed_sha AS DeployedSha,
+        deploy_run_id AS DeployRunId, verified_by AS VerifiedBy, verified_at AS VerifiedAt,
+        done_at AS DoneAt
         """;
 
     public const string History = """
         seq AS Seq, plan_id AS PlanId, from_status AS FromStatus, to_status AS ToStatus,
-        actor_type AS ActorType, actor_session_id AS ActorSessionId, command AS Command,
-        git_head AS GitHead, note AS Note, separation_of_duties_warning AS SeparationOfDutiesWarning,
+        actor_type AS ActorType, actor_session_id AS ActorSessionId, actor_harness AS ActorHarness,
+        command AS Command, git_head AS GitHead, note AS Note,
+        separation_of_duties_warning AS SeparationOfDutiesWarning,
         via_shortcut AS ViaShortcut, at AS At
         """;
 
@@ -99,13 +104,18 @@ internal static class Columns
         checked AS Checked, total AS Total, version AS Version, created_at AS CreatedAt,
         updated_at AS UpdatedAt, finished_at AS FinishedAt, markdown AS Markdown,
         claimed_by AS ClaimedBy, claimed_at AS ClaimedAt, claim_worktree AS ClaimWorktree,
-        claim_branch AS ClaimBranch, write_scope AS WriteScope
+        claim_branch AS ClaimBranch, write_scope AS WriteScope,
+        title AS Title, summary AS Summary, user_impact AS UserImpact, origin AS Origin,
+        waiting_on AS WaitingOn, landed_sha AS LandedSha, deployed_sha AS DeployedSha,
+        deploy_run_id AS DeployRunId, verified_by AS VerifiedBy, verified_at AS VerifiedAt,
+        done_at AS DoneAt, depends_on AS DependsOn, unblocks AS Unblocks,
+        supersedes AS Supersedes, superseded_by AS SupersededBy
         """;
 
     public const string WorkerHistory = """
         worker_id AS WorkerId, seq AS Seq, plan_id AS PlanId, from_status AS FromStatus,
         to_status AS ToStatus, actor_type AS ActorType, actor_session_id AS ActorSessionId,
-        command AS Command, git_head AS GitHead, note AS Note,
+        actor_harness AS ActorHarness, command AS Command, git_head AS GitHead, note AS Note,
         separation_of_duties_warning AS SeparationOfDutiesWarning, via_shortcut AS ViaShortcut, at AS At
         """;
 

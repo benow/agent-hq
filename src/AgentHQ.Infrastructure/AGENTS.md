@@ -363,3 +363,32 @@ planner actions through `PlanService` — never raw `SetStatusAsync`/`RepointAsy
   single poll delivery (then cleared). Never log it; never copy it anywhere else. A duplicate
   spoke name on approve is `422 name_taken` (pre-checked, and a lost race on the UNIQUE
   username is caught and mapped to the same answer) — the nonce stays pending.
+
+## Report metadata, relations and digest (plan-report-metadata)
+
+- Migrations: SQLite `0016_PlanReportMetadata.sql` / PG `0014_PlanReportMetadata.sql` add
+  `plans` columns (`title`, `summary`, `user_impact`, `origin`, `waiting_on`, `landed_sha`,
+  `deployed_sha`, `deploy_run_id`, `verified_by`, `verified_at`, `done_at`), the same on
+  `worker_plans` plus JSON relation lists (`depends_on`, `unblocks`, `supersedes`,
+  `superseded_by`), `actor_harness` on `plan_status_history`/`worker_history`, and the
+  `plan_supersessions` table. `Columns.*` alias every new column; add migration → Columns →
+  row model.
+- `PlanDocumentMetadataService` is the one document-metadata applier (submit/adopt, watcher,
+  content writes, sibling refresh, backfill); `PlanService.BackfillMetadataAsync` fills empty
+  title/summary at startup without events/version bumps. Explicit writes go through
+  `PlanService.SetMetadataAsync` (history `metadata` + `plan.metadata_changed` + `plan.superseded`
+  for new supersession edges). `SetStatusAsync` clears terminal-only facts when leaving
+  `verified`/`done` and clears done-only facts outside `done`; `SetOutcomeAsync` COALESCEs
+  supplied facts (never inferred).
+- `EventStore`/`EventStorePg` enrich every appended payload with envelope `seq`/`at`/`type`
+  (`AgentHqEvent.EnrichPayloadJson`); `WorkerStore`/`WorkerStorePg` do the same when merging
+  spoke events and serialize `WorkerService.SerializeEnriched` without duplicate keys.
+  Bulk/reconcile/archive transitions emit `plan.bulk_status_changed` (never `plan.status_changed`);
+  supersession emits `plan.superseded`.
+- `FleetService.PlanView` carries the new fields plus `DependsOn`/`Unblocks`/`Supersedes`/
+  `SupersededBy` (`AttachRelationsAsync` from hub stores; spoke projections carry JSON lists
+  built by `SpokeSnapshotBuilder`). `SpokeForwarder` executes routed metadata/outcome/blocked
+  commands through the same `PlanService` methods.
+- `DailyDigestService` is read-only over `IEventStore.ReadRangeAsync([from,to))` + FleetService
+  views; order `(at, slug, seq)`; housekeeping marks `plan.bulk_status_changed`,
+  `plan.superseded`, priority `plan.reconciled`.

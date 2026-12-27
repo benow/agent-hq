@@ -347,6 +347,10 @@ public static class AgentHqHost
             sp.GetRequiredService<PlanService>(),
             sp.GetRequiredService<CommandQueueService>(),
             claimTtl));
+        builder.Services.AddSingleton(sp => new DailyDigestService(
+            sp.GetRequiredService<IEventStore>(),
+            sp.GetRequiredService<FleetService>(),
+            logger.ForContext("Subsystem", "plans")));
         // MCP tool attribution: a tool call carries the authenticated identity as its actor
         // (parity with sessions); the accessor is how the tool façade reads the request.
         builder.Services.AddHttpContextAccessor();
@@ -426,6 +430,9 @@ public static class AgentHqHost
         // R1 idempotent backfill: rows created before the description column existed get their
         // deterministic fallback from the plan file; explicit descriptions are never touched.
         await plans.BackfillDescriptionsAsync();
+        // plan-report-metadata: idempotent title/summary backfill for rows that predate the
+        // columns; no re-index event storm, explicit values stay.
+        await plans.BackfillMetadataAsync();
         // First-start admin bootstrap: idempotent by username; later starts warn and ignore.
         // Spoke mode has no auth surface — identities live at the hub.
         if (spoke is null)

@@ -69,6 +69,7 @@ xUnit, one assembly. `dotnet test` is the gate for every change.
 | `LiveSmokeTests.cs` | Read-only checks against the real ZCode db, `AGENTHQ_LIVE=1` only |
 | `PlanReconcileTests.cs` | Ledger reconciliation: strict outstanding-work parser, pure planner classification/canonical/priority table, temp-git `origin/main` boundary (no host), SQLite apply/history/event assertions, CLI dry-run/apply/error paths, mutation-checked rules |
 | `DashboardEvidenceAndFiltersTests.cs` | dashboard-evidence-and-filters R1–R4: description extraction/validation/fallback/backfill/projection round-trip, write-up link validation/list/evidence/backfill matcher, API+MCP round-trips |
+| `PlanReportMetadataTests.cs` | plan-report-metadata R1–R7: H1 title/fallback, header metadata parser/merge/validation, relationships/unblocks/supersedes, blockedReason/waitingOn, done facts set/clear, event envelope+harness+bulk typing, daily digest window/ordering/housekeeping, spoke projection/route round-trip, reader allowlist |
 
 
 ## Adding to the E2E simulation

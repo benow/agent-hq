@@ -1,4 +1,4 @@
-<!-- agent-hq v3 -->
+<!-- agent-hq v4 -->
 ---
 description: Mark a plan blocked with what you need
 ---

@@ -1,4 +1,4 @@
-<!-- agent-hq v3 -->
+<!-- agent-hq v4 -->
 ---
 description: Clear a plan's blocked flag and resume
 ---

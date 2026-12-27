@@ -16,7 +16,12 @@ public sealed record BoardPlan(
     string? Description = null,
     string? ClaimedBy = null, DateTimeOffset? ClaimedAt = null, string? ClaimWorktree = null,
     string? ClaimBranch = null, IReadOnlyList<string>? WriteScope = null,
-    IReadOnlyList<BoardClash>? Clashes = null);
+    IReadOnlyList<BoardClash>? Clashes = null,
+    string Title = "", string Summary = "", string UserImpact = "", string Origin = "",
+    string? WaitingOn = null, string? LandedSha = null, string? DeployedSha = null,
+    string? DeployRunId = null, string? VerifiedBy = null, DateTimeOffset? VerifiedAt = null,
+    DateTimeOffset? DoneAt = null, IReadOnlyList<BoardDependencyState>? Unblocks = null,
+    IReadOnlyList<BoardDependencyState>? Supersedes = null, IReadOnlyList<BoardDependencyState>? SupersededBy = null);
 
 /// <summary>One overlapping pair from a plan's declared write scope (collision-guards R2):
 /// the other plan and the paths both declared. Advisory — never blocks.</summary>
@@ -67,7 +72,12 @@ public sealed record BoardItem(
     IReadOnlyList<BoardDependencyState> UnmetDependencies, string Description = "",
     string? ClaimedBy = null, DateTimeOffset? ClaimedAt = null, string? ClaimWorktree = null,
     string? ClaimBranch = null, bool ClaimLive = false, IReadOnlyList<string>? WriteScope = null,
-    IReadOnlyList<BoardClash>? Clashes = null);
+    IReadOnlyList<BoardClash>? Clashes = null,
+    string Title = "", string Summary = "", string UserImpact = "", string Origin = "",
+    string? WaitingOn = null, string? LandedSha = null, string? DeployedSha = null,
+    string? DeployRunId = null, string? VerifiedBy = null, DateTimeOffset? VerifiedAt = null,
+    DateTimeOffset? DoneAt = null, IReadOnlyList<BoardDependencyState>? Unblocks = null,
+    IReadOnlyList<BoardDependencyState>? Supersedes = null, IReadOnlyList<BoardDependencyState>? SupersededBy = null);
 
 /// <summary>The attention strip: blocked plans, in-progress plans with no live session, the
 /// verification queue repeated, and the declared write-scope clashes (one entry per
@@ -308,7 +318,11 @@ public static class PlanBoard
                 rank, deps, unmet, p.Description ?? "",
                 p.ClaimedBy, p.ClaimedAt, p.ClaimWorktree, p.ClaimBranch,
                 PlanClaim.IsLive(p.ClaimedBy, p.ClaimedAt, now, ttl),
-                p.WriteScope, p.Clashes);
+                p.WriteScope, p.Clashes,
+                string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title,
+                p.Summary ?? "", p.UserImpact ?? "", p.Origin ?? "", p.WaitingOn,
+                p.LandedSha, p.DeployedSha, p.DeployRunId, p.VerifiedBy, p.VerifiedAt, p.DoneAt,
+                p.Unblocks, p.Supersedes, p.SupersededBy);
         }
 
         // Blocked in-progress rows are parked, not current activity: the lane and its count

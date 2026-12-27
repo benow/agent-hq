@@ -15,11 +15,15 @@ public sealed record TransitionOutcome(
     IReadOnlyList<string> Warnings,
     PlanRow? Plan);
 
-/// <summary>Who is acting: actor_type (session / openclaw / andy / ui) plus the session id.</summary>
-public sealed record TransitionActor(string Type, string? SessionId)
+/// <summary>Who is acting: actor_type (session / openclaw / andy / ui), the session id, and
+/// the explicit actor harness (dsh/cursor/glm/…; omitted = unknown, never guessed).</summary>
+public sealed record TransitionActor(string Type, string? SessionId, string? Harness = null)
 {
     public static TransitionActor Session(string sessionId) => new("session", sessionId);
     public static TransitionActor Human(string sessionId = "ui") => new("andy", sessionId);
+    public string HarnessName => string.IsNullOrWhiteSpace(Harness)
+        ? Core.Plans.PlanHarness.Unknown
+        : Core.Plans.PlanHarness.Normalize(Harness);
 }
 
 /// <summary>Result of resolving a &lt;file&gt; argument and applying a command.</summary>
@@ -276,11 +280,17 @@ public sealed class PlanService
         await File.WriteAllTextAsync(filePath, markdown);
 
         var progress = PlanDocument.Progress(markdown);
+        var initial = PlanDocumentMetadataService.InitialScalars(name, markdown, planDescription);
         var plan = new PlanRow
         {
             Id = Guid.NewGuid().ToString(),
             Slug = chosen,
             Name = name,
+            Title = initial.Title,
+            Summary = initial.Summary,
+            UserImpact = initial.UserImpact,
+            Origin = initial.Origin,
+            WaitingOn = initial.WaitingOn,
             Description = planDescription,
             RepositoryId = repo.Id,
             FilePath = filePath,
@@ -304,14 +314,18 @@ public sealed class PlanService
                 throw new SlugTakenException(chosen);
             throw;
         }
+        (plan, var metadataWarnings) = await PlanDocumentMetadataService.ApplyDocumentAsync(
+            _plans, plan, markdown, fillFallbacks: true, _log);
         var warnings = PlanDocument.MissingSections(markdown)
             .Select(s => $"plan is missing the '{s}' section (soft validation)")
             .ToList();
+        warnings.AddRange(metadataWarnings);
         var slugWarningFull = slugWarning is null ? null : $"{slugWarning} ({filePath})";
         if (slugWarningFull is not null) warnings.Add(slugWarningFull);
         await _events.AppendAsync(EventTypes.PlanCreated, new
         {
             planId = plan.Id, slug = chosen, name, repositoryId = repo.Id, status = plan.Status,
+            title = plan.Title, summary = plan.Summary, userImpact = plan.UserImpact, origin = plan.Origin,
             progress = new { checkedCount = progress.Checked, total = progress.Total },
             slugWarning = slugWarningFull
         });
@@ -439,11 +453,17 @@ public sealed class PlanService
                 hash = PlanDirWatcher.ContentHash(markdown);
                 progress = PlanDocument.Progress(markdown);
             }
+            var initial = PlanDocumentMetadataService.InitialScalars(name, markdown, planDescription);
             var plan = new PlanRow
             {
                 Id = Guid.NewGuid().ToString(),
                 Slug = chosen,
                 Name = name,
+                Title = initial.Title,
+                Summary = initial.Summary,
+                UserImpact = initial.UserImpact,
+                Origin = initial.Origin,
+                WaitingOn = initial.WaitingOn,
                 Description = planDescription,
                 RepositoryId = repo.Id,
                 FilePath = target,
@@ -483,14 +503,18 @@ public sealed class PlanService
                     target, plan.Slug, after.Slug);
                 return (after, Array.Empty<string>(), true);
             }
+            (plan, var metadataWarnings) = await PlanDocumentMetadataService.ApplyDocumentAsync(
+                _plans, plan, markdown, fillFallbacks: true, _log);
             var warnings = PlanDocument.MissingSections(markdown)
                 .Select(s => $"plan is missing the '{s}' section (soft validation)")
                 .ToList();
+            warnings.AddRange(metadataWarnings);
             var slugWarningFull = slugWarning is null ? null : $"{slugWarning} ({target})";
             if (slugWarningFull is not null) warnings.Add(slugWarningFull);
             await _events.AppendAsync(EventTypes.PlanCreated, new
             {
                 planId = plan.Id, slug = chosen, name, repositoryId = repo.Id, status = plan.Status,
+                title = plan.Title, summary = plan.Summary, userImpact = plan.UserImpact, origin = plan.Origin,
                 progress = new { checkedCount = progress.Checked, total = progress.Total }, registeredFrom = target,
                 slugWarning = slugWarningFull
             });
@@ -538,18 +562,20 @@ public sealed class PlanService
             }
             string hash;
             PlanProgress progress;
+            string? markdown = null;
             if (aggregator?.Id == sibling.Id)
             {
                 var state = await PlanDirWatcher.DirectoryStateAsync(planDir, all, sibling.FilePath);
                 hash = state.Hash;
                 progress = state.Progress;
+                if (File.Exists(sibling.FilePath)) markdown = await File.ReadAllTextAsync(sibling.FilePath);
             }
             else
             {
                 if (!File.Exists(sibling.FilePath)) continue;
-                var content = await File.ReadAllTextAsync(sibling.FilePath);
-                hash = PlanDirWatcher.ContentHash(content);
-                progress = PlanDocument.Progress(content);
+                markdown = await File.ReadAllTextAsync(sibling.FilePath);
+                hash = PlanDirWatcher.ContentHash(markdown);
+                progress = PlanDocument.Progress(markdown);
             }
             if (hash == sibling.ContentHash) continue;
             var progressUnchanged = progress.Checked == sibling.Checked && progress.Total == sibling.Total;
@@ -562,12 +588,16 @@ public sealed class PlanService
                         "plan sibling reindex slug={Slug} hash={Hash} version={Version} reason=sibling-registered (progress unchanged: no updated_at bump, no plan.updated)",
                         reindexed.Slug, hash, reindexed.Version);
                     await FillDerivedDescriptionIfEmptyAsync(reindexed);
+                    if (markdown is not null)
+                        await PlanDocumentMetadataService.ApplyDocumentAsync(_plans, reindexed, markdown, false, _log);
                 }
                 continue;
             }
             var updated = await _plans.UpdateContentAsync(sibling.Id, hash, progress, externalEdit: true);
             if (updated is null) continue;
             await FillDerivedDescriptionIfEmptyAsync(updated);
+            if (markdown is not null)
+                updated = (await PlanDocumentMetadataService.ApplyDocumentAsync(_plans, updated, markdown, false, _log)).Plan;
             await _events.AppendAsync(EventTypes.PlanUpdated, new
             {
                 planId = updated.Id, slug = updated.Slug, repositoryId = updated.RepositoryId,
@@ -609,8 +639,9 @@ public sealed class PlanService
     /// path; the holder's own re-claim refreshes it; a stale claim is taken over. The
     /// worktree/branch default to the plan file's Worktree/Branch header.</summary>
     public async Task<TransitionOutcome> ClaimPlanAsync(PlanRow plan, string holder,
-        string? worktree, string? branch, string? note, string actorType)
+        string? worktree, string? branch, string? note, string actorType, string? harness = null)
     {
+        var actorHarness = HarnessOrUnknown(harness);
         if (string.IsNullOrWhiteSpace(holder))
             return Fail(plan, "claim requires a session or agent id (the holder of record)");
         var now = DateTimeOffset.UtcNow;
@@ -636,7 +667,8 @@ public sealed class PlanService
         {
             planId = plan.Id, slug = plan.Slug, repositoryId = plan.RepositoryId,
             holder = holder.Trim(), worktree = resolvedWorktree, branch = resolvedBranch,
-            note, actor = holder.Trim(), actorType
+            note = OneLine(note), actor = holder.Trim(), actorType, actorSessionId = holder.Trim(),
+            actorHarness = actorHarness
         });
         await _plans.AddHistoryAsync(new HistoryRow
         {
@@ -645,6 +677,7 @@ public sealed class PlanService
             ToStatus = plan.Status,
             ActorType = actorType,
             ActorSessionId = holder.Trim(),
+            ActorHarness = actorHarness,
             Command = "claim",
             Note = ClaimNote(resolvedWorktree, resolvedBranch, note)
         });
@@ -656,18 +689,19 @@ public sealed class PlanService
     /// <summary>Spoke-side claim addressed by slug — the hub routes the owning spoke the same
     /// verb; the spoke's row is the truth.</summary>
     public async Task<TransitionOutcome> ClaimBySlugAsync(string repositoryId, string slug,
-        string holder, string? worktree, string? branch, string? note, string actorType)
+        string holder, string? worktree, string? branch, string? note, string actorType, string? harness = null)
     {
         var plan = await _plans.GetBySlugAsync(repositoryId, slug)
             ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
-        return await ClaimPlanAsync(plan, holder, worktree, branch, note, actorType);
+        return await ClaimPlanAsync(plan, holder, worktree, branch, note, actorType, harness);
     }
 
     /// <summary>Release: the holder always may; anyone may release a claim older than the
     /// TTL (stale); an unclaimed plan is a no-op reported as a warning.</summary>
     public async Task<TransitionOutcome> ReleasePlanAsync(PlanRow plan, string? sessionId,
-        string? note, string actorType)
+        string? note, string actorType, string? harness = null)
     {
+        var actorHarness = HarnessOrUnknown(harness);
         var now = DateTimeOffset.UtcNow;
         var current = await _plans.GetAsync(plan.Id) ?? plan;
         if (string.IsNullOrWhiteSpace(current.ClaimedBy))
@@ -694,7 +728,8 @@ public sealed class PlanService
         await _events.AppendAsync(EventTypes.PlanReleased, new
         {
             planId = plan.Id, slug = plan.Slug, repositoryId = plan.RepositoryId,
-            holder = current.ClaimedBy, actor, actorType, note,
+            holder = current.ClaimedBy, actor, actorType, actorSessionId = sessionId,
+            actorHarness = actorHarness, note = OneLine(note),
             stale = !string.Equals(current.ClaimedBy, actor, StringComparison.Ordinal)
         });
         await _plans.AddHistoryAsync(new HistoryRow
@@ -704,8 +739,9 @@ public sealed class PlanService
             ToStatus = plan.Status,
             ActorType = actorType,
             ActorSessionId = sessionId,
+            ActorHarness = actorHarness,
             Command = "release",
-            Note = $"released from '{current.ClaimedBy}'" + (string.IsNullOrWhiteSpace(note) ? "" : $" — {note}")
+            Note = OneLine($"released from '{current.ClaimedBy}'" + (string.IsNullOrWhiteSpace(note) ? "" : $" — {note}"))
         });
         _log.Information("plan claim {Slug} released by {Actor} (was {Holder})",
             plan.Slug, actor, current.ClaimedBy);
@@ -714,19 +750,20 @@ public sealed class PlanService
 
     /// <summary>Spoke-side release addressed by slug.</summary>
     public async Task<TransitionOutcome> ReleaseBySlugAsync(string repositoryId, string slug,
-        string? sessionId, string? note, string actorType)
+        string? sessionId, string? note, string actorType, string? harness = null)
     {
         var plan = await _plans.GetBySlugAsync(repositoryId, slug)
             ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
-        return await ReleasePlanAsync(plan, sessionId, note, actorType);
+        return await ReleasePlanAsync(plan, sessionId, note, actorType, harness);
     }
 
     /// <summary>Sets the declared write scope (collision-guards R2): validated here, refused
     /// for a plan another session holds a live claim on (the claimant curates its own scope),
     /// stored canonically, and announced so the board's clash badge follows.</summary>
     public async Task<TransitionOutcome> SetWriteScopeAsync(PlanRow plan,
-        IEnumerable<string>? writeScope, string? sessionId, string actorType)
+        IEnumerable<string>? writeScope, string? sessionId, string actorType, string? harness = null)
     {
+        var actorHarness = HarnessOrUnknown(harness);
         var (scope, errors) = WriteScope.Validate(writeScope);
         if (errors.Count > 0)
             return Fail(plan, "writeScope refused: " + string.Join("; ", errors));
@@ -743,7 +780,8 @@ public sealed class PlanService
         await _events.AppendAsync(EventTypes.PlanWriteScopeChanged, new
         {
             planId = plan.Id, slug = plan.Slug, repositoryId = plan.RepositoryId,
-            writeScope = scope, actor = sessionId ?? actorType, actorType
+            writeScope = scope, actor = sessionId ?? actorType, actorType,
+            actorSessionId = sessionId, actorHarness = actorHarness
         });
         _log.Information("plan {Slug} write scope set to [{Scope}] by {Actor}",
             plan.Slug, string.Join(", ", scope), sessionId ?? actorType);
@@ -752,11 +790,11 @@ public sealed class PlanService
 
     /// <summary>Spoke-side write-scope set addressed by slug.</summary>
     public async Task<TransitionOutcome> SetWriteScopeBySlugAsync(string repositoryId, string slug,
-        IEnumerable<string>? writeScope, string? sessionId, string actorType)
+        IEnumerable<string>? writeScope, string? sessionId, string actorType, string? harness = null)
     {
         var plan = await _plans.GetBySlugAsync(repositoryId, slug)
             ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
-        return await SetWriteScopeAsync(plan, writeScope, sessionId, actorType);
+        return await SetWriteScopeAsync(plan, writeScope, sessionId, actorType, harness);
     }
 
     /// <summary>Explicit inputs win; otherwise the claim location comes from the plan file's
@@ -791,8 +829,9 @@ public sealed class PlanService
     /// proceeds silently (the explicit claim_plan call is the refresh path).
     /// </summary>
     private async Task<TransitionOutcome?> ClaimForWorkAsync(PlanRow plan, string? actorSessionId,
-        string actorType)
+        string actorType, string? harness = null)
     {
+        var actorHarness = HarnessOrUnknown(harness);
         var holder = string.IsNullOrWhiteSpace(actorSessionId) ? actorType : actorSessionId!;
         var now = DateTimeOffset.UtcNow;
         var current = await _plans.GetAsync(plan.Id) ?? plan;
@@ -813,7 +852,8 @@ public sealed class PlanService
         await _events.AppendAsync(EventTypes.PlanClaimed, new
         {
             planId = plan.Id, slug = plan.Slug, repositoryId = plan.RepositoryId,
-            holder, worktree, branch, actor = holder, actorType
+            holder, worktree, branch, actor = holder, actorType, actorSessionId = holder,
+            actorHarness = actorHarness
         });
         await _plans.AddHistoryAsync(new HistoryRow
         {
@@ -822,6 +862,7 @@ public sealed class PlanService
             ToStatus = plan.Status,
             ActorType = actorType,
             ActorSessionId = holder,
+            ActorHarness = actorHarness,
             Command = "claim",
             Note = ClaimNote(worktree, branch, null)
         });
@@ -978,7 +1019,8 @@ public sealed class PlanService
 
         var from = PlanStatusCodes.FromCode(plan.Status);
         await RecordTransitionAsync(plan, from, PlanStatus.Done, actorType, actorSessionId,
-            "close_archived_plan", gitHead: null, note, sodWarning: false);
+            "close_archived_plan", gitHead: null, note, sodWarning: false,
+            eventType: EventTypes.PlanBulkStatusChanged, bulk: true);
         plan = (await _plans.GetAsync(plan.Id))!;
         _log.Information("close_archived_plan marked {Slug} done at {Path} by {Actor}",
             plan.Slug, plan.FilePath, actorSessionId ?? actorType);
@@ -1216,7 +1258,8 @@ public sealed class PlanService
         {
             var fromStatus = PlanStatusCodes.FromCode(updated.Status);
             await RecordTransitionAsync(updated, fromStatus, PlanStatus.Done, "reconcile", null,
-                "reconcile", null, note, sodWarning: false, viaShortcut: false);
+                "reconcile", null, note, sodWarning: false, viaShortcut: false,
+                eventType: EventTypes.PlanBulkStatusChanged, bulk: true);
             updated = (await _plans.GetAsync(row.Id))!;
         }
 
@@ -1278,6 +1321,8 @@ public sealed class PlanService
             if (derived.Length > 0)
                 updated = await _plans.SetDescriptionIfEmptyAsync(updated.Id, derived) ?? updated;
         }
+        (updated, _) = await PlanDocumentMetadataService.ApplyDocumentAsync(
+            _plans, updated, markdown, fillFallbacks: false, _log);
         return updated;
     }
 
@@ -1314,6 +1359,344 @@ public sealed class PlanService
         var filled = await _plans.SetDescriptionIfEmptyAsync(plan.Id, derived);
         if (filled is not null)
             _log.Information("plan description derived slug={Slug} description={Description}", filled.Slug, derived);
+    }
+
+    // ---- report metadata (plan-report-metadata R2-R5) ----
+
+    /// <summary>Explicit metadata write (MCP set_plan_metadata / REST): validates every
+    /// supplied scalar (length errors are refusals, never truncation), resolves relationship
+    /// tokens with warnings for unresolved slugs, records who/when (history + event) and
+    /// announces supersession housekeeping. Unsupplied fields are untouched.</summary>
+    public async Task<TransitionOutcome> SetMetadataAsync(PlanRow plan, PlanMetadataPatch patch,
+        string actorType, string? actorSessionId, string? harness = null, string? note = null)
+    {
+        if (!patch.HasAny) return Fail(plan, "no metadata fields supplied");
+        string actorHarness;
+        try
+        {
+            actorHarness = HarnessOrUnknown(harness);
+            if (patch.HasTitle) patch.Title = PlanMetadataValidation.ValidateTitle(patch.Title);
+            if (patch.HasSummary) patch.Summary = PlanMetadataValidation.ValidateSummary(patch.Summary);
+            if (patch.HasUserImpact) patch.UserImpact = PlanMetadataValidation.ValidateUserImpact(patch.UserImpact);
+            if (patch.HasOrigin) patch.Origin = PlanMetadataValidation.ValidateOrigin(patch.Origin);
+            if (patch.HasWaitingOn) patch.WaitingOn = PlanWaitingOn.Normalize(patch.WaitingOn);
+        }
+        catch (ArgumentException ex)
+        {
+            return Fail(plan, ex.Message);
+        }
+
+        var warnings = new List<string>();
+        IReadOnlyList<string>? depIds = null, supIds = null, supByIds = null;
+        if (patch.HasDependsOn)
+        {
+            (depIds, var depWarnings) = await PlanDocumentMetadataService.ResolveLinksAsync(
+                _plans, plan.RepositoryId, plan.Id, patch.DependsOn ?? Array.Empty<string>(),
+                "dependsOn", _log, skipSelf: true);
+            warnings.AddRange(depWarnings);
+        }
+        if (patch.HasSupersedes)
+        {
+            (supIds, var supWarnings) = await PlanDocumentMetadataService.ResolveLinksAsync(
+                _plans, plan.RepositoryId, plan.Id, patch.Supersedes ?? Array.Empty<string>(),
+                "supersedes", _log, skipSelf: true);
+            warnings.AddRange(supWarnings);
+        }
+        if (patch.HasSupersededBy)
+        {
+            (supByIds, var supByWarnings) = await PlanDocumentMetadataService.ResolveLinksAsync(
+                _plans, plan.RepositoryId, plan.Id, patch.SupersededBy ?? Array.Empty<string>(),
+                "supersededBy", _log, skipSelf: true);
+            warnings.AddRange(supByWarnings);
+        }
+
+        var oldSupersedes = patch.HasSupersedes
+            ? (await _plans.SupersessionsAsync(plan.Id)).Select(p => p.Id).ToHashSet(StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+        var oldSupersededBy = patch.HasSupersededBy
+            ? (await _plans.SupersededByAsync(plan.Id)).Select(p => p.Id).ToHashSet(StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+
+        await _plans.UpdateMetadataAsync(plan.Id, patch);
+        if (depIds is not null)
+        {
+            await _plans.ClearDependenciesAsync(plan.Id);
+            foreach (var id in depIds)
+            {
+                if (!await _plans.AddDependencyAsync(plan.Id, id))
+                {
+                    warnings.Add($"dependsOn: edge to {id} refused (self-reference or cycle)");
+                    _log.Warning("metadata dependsOn edge skipped slug={Slug} target={Target} reason=self-or-cycle",
+                        plan.Slug, id);
+                }
+            }
+        }
+        if (supIds is not null) await _plans.ReplaceSupersessionsAsync(plan.Id, supIds);
+        if (supByIds is not null) await _plans.ReplaceSupersededByAsync(plan.Id, supByIds);
+
+        var updated = (await _plans.GetAsync(plan.Id))!;
+        var actor = actorSessionId ?? actorType;
+        var cleanNote = OneLine(note);
+        var changed = ChangedFields(patch);
+
+        await _plans.AddHistoryAsync(new HistoryRow
+        {
+            PlanId = plan.Id,
+            FromStatus = plan.Status,
+            ToStatus = plan.Status,
+            ActorType = actorType,
+            ActorSessionId = actorSessionId,
+            ActorHarness = actorHarness,
+            Command = "metadata",
+            Note = cleanNote ?? "metadata: " + string.Join(", ", changed)
+        });
+        await _events.AppendAsync(EventTypes.PlanMetadataChanged, new
+        {
+            planId = plan.Id, slug = plan.Slug, name = plan.Name, repositoryId = plan.RepositoryId,
+            status = updated.Status, title = updated.Title, summary = updated.Summary,
+            userImpact = updated.UserImpact, origin = updated.Origin, waitingOn = updated.WaitingOn,
+            changed, actor, actorType, actorSessionId, actorHarness, note = cleanNote,
+            warnings = warnings.Count == 0 ? null : warnings
+        });
+
+        if (supIds is not null)
+        {
+            foreach (var id in supIds.Where(id => !oldSupersedes.Contains(id)))
+            {
+                var target = await _plans.GetAsync(id);
+                if (target is null) continue;
+                await _events.AppendAsync(EventTypes.PlanSuperseded, new
+                {
+                    planId = target.Id, slug = target.Slug, repositoryId = target.RepositoryId,
+                    supersededBy = new { id = plan.Id, slug = plan.Slug },
+                    actor, actorType, actorSessionId, actorHarness, note = cleanNote, bulk = true
+                });
+            }
+        }
+        if (supByIds is not null)
+        {
+            foreach (var id in supByIds.Where(id => !oldSupersededBy.Contains(id)))
+            {
+                var other = await _plans.GetAsync(id);
+                if (other is null) continue;
+                await _events.AppendAsync(EventTypes.PlanSuperseded, new
+                {
+                    planId = plan.Id, slug = plan.Slug, repositoryId = plan.RepositoryId,
+                    supersededBy = new { id = other.Id, slug = other.Slug },
+                    actor, actorType, actorSessionId, actorHarness, note = cleanNote, bulk = true
+                });
+            }
+        }
+        _log.Information("plan metadata updated {Slug} changed=[{Changed}] by {Actor} harness={Harness}",
+            plan.Slug, string.Join(",", changed), actor, actorHarness);
+        return new TransitionOutcome(true, null, warnings, updated);
+    }
+
+    public async Task<TransitionOutcome> SetMetadataBySlugAsync(string repositoryId, string slug,
+        PlanMetadataPatch patch, string actorType, string? actorSessionId, string? harness = null,
+        string? note = null)
+    {
+        var plan = await _plans.GetBySlugAsync(repositoryId, slug)
+            ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
+        return await SetMetadataAsync(plan, patch, actorType, actorSessionId, harness, note);
+    }
+
+    private static List<string> ChangedFields(PlanMetadataPatch patch)
+    {
+        var fields = new List<string>();
+        if (patch.HasTitle) fields.Add("title");
+        if (patch.HasSummary) fields.Add("summary");
+        if (patch.HasUserImpact) fields.Add("userImpact");
+        if (patch.HasOrigin) fields.Add("origin");
+        if (patch.HasWaitingOn) fields.Add("waitingOn");
+        if (patch.HasDependsOn) fields.Add("dependsOn");
+        if (patch.HasSupersedes) fields.Add("supersedes");
+        if (patch.HasSupersededBy) fields.Add("supersededBy");
+        return fields;
+    }
+
+    /// <summary>Blocked-set path (MCP set_plan_blocked / REST PATCH): reason required to block
+    /// (also recorded as blockedReason), optional waitingOn (andy|agent|external). Unblocking
+    /// clears blockedReason and waitingOn — documented behaviour. Records history + event with
+    /// the explicit harness and one-line note.</summary>
+    public Task<TransitionOutcome> SetBlockedAsync(PlanRow plan, bool blocked, string? reason,
+        string? waitingOn, string actorType, string? actorSessionId, string? harness = null,
+        string? note = null) =>
+        ApplyBlockAsync(plan, blocked, reason, new TransitionActor(actorType, actorSessionId, harness),
+            waitingOn, note);
+
+    public async Task<TransitionOutcome> SetBlockedBySlugAsync(string repositoryId, string slug,
+        bool blocked, string? reason, string? waitingOn, string actorType, string? actorSessionId,
+        string? harness = null, string? note = null)
+    {
+        var plan = await _plans.GetBySlugAsync(repositoryId, slug)
+            ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
+        return await SetBlockedAsync(plan, blocked, reason, waitingOn, actorType, actorSessionId, harness, note);
+    }
+
+    /// <summary>Records done-state facts on a plan already verified/done without moving the
+    /// lifecycle (record_plan_outcome with no target status). Facts are only ever supplied —
+    /// never inferred. verified accepts verifiedBy/verifiedAt; done accepts doneAt and the
+    /// landed/deployed facts (plus verifiedBy/verifiedAt).</summary>
+    public async Task<TransitionOutcome> RecordOutcomeAsync(PlanRow plan, PlanOutcomeFacts facts,
+        string actorType, string? actorSessionId, string? harness = null, string? note = null)
+    {
+        if (plan.Status is not ("verified" or "done"))
+            return Fail(plan, $"plan is {plan.Status}; outcome facts apply only to verified/done plans " +
+                              "(pass a target status to transition first)");
+        string actorHarness;
+        try
+        {
+            actorHarness = HarnessOrUnknown(harness);
+            facts = NormalizeOutcome(facts);
+        }
+        catch (ArgumentException ex)
+        {
+            return Fail(plan, ex.Message);
+        }
+        var error = ValidateOutcomeForStatus(facts, plan.Status);
+        if (error is not null) return Fail(plan, error);
+
+        var ms = OutcomeToMs(facts, plan.Status);
+        await _plans.SetOutcomeAsync(plan.Id, ms.VerifiedBy, ms.VerifiedAt, ms.LandedSha,
+            ms.DeployedSha, ms.DeployRunId, ms.DoneAt);
+        var updated = (await _plans.GetAsync(plan.Id))!;
+        var actor = actorSessionId ?? actorType;
+        var cleanNote = OneLine(note);
+        await _plans.AddHistoryAsync(new HistoryRow
+        {
+            PlanId = plan.Id,
+            FromStatus = plan.Status,
+            ToStatus = plan.Status,
+            ActorType = actorType,
+            ActorSessionId = actorSessionId,
+            ActorHarness = actorHarness,
+            Command = "outcome",
+            Note = cleanNote ?? "outcome facts recorded"
+        });
+        await _events.AppendAsync(EventTypes.PlanOutcomeRecorded, new
+        {
+            planId = plan.Id, slug = plan.Slug, name = plan.Name, repositoryId = plan.RepositoryId,
+            status = updated.Status, fromStatus = updated.Status, toStatus = updated.Status,
+            actor, actorType, actorSessionId, actorHarness, note = cleanNote,
+            verifiedBy = updated.VerifiedBy, verifiedAt = updated.VerifiedAt,
+            landedSha = updated.LandedSha, deployedSha = updated.DeployedSha,
+            deployRunId = updated.DeployRunId, doneAt = updated.DoneAt
+        });
+        _log.Information("plan outcome recorded {Slug} status={Status} verifiedBy={VerifiedBy} landed={Landed} deployed={Deployed} by {Actor} harness={Harness}",
+            plan.Slug, updated.Status, updated.VerifiedBy, updated.LandedSha, updated.DeployedSha,
+            actor, actorHarness);
+        return new TransitionOutcome(true, null, Array.Empty<string>(), updated);
+    }
+
+    public async Task<TransitionOutcome> RecordOutcomeBySlugAsync(string repositoryId, string slug,
+        PlanOutcomeFacts facts, string actorType, string? actorSessionId, string? harness = null,
+        string? note = null)
+    {
+        var plan = await _plans.GetBySlugAsync(repositoryId, slug)
+            ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
+        return await RecordOutcomeAsync(plan, facts, actorType, actorSessionId, harness, note);
+    }
+
+    private static PlanOutcomeFacts NormalizeOutcome(PlanOutcomeFacts? facts)
+    {
+        facts ??= new PlanOutcomeFacts();
+        return new PlanOutcomeFacts
+        {
+            VerifiedBy = PlanMetadataValidation.ValidateLength(facts.VerifiedBy, 200, "verifiedBy"),
+            VerifiedAt = facts.VerifiedAt,
+            LandedSha = PlanMetadataValidation.ValidateSha(facts.LandedSha, "landedSha"),
+            DeployedSha = PlanMetadataValidation.ValidateSha(facts.DeployedSha, "deployedSha"),
+            DeployRunId = PlanMetadataValidation.ValidateSha(facts.DeployRunId, "deployRunId"),
+            DoneAt = facts.DoneAt
+        };
+    }
+
+    private static string? ValidateOutcomeForStatus(PlanOutcomeFacts facts, string status)
+    {
+        var doneOnly = facts.LandedSha is not null || facts.DeployedSha is not null
+                       || facts.DeployRunId is not null || facts.DoneAt is not null;
+        if (doneOnly && status != "done")
+            return "landedSha/deployedSha/deployRunId/doneAt apply only to a done plan";
+        return null;
+    }
+
+    private readonly record struct OutcomeMs(string? VerifiedBy, long? VerifiedAt, string? LandedSha,
+        string? DeployedSha, string? DeployRunId, long? DoneAt);
+
+    private static OutcomeMs OutcomeToMs(PlanOutcomeFacts facts, string status)
+    {
+        var doneFields = status == "done";
+        return new OutcomeMs(
+            facts.VerifiedBy,
+            facts.VerifiedAt?.ToUnixTimeMilliseconds(),
+            doneFields ? facts.LandedSha : null,
+            doneFields ? facts.DeployedSha : null,
+            doneFields ? facts.DeployRunId : null,
+            doneFields ? facts.DoneAt?.ToUnixTimeMilliseconds() : null);
+    }
+
+    /// <summary>Idempotent startup backfill for the report metadata (plan-report-metadata):
+    /// fills empty title from H1 (fallback Name) and empty summary from the authored Summary
+    /// header / description / deterministic description fallback. Explicit values stay; no
+    /// events/version bumps. userImpact/origin/relationships stay author-supplied.</summary>
+    public async Task<int> BackfillMetadataAsync(CancellationToken ct = default)
+    {
+        var rows = await _plans.ListAsync();
+        var filled = 0;
+        foreach (var plan in rows)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!string.IsNullOrWhiteSpace(plan.Title) && !string.IsNullOrWhiteSpace(plan.Summary)) continue;
+            string? markdown = null;
+            if (File.Exists(plan.FilePath))
+            {
+                try
+                {
+                    markdown = await File.ReadAllTextAsync(plan.FilePath, ct);
+                }
+                catch (IOException ex)
+                {
+                    _log.Warning(ex, "plan metadata backfill skipped slug={Slug}: could not read {File}",
+                        plan.Slug, plan.FilePath);
+                    continue;
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    _log.Warning(ex, "plan metadata backfill skipped slug={Slug}: cannot read {File}",
+                        plan.Slug, plan.FilePath);
+                    continue;
+                }
+            }
+            var parsed = markdown is null ? null : PlanDocument.Metadata(markdown);
+            var patch = new PlanMetadataPatch();
+            if (string.IsNullOrWhiteSpace(plan.Title))
+            {
+                patch.HasTitle = true;
+                patch.Title = parsed?.Title ?? plan.Name;
+            }
+            if (string.IsNullOrWhiteSpace(plan.Summary))
+            {
+                string? summary = parsed is { DeclaresSummary: true } ? parsed.Summary : null;
+                if (string.IsNullOrWhiteSpace(summary))
+                    summary = !string.IsNullOrWhiteSpace(plan.Description)
+                        ? plan.Description
+                        : (markdown is null ? "" : PlanDescription.Derive(markdown));
+                if (!string.IsNullOrWhiteSpace(summary))
+                {
+                    patch.HasSummary = true;
+                    var trimmed = summary!.Trim();
+                    patch.Summary = trimmed.Length <= PlanMetadataLimits.SummaryMax
+                        ? trimmed
+                        : trimmed[..PlanMetadataLimits.SummaryMax];
+                }
+            }
+            if (!patch.HasAny) continue;
+            await _plans.UpdateMetadataAsync(plan.Id, patch);
+            filled++;
+        }
+        _log.Information("plan metadata backfill complete filled={Filled} scanned={Scanned}", filled, rows.Count);
+        return filled;
     }
 
     /// <summary>Idempotent startup backfill for rows created before the description column
@@ -1478,7 +1861,7 @@ public sealed class PlanService
 
     /// <summary>Applies a parsed /plan command to a resolved plan with session attribution.</summary>
     public async Task<TransitionOutcome> ApplyCommandAsync(PlanRow plan, PlanCommand command,
-        TransitionActor actor)
+        TransitionActor actor, bool bulk = false)
     {
         var actorSessionId = actor.SessionId;
         var from = PlanStatusCodes.FromCode(plan.Status);
@@ -1504,7 +1887,8 @@ public sealed class PlanService
             // data, and do NOT set implemented_by — the verifier does not become the implementer.
             await RecordTransitionAsync(plan, from, PlanStatus.Implemented, actor.Type, actorSessionId,
                 $"verify (short-cut from {from.Code()})", gitHead ??= GitHead(repo), null, sodWarning: false,
-                viaShortcut: true);
+                viaShortcut: true, harness: actor.Harness, eventType: bulk ? EventTypes.PlanBulkStatusChanged : null,
+                bulk: bulk);
             plan = (await _plans.GetAsync(plan.Id))!;
             from = PlanStatus.Implemented;
             target = PlanStatus.Verifying;
@@ -1526,7 +1910,7 @@ public sealed class PlanService
         // leaves a half-moved plan.
         if (target is PlanStatus.Implementing)
         {
-            var gate = await ClaimForWorkAsync(plan, actorSessionId, actor.Type);
+            var gate = await ClaimForWorkAsync(plan, actorSessionId, actor.Type, actor.Harness);
             if (gate is not null) return gate;
         }
 
@@ -1560,7 +1944,9 @@ public sealed class PlanService
             gitHead = GitHead(repo);
 
         await RecordTransitionAsync(plan, from, target, actor.Type, actorSessionId,
-            $"/plan {sub}", gitHead, command.ReasonTail, sodWarning);
+            $"/plan {sub}", gitHead, command.ReasonTail, sodWarning,
+            harness: actor.Harness, eventType: bulk ? EventTypes.PlanBulkStatusChanged : null,
+            bulk: bulk);
         plan = (await _plans.GetAsync(plan.Id))!;
         return new TransitionOutcome(true, null, warnings, plan);
     }
@@ -1571,10 +1957,15 @@ public sealed class PlanService
     /// machine rules and history rows as commands apply.
     /// </summary>
     public async Task<TransitionOutcome> ApplyManualTransitionAsync(PlanRow plan, PlanStatus? to,
-        string actorType, string? actorSessionId, string? command, string? note, bool? blocked = null)
+        string actorType, string? actorSessionId, string? command, string? note, bool? blocked = null,
+        string? harness = null, string? waitingOn = null, PlanOutcomeFacts? outcome = null)
     {
+        string actorHarness;
+        try { actorHarness = HarnessOrUnknown(harness); }
+        catch (ArgumentException ex) { return Fail(plan, ex.Message); }
         if (blocked is not null)
-            return await ApplyBlockAsync(plan, blocked.Value, note, new TransitionActor(actorType, actorSessionId));
+            return await ApplyBlockAsync(plan, blocked.Value, note,
+                new TransitionActor(actorType, actorSessionId, actorHarness), waitingOn);
         if (to is null)
             return Fail(plan, "either status or blocked is required");
         var from = PlanStatusCodes.FromCode(plan.Status);
@@ -1582,6 +1973,16 @@ public sealed class PlanService
         var result = PlanStateMachine.Validate(from, target);
         if (!result.IsAllowed)
             return Fail(plan, result.Error!);
+        PlanOutcomeFacts? normalizedOutcome = null;
+        if (outcome is { HasAny: true })
+        {
+            try { normalizedOutcome = NormalizeOutcome(outcome); }
+            catch (ArgumentException ex) { return Fail(plan, ex.Message); }
+            if (target is not (PlanStatus.Verified or PlanStatus.Done))
+                return Fail(plan, "outcome facts only apply when entering verified or done");
+            var outcomeError = ValidateOutcomeForStatus(normalizedOutcome, target.Code());
+            if (outcomeError is not null) return Fail(plan, outcomeError);
+        }
 
         var repo = (await _repositories.GetAsync(plan.RepositoryId))!;
         string? gitHead = null;
@@ -1592,7 +1993,7 @@ public sealed class PlanService
         // arrive here through PlanService, and neither may bypass first-writer-wins.
         if (target is PlanStatus.Implementing)
         {
-            var gate = await ClaimForWorkAsync(plan, actorSessionId, actorType);
+            var gate = await ClaimForWorkAsync(plan, actorSessionId, actorType, actorHarness);
             if (gate is not null) return gate;
         }
 
@@ -1609,31 +2010,69 @@ public sealed class PlanService
             ? command
             : PlanStateMachine.CommandFor(from, target) is { } cmd ? $"PATCH:/{cmd}" : "PATCH";
         await RecordTransitionAsync(plan, from, target, actorType, actorSessionId,
-            resolvedCommand, gitHead, note, sodWarning);
+            resolvedCommand, gitHead, note, sodWarning, harness: actorHarness, outcome: normalizedOutcome);
         plan = (await _plans.GetAsync(plan.Id))!;
         return new TransitionOutcome(true, null, warnings, plan);
     }
 
+    /// <summary>Spoke-side manual transition/outcome addressed by slug — the hub routes the
+    /// same state-machine path downward for a spoke-owned plan.</summary>
+    public async Task<TransitionOutcome> ApplyManualTransitionBySlugAsync(string repositoryId,
+        string slug, PlanStatus? to, string actorType, string? actorSessionId, string? command,
+        string? note, bool? blocked = null, string? harness = null, string? waitingOn = null,
+        PlanOutcomeFacts? outcome = null)
+    {
+        var plan = await _plans.GetBySlugAsync(repositoryId, slug)
+            ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
+        return await ApplyManualTransitionAsync(plan, to, actorType, actorSessionId, command, note,
+            blocked, harness, waitingOn, outcome);
+    }
+
     private async Task<TransitionOutcome> ApplyBlockAsync(PlanRow plan, bool block, string? reason,
-        TransitionActor actor)
+        TransitionActor actor, string? waitingOnRaw = null, string? blockNote = null)
     {
         if (block && string.IsNullOrWhiteSpace(reason))
             return Fail(plan, "'block' requires a reason.");
+        string? waitingOn;
+        try { waitingOn = block ? PlanWaitingOn.Normalize(waitingOnRaw) : null; }
+        catch (ArgumentException ex) { return Fail(plan, ex.Message); }
+        string actorHarness;
+        try { actorHarness = actor.HarnessName; }
+        catch (ArgumentException ex) { return Fail(plan, ex.Message); }
         if (block == plan.IsBlockedBool)
             return Fail(plan, block ? "Plan is already blocked." : "Plan is not blocked.");
-        await _plans.SetBlockedAsync(plan.Id, block, block ? reason : null);
+        var cleanReason = OneLine(reason);
+        var cleanNote = OneLine(blockNote) ?? cleanReason;
+        await _plans.SetBlockedAsync(plan.Id, block, block ? cleanReason : null, waitingOn);
         var actorLabel = actor.SessionId ?? actor.Type;
         if (block)
-            await _plans.AddBlockAsync(plan.Id, reason!, actorLabel);
+            await _plans.AddBlockAsync(plan.Id, cleanReason!, actorLabel);
         else
-            await _plans.ResolveOpenBlockAsync(plan.Id, reason);
+            await _plans.ResolveOpenBlockAsync(plan.Id, cleanReason);
+        await _plans.AddHistoryAsync(new HistoryRow
+        {
+            PlanId = plan.Id,
+            FromStatus = plan.Status,
+            ToStatus = plan.Status,
+            ActorType = actor.Type,
+            ActorSessionId = actor.SessionId,
+            ActorHarness = actorHarness,
+            Command = block ? "block" : "unblock",
+            Note = cleanNote,
+            At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        });
         var type = block ? EventTypes.PlanBlocked : EventTypes.PlanUnblocked;
         var updated = (await _plans.GetAsync(plan.Id))!;
         await _events.AppendAsync(type, new
         {
-            planId = plan.Id, slug = plan.Slug, repositoryId = plan.RepositoryId,
-            status = updated.Status, actor = actorLabel, actorType = actor.Type, reason
+            planId = plan.Id, slug = plan.Slug, name = plan.Name, repositoryId = plan.RepositoryId,
+            status = updated.Status, fromStatus = updated.Status, toStatus = updated.Status,
+            actor = actorLabel, actorType = actor.Type, actorSessionId = actor.SessionId,
+            actorHarness, note = cleanNote, reason = cleanReason,
+            blockedReason = updated.BlockedReason, waitingOn = updated.WaitingOn
         });
+        _log.Information("plan {Action} {Slug} by {Actor} harness={Harness} note={Note}",
+            block ? "blocked" : "unblocked", plan.Slug, actorLabel, actorHarness, cleanReason);
         return new TransitionOutcome(true, null, Array.Empty<string>(), updated);
     }
 
@@ -1642,9 +2081,21 @@ public sealed class PlanService
 
     internal async Task RecordTransitionAsync(PlanRow plan, PlanStatus from, PlanStatus to,
         string actorType, string? actorSessionId, string? command, string? gitHead,
-        string? note, bool sodWarning, bool viaShortcut = false)
+        string? note, bool sodWarning, bool viaShortcut = false, string? harness = null,
+        string? eventType = null, bool bulk = false, PlanOutcomeFacts? outcome = null)
     {
+        string actorHarness;
+        try { actorHarness = HarnessOrUnknown(harness); }
+        catch (ArgumentException) { actorHarness = PlanHarness.Unknown; }
+        var cleanNote = OneLine(note);
         await _plans.SetStatusAsync(plan.Id, to.Code());
+        if (outcome is { HasAny: true } && to is PlanStatus.Verified or PlanStatus.Done)
+        {
+            var normalized = NormalizeOutcome(outcome);
+            var ms = OutcomeToMs(normalized, to.Code());
+            await _plans.SetOutcomeAsync(plan.Id, ms.VerifiedBy, ms.VerifiedAt, ms.LandedSha,
+                ms.DeployedSha, ms.DeployRunId, ms.DoneAt);
+        }
         await _plans.AddHistoryAsync(new HistoryRow
         {
             PlanId = plan.Id,
@@ -1652,23 +2103,37 @@ public sealed class PlanService
             ToStatus = to.Code(),
             ActorType = actorType,
             ActorSessionId = actorSessionId,
+            ActorHarness = actorHarness,
             Command = command,
             GitHead = gitHead,
-            Note = note,
+            Note = cleanNote,
             SeparationOfDutiesWarning = sodWarning ? 1 : 0,
-            ViaShortcut = viaShortcut ? 1 : 0
+            ViaShortcut = viaShortcut ? 1 : 0,
+            At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         });
-        await _events.AppendAsync(EventTypes.PlanStatusChanged, new
+        var resolvedEventType = eventType ?? (bulk ? EventTypes.PlanBulkStatusChanged : EventTypes.PlanStatusChanged);
+        await _events.AppendAsync(resolvedEventType, new
         {
-            planId = plan.Id, slug = plan.Slug, name = plan.Name,
+            planId = plan.Id, slug = plan.Slug, name = plan.Name, repositoryId = plan.RepositoryId,
+            fromStatus = from.Code(), toStatus = to.Code(),
             from = from.Code(), to = to.Code(),
-            actor = actorSessionId ?? actorType, actorType, command,
-            gitHead, note,
+            actor = actorSessionId ?? actorType, actorType, actorSessionId, actorHarness, command,
+            gitHead, note = cleanNote,
             separationOfDutiesWarning = sodWarning,
-            viaShortcut = viaShortcut ? true : (bool?)null
+            viaShortcut = viaShortcut ? true : (bool?)null,
+            bulk = bulk ? true : (bool?)null
         });
-        _log.Information("plan transition {Slug} {From} → {To} by {Actor} ({Command})",
-            plan.Slug, from.Code(), to.Code(), actorSessionId ?? actorType, command);
+        _log.Information("plan transition {Slug} {From} → {To} by {Actor} ({Command}) harness={Harness} bulk={Bulk}",
+            plan.Slug, from.Code(), to.Code(), actorSessionId ?? actorType, command, actorHarness, bulk);
+    }
+
+    private static string HarnessOrUnknown(string? raw) => PlanHarness.Normalize(raw);
+
+    private static string? OneLine(string? note)
+    {
+        if (string.IsNullOrWhiteSpace(note)) return null;
+        var collapsed = System.Text.RegularExpressions.Regex.Replace(note.Trim(), @"\s+", " ");
+        return collapsed.Length == 0 ? null : collapsed;
     }
 
     public static string? GitHead(RepositoryRow repo)

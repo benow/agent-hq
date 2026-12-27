@@ -1,4 +1,4 @@
-<!-- agent-hq v3 -->
+<!-- agent-hq v4 -->
 ---
 description: Record a passing verification verdict
 ---

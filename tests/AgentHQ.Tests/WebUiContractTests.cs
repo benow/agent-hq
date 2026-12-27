@@ -112,8 +112,14 @@ public class WebUiContractTests(AgentHQApp app) : IClassFixture<AgentHQApp>
         var detail = await app.GetPlanAsync(id);
         Assert.Equal("refining", detail.GetProperty("status").GetString());   // block never moves status
         var rows = detail.GetProperty("history").EnumerateArray().ToList();
-        Assert.Equal("/plan start", rows.Last().GetProperty("command").GetString());
-        Assert.Equal("andy", rows.Last().GetProperty("actorType").GetString());
+        // The block/unblock path records its own history row (command block/unblock, same
+        // from/to status, harness actorHarness); the lifecycle row remains "/plan start".
+        var blockRow = rows.Last();
+        Assert.Equal("block", blockRow.GetProperty("command").GetString());
+        Assert.Equal("andy", blockRow.GetProperty("actorType").GetString());
+        Assert.Equal("waiting on credentials", blockRow.GetProperty("note").GetString());
+        var startRow = rows.Last(r => r.GetProperty("command").GetString() == "/plan start");
+        Assert.Equal("andy", startRow.GetProperty("actorType").GetString());
 
         // Commands follow the same rules as the hook feed: an illegal move is refused.
         var illegal = await app.Client.PostAsJsonAsync($"/plans/{id}/commands",

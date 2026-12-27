@@ -383,7 +383,10 @@ public sealed class SpokeForwarder
         bool CloseArchived = false, string? ArchivedPath = null, string? Note = null,
         bool RetireDuplicate = false, string? CanonicalSlug = null,
         bool Claim = false, string? Holder = null, string? Worktree = null, string? Branch = null,
-        bool Release = false, bool SetWriteScope = false);
+        bool Release = false, bool SetWriteScope = false,
+        string? Harness = null, bool Metadata = false, PlanMetadataPatch? Patch = null,
+        bool Outcome = false, string? TargetStatus = null, PlanOutcomeFacts? Facts = null,
+        bool SetBlocked = false, bool Blocked = false, string? Reason = null, string? WaitingOn = null);
 
     /// <summary>Claim and execute queued commands. The SSE down-signal claims immediately
     /// even when the last heartbeat reported <c>commandsPending = 0</c> — that count is
@@ -437,6 +440,50 @@ public sealed class SpokeForwarder
                         _log.Information("spoke: routed retire_duplicate_holder removed {Slug}; file kept at {File}",
                             payload.Slug, outcome.Plan?.FilePath);
                     }
+                    else if (payload.Metadata)
+                    {
+                        var outcome = await _plans.SetMetadataBySlugAsync(repo.Id,
+                            payload.Slug ?? throw new InvalidOperationException("metadata payload without a slug"),
+                            payload.Patch ?? throw new InvalidOperationException("metadata payload without a patch"),
+                            payload.ActorType, payload.SessionId, payload.Harness, payload.Note);
+                        if (!outcome.Ok)
+                            throw new InvalidOperationException(outcome.Error ?? "metadata refused");
+                        _log.Information("spoke: routed metadata update applied to {Slug}", payload.Slug);
+                    }
+                    else if (payload.Outcome)
+                    {
+                        TransitionOutcome outcome;
+                        if (!string.IsNullOrWhiteSpace(payload.TargetStatus))
+                        {
+                            var status = PlanStatusCodes.FromCode(payload.TargetStatus.Trim());
+                            outcome = await _plans.ApplyManualTransitionBySlugAsync(repo.Id,
+                                payload.Slug ?? throw new InvalidOperationException("outcome payload without a slug"),
+                                status, payload.ActorType, payload.SessionId, null, payload.Note,
+                                harness: payload.Harness, outcome: payload.Facts);
+                        }
+                        else
+                        {
+                            outcome = await _plans.RecordOutcomeBySlugAsync(repo.Id,
+                                payload.Slug ?? throw new InvalidOperationException("outcome payload without a slug"),
+                                payload.Facts ?? new PlanOutcomeFacts(), payload.ActorType,
+                                payload.SessionId, payload.Harness, payload.Note);
+                        }
+                        if (!outcome.Ok)
+                            throw new InvalidOperationException(outcome.Error ?? "outcome refused");
+                        _log.Information("spoke: routed outcome applied to {Slug} status={Status}",
+                            payload.Slug, outcome.Plan?.Status);
+                    }
+                    else if (payload.SetBlocked)
+                    {
+                        var outcome = await _plans.SetBlockedBySlugAsync(repo.Id,
+                            payload.Slug ?? throw new InvalidOperationException("blocked payload without a slug"),
+                            payload.Blocked, payload.Reason, payload.WaitingOn, payload.ActorType,
+                            payload.SessionId, payload.Harness, payload.Note);
+                        if (!outcome.Ok)
+                            throw new InvalidOperationException(outcome.Error ?? "blocked change refused");
+                        _log.Information("spoke: routed blocked={Blocked} applied to {Slug}",
+                            payload.Blocked, payload.Slug);
+                    }
                     else if (payload.Claim)
                     {
                         // Routed implement claim (collision-guards R1): the spoke's row is the
@@ -449,7 +496,7 @@ public sealed class SpokeForwarder
                             string.IsNullOrWhiteSpace(payload.Worktree) ? null : payload.Worktree,
                             string.IsNullOrWhiteSpace(payload.Branch) ? null : payload.Branch,
                             string.IsNullOrWhiteSpace(payload.Note) ? null : payload.Note,
-                            payload.ActorType);
+                            payload.ActorType, payload.Harness);
                         if (!outcome.Ok)
                             throw new InvalidOperationException(outcome.Error ?? "claim refused");
                         _log.Information("spoke: routed claim applied to {Slug} for {Holder} worktree={Worktree} branch={Branch}",
@@ -461,7 +508,7 @@ public sealed class SpokeForwarder
                             payload.Slug ?? throw new InvalidOperationException("release payload without a slug"),
                             string.IsNullOrWhiteSpace(payload.SessionId) ? null : payload.SessionId,
                             string.IsNullOrWhiteSpace(payload.Note) ? null : payload.Note,
-                            payload.ActorType);
+                            payload.ActorType, payload.Harness);
                         if (!outcome.Ok)
                             throw new InvalidOperationException(outcome.Error ?? "release refused");
                         _log.Information("spoke: routed claim release applied to {Slug}", payload.Slug);
@@ -474,7 +521,7 @@ public sealed class SpokeForwarder
                             payload.Slug ?? throw new InvalidOperationException("write-scope payload without a slug"),
                             payload.WriteScope,
                             string.IsNullOrWhiteSpace(payload.SessionId) ? null : payload.SessionId,
-                            payload.ActorType);
+                            payload.ActorType, payload.Harness);
                         if (!outcome.Ok)
                             throw new InvalidOperationException(outcome.Error ?? "write scope refused");
                         _log.Information("spoke: routed write scope applied to {Slug} ({Count} entries)",
@@ -520,7 +567,9 @@ public sealed class SpokeForwarder
                     {
                         var command = PlanCommand.TryParse(payload.Prompt)
                             ?? throw new InvalidOperationException($"unparseable command '{payload.Prompt}'");
-                        var actor = new TransitionActor(payload.ActorType, payload.Actor);
+                        var actor = new TransitionActor(payload.ActorType,
+                            string.IsNullOrWhiteSpace(payload.SessionId) ? payload.Actor : payload.SessionId,
+                            payload.Harness);
                         var outcome = await _plans.ApplyCommandByFileAsync(repo, command, actor);
                         if (outcome.Outcome is null)
                             throw new InvalidOperationException(outcome.ResolveError ?? "command did not resolve");

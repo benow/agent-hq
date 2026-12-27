@@ -142,6 +142,7 @@ public sealed class PlanDirWatcher : IDisposable
                             "plan first-index row={Id} slug={Slug} hash={Hash} version={Version} (no updated_at bump, no plan.updated)",
                             indexed.Id, indexed.Slug, hash, indexed.Version);
                         await FillDescriptionIfEmptyAsync(indexed);
+                        await ApplyDocumentMetadataAsync(indexed, fillFallbacks: true);
                     }
                     continue;
                 }
@@ -153,6 +154,8 @@ public sealed class PlanDirWatcher : IDisposable
                 if (updated is not null)
                 {
                     await FillDescriptionIfEmptyAsync(updated);
+                    await ApplyDocumentMetadataAsync(updated, fillFallbacks: false);
+                    updated = (await _plans.GetAsync(updated.Id)) ?? updated;
                     await _onExternalChange(updated);
                 }
             }
@@ -189,6 +192,31 @@ public sealed class PlanDirWatcher : IDisposable
         var filled = await _plans.SetDescriptionIfEmptyAsync(plan.Id, derived);
         if (filled is not null)
             _log.Information("plan description derived slug={Slug} description={Description}", filled.Slug, derived);
+    }
+
+    /// <summary>Applies the plan-document metadata declarations (plan-report-metadata R1–R4)
+    /// on watcher edits: only fields the document declares change; explicit metadata writes
+    /// for undeclared fields survive. First index also fills the name fallback title and the
+    /// deterministic summary fallback; ordinary edits never re-fill cleared fields.</summary>
+    private async Task ApplyDocumentMetadataAsync(PlanRow plan, bool fillFallbacks)
+    {
+        if (!File.Exists(plan.FilePath)) return;
+        string content;
+        try
+        {
+            content = await File.ReadAllTextAsync(plan.FilePath);
+        }
+        catch (IOException ex)
+        {
+            _log.Warning(ex, "plan metadata parse skipped slug={Slug}: could not read {File}", plan.Slug, plan.FilePath);
+            return;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            _log.Warning(ex, "plan metadata parse skipped slug={Slug}: cannot read {File}", plan.Slug, plan.FilePath);
+            return;
+        }
+        await PlanDocumentMetadataService.ApplyDocumentAsync(_plans, plan, content, fillFallbacks, _log);
     }
 
     /// <summary>

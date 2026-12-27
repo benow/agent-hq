@@ -1,4 +1,4 @@
-<!-- agent-hq v3 -->
+<!-- agent-hq v4 -->
 ---
 name: plan:start
 description: Start a plan — draft it on main, create its namesake worktree, keep Agent HQ tracking it
@@ -47,6 +47,16 @@ Goal/Context/Decisions/Steps/Verification Criteria/Documentation/Status Log of
 their own. Either way, in the file(s):
 - Header block first: `Worktree: <name> · Branch: zcode/<name> · Started:
   <date>` — mechanical facts only; status lives in Agent HQ.
+- In the same header block (before the first `## ` section), write the author
+  metadata Agent HQ parses deterministically into the plan record — no model
+  writes these, and empty means unstated:
+  - `Summary: <one sentence, ≤240 chars>`
+  - `User impact: <1–2 sentences, ≤400 chars>`
+  - `Origin: <provenance ≤240 chars>` (e.g. `QA finding F63.2`, `feature request #123`, `Andy request 2026-12-27`, `agent discovery`)
+  - optional `Depends on: <slug-or-id>, <slug-or-id>` (or a bullet list under `## Dependencies`)
+  - optional `Supersedes: <slug-or-id>` / `Superseded by: <slug-or-id>`
+  - optional `Waiting on: andy|agent|external`
+  The plan's Title is its first `# ` H1 (falling back to the plan name).
 - Then the standard sections: `## Goal`, `## Context`, `## Decision` (what we
   have now, what this changes, what it is worth, the decision asked,
   recommendation), `## Steps` (markdown checkboxes — they drive Agent HQ's

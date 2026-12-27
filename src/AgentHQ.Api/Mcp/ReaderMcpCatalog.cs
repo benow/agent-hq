@@ -24,7 +24,8 @@ public static class ReaderMcpCatalog
         "get_session_digest",
         "get_session_messages",
         "feature_writeup_list_unseen",
-        "exchange_list_open"
+        "exchange_list_open",
+        "get_daily_digest"
     };
 
     /// <summary>Names a reader tools/list must omit and tools/call must refuse.</summary>
@@ -51,7 +52,13 @@ public static class ReaderMcpCatalog
         "exchange_watch",
         "pause_build",
         "resume_build",
-        "cancel_build"
+        "cancel_build",
+        "set_plan_metadata",
+        "set_plan_blocked",
+        "record_plan_outcome",
+        "claim_plan",
+        "release_plan",
+        "set_plan_write_scope"
     ];
 
     public static bool IsReader(string? role) =>

@@ -1,4 +1,4 @@
-<!-- agent-hq v3 -->
+<!-- agent-hq v4 -->
 ---
 name: plan:verify
 description: Adversarially verify the plan — re-run every automatable check, record per-criterion evidence, deliver a verdict

@@ -1,4 +1,4 @@
-<!-- agent-hq v3 -->
+<!-- agent-hq v4 -->
 ---
 name: plan:done
 description: Finish a verified plan — audit completeness, archive it, merge the worktree branch, push once, clean up every trace
@@ -79,6 +79,17 @@ re-deriving; spot-check FAIL-adjacent and Deferred items yourself.
 - User declines or is unavailable → STOP: report what remains and point back
   to `/plan implement docs/plans/<name>.md`.
 - Never mark gaps complete without evidence; never bury a gap in prose.
+
+## 4.1 Refresh report metadata and record done facts
+- Refresh the plan header's `Summary:` and `User impact:` lines to describe the
+  finished work in one sentence / 1–2 sentences (≤240 / ≤400 chars); add
+  `Origin:` and any relationship lines if still missing. Commit them on main.
+- Record the done-state facts Agent HQ cannot infer: pass `verifiedBy` /
+  `verifiedAt` / `doneAt` and, where known, `landedSha` (merged),
+  `deployedSha` and `deployRunId` (live) through
+  `record_plan_outcome` / `update_plan_status` (or
+  `POST /plans/{id}/outcome`). The report distinguishes merged (landedSha)
+  from live (deployedSha/deployRunId); never invent a value.
 
 ## 5. Archive the plan on main
 - `git mv docs/plans/<name>.md docs/plans/done/<name>.md` (create `done/`

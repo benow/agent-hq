@@ -85,6 +85,20 @@ public sealed class PlanRow
     /// nothing.</summary>
     public string? WriteScope { get; set; }
 
+    // plan-report-metadata R1-R5: author metadata, relationships' cached scalar fields and
+    // done-state facts. All additive and nullable; old rows stay valid.
+    public string? Title { get; set; }
+    public string? Summary { get; set; }
+    public string? UserImpact { get; set; }
+    public string? Origin { get; set; }
+    public string? WaitingOn { get; set; }
+    public string? LandedSha { get; set; }
+    public string? DeployedSha { get; set; }
+    public string? DeployRunId { get; set; }
+    public string? VerifiedBy { get; set; }
+    public long? VerifiedAt { get; set; }
+    public long? DoneAt { get; set; }
+
     public bool IsBlockedBool => IsBlocked != 0;
     public DateTimeOffset Created => DateTimeOffset.FromUnixTimeMilliseconds(CreatedAt);
     public DateTimeOffset Updated => DateTimeOffset.FromUnixTimeMilliseconds(UpdatedAt);
@@ -92,6 +106,24 @@ public sealed class PlanRow
         ? DateTimeOffset.FromUnixTimeMilliseconds(v) : null;
     public DateTimeOffset? Claimed => ClaimedAt is { } v
         ? DateTimeOffset.FromUnixTimeMilliseconds(v) : null;
+    public DateTimeOffset? Verified => VerifiedAt is { } v
+        ? DateTimeOffset.FromUnixTimeMilliseconds(v) : null;
+    public DateTimeOffset? Done => DoneAt is { } v
+        ? DateTimeOffset.FromUnixTimeMilliseconds(v) : null;
+}
+
+/// <summary>One plan_dependencies edge (plan requires requires_plan_id).</summary>
+public sealed class DependencyEdgeRow
+{
+    public string PlanId { get; set; } = "";
+    public string RequiresPlanId { get; set; } = "";
+}
+
+/// <summary>One plan_supersessions edge (plan supersedes supersedes_plan_id).</summary>
+public sealed class SupersessionRow
+{
+    public string PlanId { get; set; } = "";
+    public string SupersedesPlanId { get; set; } = "";
 }
 
 public sealed class HistoryRow
@@ -102,6 +134,9 @@ public sealed class HistoryRow
     public string ToStatus { get; set; } = "";
     public string ActorType { get; set; } = "";
     public string? ActorSessionId { get; set; }
+    /// <summary>Explicit actor harness (dsh, cursor, glm, …); 'unknown' when the caller
+    /// omitted it (plan-report-metadata R6).</summary>
+    public string ActorHarness { get; set; } = "unknown";
     public string? Command { get; set; }
     public string? GitHead { get; set; }
     public string? Note { get; set; }
@@ -286,6 +321,23 @@ public sealed class WorkerPlanRow
     public string? ClaimWorktree { get; set; }
     public string? ClaimBranch { get; set; }
     public string? WriteScope { get; set; }
+    // plan-report-metadata: projected plan metadata + resolved relationship lists (JSON arrays
+    // of {id, slug, status}, the same shape PlanDependencyView serializes).
+    public string? Title { get; set; }
+    public string? Summary { get; set; }
+    public string? UserImpact { get; set; }
+    public string? Origin { get; set; }
+    public string? WaitingOn { get; set; }
+    public string? LandedSha { get; set; }
+    public string? DeployedSha { get; set; }
+    public string? DeployRunId { get; set; }
+    public string? VerifiedBy { get; set; }
+    public long? VerifiedAt { get; set; }
+    public long? DoneAt { get; set; }
+    public string? DependsOn { get; set; }
+    public string? Unblocks { get; set; }
+    public string? Supersedes { get; set; }
+    public string? SupersededBy { get; set; }
     public string Markdown { get; set; } = "";
 }
 
@@ -298,6 +350,7 @@ public sealed class WorkerHistoryRow
     public string ToStatus { get; set; } = "";
     public string ActorType { get; set; } = "";
     public string? ActorSessionId { get; set; }
+    public string ActorHarness { get; set; } = "unknown";
     public string? Command { get; set; }
     public string? GitHead { get; set; }
     public string? Note { get; set; }

@@ -570,13 +570,13 @@ function visiblePlans() {
   if (state.statusFilter.length) plans = plans.filter((p) => statusFilterMatches(p.status, state.statusFilter));
   if (state.search) {
     const q = state.search.toLowerCase();
-    plans = plans.filter((p) => `${p.name} ${p.slug} ${p.description || ""}`.toLowerCase().includes(q));
+    plans = plans.filter((p) => `${p.title || p.name || ""} ${p.name || ""} ${p.slug} ${p.description || ""} ${p.summary || ""}`.toLowerCase().includes(q));
   }
   return plans;
 }
 
 const SORT_KEYS = {
-  name: (p) => (p.name || "").toLowerCase(),
+  name: (p) => (p.title || p.name || "").toLowerCase(),
   status: (p) => STATUS_ORDER.indexOf(p.status === "fixing" ? "implementing" : p.status),
   blocked: (p) => (p.blocked ? 0 : 1),
   progress: (p) => (p.progress && p.progress.total ? p.progress.checkedCount / p.progress.total : -1),
@@ -615,11 +615,11 @@ function planRow(p) {
   const tr = el("tr", (p.blocked ? "blocked" : "") + (p.id === state.selected ? " selected" : ""));
   tr.dataset.id = p.id;
   tr.tabIndex = 0;
-  tr.setAttribute("aria-label", `${p.name} (${STATUS_LABEL[p.status] || p.status})`);
+  tr.setAttribute("aria-label", `${p.title || p.name} (${STATUS_LABEL[p.status] || p.status})`);
   if (p.worker) tr.dataset.worker = p.worker;
 
   const name = el("td", "col-name");
-  const title = el("div", "plan-title", p.name);
+  const title = el("div", "plan-title", p.title || p.name);
   if (p.worker) title.append(el("span", "badge worker", `⬡ ${p.worker}`));
   if (p.claimedBy) {
     const chip = el("span", "badge claim", `✋ ${p.claimedBy}`);
@@ -650,6 +650,7 @@ function planRow(p) {
       blocked.append(el("div", "why", p.blockedReason));
       blocked.title = p.blockedReason;
     }
+    if (p.waitingOn) blocked.append(el("div", "why muted", `waiting on ${p.waitingOn}`));
   } else {
     blocked.append(el("span", "muted", "—"));
   }
@@ -724,9 +725,19 @@ function mergeBoardPlan(item) {
   const existing = state.plans.get(item.id) || {};
   state.plans.set(item.id, {
     ...existing,
-    id: item.id, slug: item.slug, name: item.name, description: item.description ?? existing.description ?? "",
+    id: item.id, slug: item.slug, name: item.name, title: item.title ?? existing.title ?? "",
+    description: item.description ?? existing.description ?? "",
+    summary: item.summary ?? existing.summary ?? "",
+    userImpact: item.userImpact ?? existing.userImpact ?? "",
+    origin: item.origin ?? existing.origin ?? "",
     status: item.status, priority: item.priority,
-    blocked: item.blocked, blockedReason: item.blockedReason,
+    blocked: item.blocked, blockedReason: item.blockedReason, waitingOn: item.waitingOn ?? null,
+    landedSha: item.landedSha ?? existing.landedSha ?? null,
+    deployedSha: item.deployedSha ?? existing.deployedSha ?? null,
+    deployRunId: item.deployRunId ?? existing.deployRunId ?? null,
+    verifiedBy: item.verifiedBy ?? existing.verifiedBy ?? null,
+    verifiedAt: item.verifiedAt ?? existing.verifiedAt ?? null,
+    doneAt: item.doneAt ?? existing.doneAt ?? null,
     session: item.session ? item.session.id : null,
     implementedBy: item.implementedBy ?? existing.implementedBy ?? null,
     claimedBy: item.claimedBy ?? null,
@@ -816,7 +827,7 @@ function boardCard(item, kind) {
   card.dataset.bucket = kind;
   card.tabIndex = 0;
   card.setAttribute("role", "button");
-  card.setAttribute("aria-label", `${item.name} (${STATUS_LABEL[item.status] || item.status})`);
+  card.setAttribute("aria-label", `${item.title || item.name} (${STATUS_LABEL[item.status] || item.status})`);
   if (item.id === state.selected) card.classList.add("selected");
 
   const head = el("div", "card-head");
@@ -838,7 +849,7 @@ function boardCard(item, kind) {
   head.append(el("span", `status status-${item.status}`, STATUS_LABEL[item.status] || item.status));
   card.append(head);
 
-  card.append(el("div", "card-title", item.name));
+  card.append(el("div", "card-title", item.title || item.name));
   card.append(el("div", "card-sub", item.worker ? `${item.slug} · ${item.repositoryId || ""}` : item.slug));
   if (item.description) {
     const desc = el("div", "card-desc", item.description);
@@ -1056,14 +1067,27 @@ function describe(evt) {
   const who = p.workerId ? (state.workers.find((w) => w.id === p.workerId)?.name || p.workerId.slice(0, 8)) : null;
   if (who) detail.push(`${who}:`);
   if (type.startsWith("plan.")) {
-    if (type === "plan.status_changed") {
-      detail.push(`${p.slug || p.name}: ${p.from} → ${p.to}`);
-      detail.push(`by ${p.actor || p.actorType}`);
+    if (type === "plan.status_changed" || type === "plan.bulk_status_changed") {
+      const house = type === "plan.bulk_status_changed" ? "[housekeeping] " : "";
+      detail.push(`${house}${p.slug || p.name}: ${p.fromStatus || p.from} → ${p.toStatus || p.to}`);
+      detail.push(`by ${p.actor || p.actorType}${p.actorHarness ? ` (${p.actorHarness})` : ""}`);
       if (p.command) detail.push(p.command);
+      if (p.note) detail.push(`“${p.note}”`);
       if (p.separationOfDutiesWarning) detail.push("⚠ separation-of-duties");
+    } else if (type === "plan.metadata_changed") {
+      detail.push(`${p.slug || p.name}: metadata ${Array.isArray(p.changed) ? p.changed.join(", ") : "updated"}`);
+      detail.push(`by ${p.actor || p.actorType}${p.actorHarness ? ` (${p.actorHarness})` : ""}`);
+    } else if (type === "plan.superseded") {
+      detail.push(`[housekeeping] ${p.slug}: superseded by ${p.supersededBy && (p.supersededBy.slug || p.supersededBy.id) || "?"}`);
+    } else if (type === "plan.outcome_recorded") {
+      detail.push(`${p.slug}: outcome recorded`);
+      if (p.landedSha) detail.push(`landed ${String(p.landedSha).slice(0, 8)}`);
+      if (p.deployedSha || p.deployRunId) detail.push(`live ${String(p.deployedSha || p.deployRunId).slice(0, 8)}`);
     } else if (type === "plan.blocked" || type === "plan.unblocked") {
       detail.push(`${p.slug}: ${type === "plan.blocked" ? "blocked" : "unblocked"}`);
       if (p.reason) detail.push(`“${p.reason}”`);
+      if (p.waitingOn) detail.push(`waiting on ${p.waitingOn}`);
+      if (p.actorHarness) detail.push(`by ${p.actorHarness}`);
     } else if (type === "plan.claimed") {
       detail.push(`${p.slug}: claimed by ${p.holder || p.actor}`);
       if (p.worktree || p.branch) detail.push(`${p.worktree || "—"} · ${p.branch || "—"}`);
@@ -1211,6 +1235,11 @@ function applyEvent(evt, { silent = false } = {}) {
       break;
     case "plan.created":
     case "plan.status_changed":
+    case "plan.bulk_status_changed":
+    case "plan.reconciled":
+    case "plan.metadata_changed":
+    case "plan.outcome_recorded":
+    case "plan.superseded":
     case "plan.session_linked":
     case "plan.blocked":
     case "plan.unblocked":
@@ -1256,6 +1285,8 @@ const KNOWN_EVENTS = [
   "session.created", "session.updated", "plan.created", "plan.updated", "plan.status_changed",
   "plan.session_linked", "plan.blocked", "plan.unblocked", "hook.rejected",
   "plan.claimed", "plan.released", "plan.write_scope_changed",
+  "plan.bulk_status_changed", "plan.reconciled", "plan.metadata_changed",
+  "plan.outcome_recorded", "plan.superseded",
   "build.snapshot", "build.step", "build.problem",
 ];
 let watchUnknownTypes = null;
@@ -1358,7 +1389,7 @@ async function openPlan(id, { keepTab = false, quiet = false } = {}) {
   $("#drawer").classList.remove("hidden");
   markSelected();
   syncScrim();
-  $("#d-name").textContent = plan.name;
+  $("#d-name").textContent = plan.title || plan.name;
   renderDrawerDescription(plan);
   const repo = state.repos.find((r) => r.id === plan.repositoryId) || {};
   $("#d-meta").textContent = [plan.slug, repo.rootPath || "", STATUS_LABEL[plan.status] || plan.status,
@@ -1766,7 +1797,7 @@ async function loadSpokes() {
         const planList = plans.length
           ? `<ul class="repos spoke-plans">${visible.map((p) => `<li>
                 <span class="st ${p.blocked ? "offline" : "online"}">${escapeHtml(STATUS_LABEL[p.status] || p.status)}</span>
-                <span class="name">${escapeHtml(p.name)}</span>
+                <span class="name">${escapeHtml(p.title || p.name)}</span>
                 <span class="muted">${escapeHtml(p.repository || "")} · ${p.progress ? `${p.progress.checkedCount}/${p.progress.total}` : ""}</span>
               </li>`).join("")}${plans.length > visible.length
                 ? `<li class="muted">…and ${plans.length - visible.length} more (use the board's search and filters)</li>`

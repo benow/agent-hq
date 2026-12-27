@@ -188,3 +188,15 @@ is diagnosed. A new failure mode added here must record one too.
 Plans live in `docs/plans/` and move through a managed lifecycle (`/plan` commands).
 Before working: read `docs/plans/lessons.md` — the repository's accumulated lessons.
 The Agent HQ MCP tools are self-describing; orient with `get_overview`.
+## Report metadata MCP/REST surface (plan-report-metadata)
+
+- New MCP tools: `set_plan_metadata` (optional JsonElement? per field; omitted = unchanged,
+  `""`/`[]` = clear), `set_plan_blocked`, `record_plan_outcome`, and read-only
+  `get_daily_digest` (in `ReaderMcpCatalog.ReadTools`; `since < until`, max 31 days). New write
+  tools are in `RefusedTools`. Optional `harness` (`JsonElement?`) on the write tools records
+  explicit actor harness (`unknown` when omitted).
+- REST: `PATCH /plans/{id}/metadata`, `POST /plans/{id}/outcome`, and `PATCH /plans/{id}/status`
+  gained blockedReason/waitingOn/harness/outcome facts; all route spoke-projected plans to the
+  owning spoke via FleetService. `GET /plans`, `/plans/{id}`, `/overview` and `/dashboard`
+  expose title/summary/userImpact/origin/waitingOn/relationships/done facts; `/overview` adds
+  a `waitingOn` count summary.

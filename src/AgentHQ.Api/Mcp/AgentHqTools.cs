@@ -22,6 +22,12 @@ public static class AgentHqTools
     {
         var repositories = await fleet.ListRepositoriesAsync();
         var all = await fleet.ListPlansAsync();
+        var waitingOn = new
+        {
+            andy = all.Count(p => p.IsBlocked && p.WaitingOn == "andy"),
+            agent = all.Count(p => p.IsBlocked && p.WaitingOn == "agent"),
+            external = all.Count(p => p.IsBlocked && p.WaitingOn == "external")
+        };
         return new
         {
             repositories = repositories.Select(r => new
@@ -30,6 +36,7 @@ public static class AgentHqTools
             }),
             plans = all.Select(PlanRowJson),
             blocked = all.Where(p => p.IsBlocked).Select(PlanRowJson),
+            waitingOn,
             verificationQueue = all.Where(p => p.Status == "implemented").Select(PlanRowJson),
             lastEventSeq = await events.LastSeqAsync(),
             build = await build.StatusAsync()
@@ -134,21 +141,29 @@ public static class AgentHqTools
         var plan = detail.Plan;
         return new
         {
-            plan.Id, plan.Slug, plan.Name, description = plan.Description, plan.Status, priority = plan.Priority,
+            plan.Id, plan.Slug, plan.Name, title = TitleOf(plan), description = plan.Description,
+            summary = plan.Summary ?? "", userImpact = plan.UserImpact ?? "", origin = plan.Origin ?? "",
+            plan.Status, priority = plan.Priority,
             repositoryId = plan.RepositoryId,
-            blocked = plan.IsBlocked, blockedReason = plan.BlockedReason,
+            blocked = plan.IsBlocked, blockedReason = plan.BlockedReason, waitingOn = plan.WaitingOn,
             session = plan.SessionExternalId, implementedBy = plan.ImplementedBySessionId,
             claimedBy = plan.ClaimedBy, claimedAt = plan.ClaimedAt,
             claimWorktree = plan.ClaimWorktree, claimBranch = plan.ClaimBranch,
             writeScope = plan.WriteScope, clashes = plan.Clashes,
+            landedSha = plan.LandedSha, deployedSha = plan.DeployedSha, deployRunId = plan.DeployRunId,
+            verifiedBy = plan.VerifiedBy, verifiedAt = plan.VerifiedAt, doneAt = plan.DoneAt,
+            dependsOn = LinksOf(detail.Dependencies),
+            unblocks = LinksOf(plan.Unblocks), supersedes = LinksOf(plan.Supersedes),
+            supersededBy = LinksOf(plan.SupersededBy),
             progress = new { checkedCount = plan.Checked, total = plan.Total },
             file = plan.FilePath, worker = plan.Worker,
             content = detail.Content,
             fileMissing = detail.FileMissing, fileError = detail.ContentError,
             history = detail.History.Select(h => new
             {
-                h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId, h.Command, h.GitHead,
-                h.Note, separationOfDutiesWarning = h.SeparationOfDutiesWarning,
+                h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId, h.ActorHarness,
+                h.Command, h.GitHead, h.Note,
+                separationOfDutiesWarning = h.SeparationOfDutiesWarning,
                 viaShortcut = h.ViaShortcut, at = h.At
             }),
             dependencies = detail.Dependencies.Select(d => new { d.Id, d.Slug, d.Status }),
@@ -156,10 +171,13 @@ public static class AgentHqTools
         };
     }
 
-    [McpServerTool, Description("Manual/fallback status transition; same lifecycle rules as /plan commands. Works for hub-local and spoke-projected plans (a spoke-owned plan is routed to its spoke as the equivalent /plan command and returns routed=true). Resolves the calling session by newest-active-in-repository when sessionId is omitted. Actor: your authenticated identity when you hold one (an agent-role bearer token), else 'openclaw'.")]
+    [McpServerTool, Description("Manual/fallback status transition; same lifecycle rules as /plan commands. Works for hub-local and spoke-projected plans (a spoke-owned plan is routed to its owning spoke and returns routed=true). Resolves the calling session by newest-active-in-repository when sessionId is omitted. Actor: your authenticated identity when you hold one (an agent-role bearer token), else 'openclaw'. Optional harness records the actor harness explicitly (e.g. dsh, cursor, glm, grok; omitted = unknown, never guessed). Optional outcome facts (verifiedBy/verifiedAt on a verified transition; doneAt/landedSha/deployedSha/deployRunId on a done transition) are recorded only when supplied — never inferred. For the blocked flag path use set_plan_blocked (accepts blockedReason and waitingOn).")]
     public static async Task<object> UpdatePlanStatus(string planId, string status, string sessionId,
         string by, string note, IPlanStore store, PlanService svc, ISessionStore sessions,
-        FleetService fleet, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
+        FleetService fleet, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor,
+        JsonElement? harness = null,
+        JsonElement? verifiedBy = null, JsonElement? verifiedAt = null, JsonElement? landedSha = null,
+        JsonElement? deployedSha = null, JsonElement? deployRunId = null, JsonElement? doneAt = null)
     {
         var actorSession = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId;
         // Attribution parity with sessions: an MCP call by an authenticated identity (Linda)
@@ -169,19 +187,49 @@ public static class AgentHqTools
             ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name) ? name : "openclaw"
             : by;
         var cleanNote = string.IsNullOrWhiteSpace(note) ? null : note;
+        string? harnessText;
+        try
+        {
+            if (!TryParseNullableString(harness, out harnessText)) return new { error = "harness must be a string" };
+            harnessText = PlanHarness.Normalize(harnessText);
+        }
+        catch (ArgumentException ex) { return new { error = ex.Message }; }
+        if (!TryParseOptionalTime(verifiedAt, out var verifiedAtValue)) return new { error = "verifiedAt must be an ISO-8601 timestamp or epoch milliseconds" };
+        if (!TryParseOptionalTime(doneAt, out var doneAtValue)) return new { error = "doneAt must be an ISO-8601 timestamp or epoch milliseconds" };
+        if (!TryParseOptionalString(verifiedBy, out var verifiedByValue)) return new { error = "verifiedBy must be a string" };
+        if (!TryParseOptionalString(landedSha, out var landedShaValue)) return new { error = "landedSha must be a string" };
+        if (!TryParseOptionalString(deployedSha, out var deployedShaValue)) return new { error = "deployedSha must be a string" };
+        if (!TryParseOptionalString(deployRunId, out var deployRunIdValue)) return new { error = "deployRunId must be a string" };
+        var facts = new PlanOutcomeFacts
+        {
+            VerifiedBy = verifiedByValue, VerifiedAt = verifiedAtValue,
+            LandedSha = landedShaValue, DeployedSha = deployedShaValue,
+            DeployRunId = deployRunIdValue, DoneAt = doneAtValue
+        };
+
         PlanStatus to;
         try { to = PlanStatusCodes.FromCode(status); }
         catch (ArgumentException) { return new { error = $"unknown status '{status}'" }; }
         var plan = await store.GetAsync(planId);
         if (plan is null)
         {
-            // Spoke-projected plan: the spoke owns the tree and the row; route the equivalent
-            // /plan command downward (same state machine, original actor preserved).
+            // Spoke-projected plan: the spoke owns the tree and the row; route downward.
             var projection = await fleet.GetProjectionAsync(planId);
             if (projection is null) return new { error = "not found" };
             var from = PlanStatusCodes.FromCode(projection.Status);
             var validation = PlanStateMachine.Validate(from, to);
             if (!validation.IsAllowed) return new { ok = false, error = validation.Error };
+            if (facts.HasAny)
+            {
+                var outcome = await fleet.RecordPlanOutcomeAsync(planId, to.Code(), facts, by,
+                    actorSession, harnessText, cleanNote);
+                if (!outcome.Ok) return new { ok = false, error = outcome.Error };
+                return new
+                {
+                    ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                    status = to.Code(), warnings = validation.Warnings
+                };
+            }
             var cmd = PlanStateMachine.CommandFor(from, to);
             if (cmd is null)
                 return new { ok = false, error = $"no /plan command moves {from.Code()} to {to.Code()}" };
@@ -189,7 +237,7 @@ public static class AgentHqTools
             if (claim is null)
                 return new { ok = false, error = $"repository for plan '{projection.Slug}' is not claimed by a spoke" };
             var commandId = await fleet.RoutePlanCommandAsync(claim, projection.Slug, cmd, cleanNote,
-                actorSession ?? by, by);
+                actorSession ?? by, by, harnessText, actorSession);
             return new
             {
                 ok = true, routed = true, workerId = projection.WorkerId, commandId,
@@ -202,10 +250,224 @@ public static class AgentHqTools
                 .OrderByDescending(s => s.Updated).FirstOrDefault();
             actorSession = active?.ExternalId;
         }
-        var outcome = await svc.ApplyManualTransitionAsync(plan, to, by, actorSession, null, cleanNote);
-        return outcome.Ok
-            ? new { ok = true, status = outcome.Plan!.Status, warnings = outcome.Warnings }
-            : new { ok = false, error = outcome.Error };
+        var transition = await svc.ApplyManualTransitionAsync(plan, to, by, actorSession, null,
+            cleanNote, harness: harnessText, outcome: facts.HasAny ? facts : null);
+        return transition.Ok
+            ? new { ok = true, status = transition.Plan!.Status, warnings = transition.Warnings }
+            : new { ok = false, error = transition.Error };
+    }
+
+    [McpServerTool, Description("Set or clear a plan's blocked flag with its reason and waitingOn (andy|agent|external; case-insensitive; any other value is a clear error). blocked accepts JSON true/false or the strings \"true\"/\"false\" (required). Blocking requires a non-empty reason (stored as blockedReason); unblocking clears blockedReason and waitingOn. sessionId/by/note/waitingOn may be \"\" for not supplied. Optional harness records the actor harness explicitly (omitted = unknown). Hub-local plans apply immediately; spoke-projected plans route to the owning spoke.")]
+    public static async Task<object> SetPlanBlocked(string planId, JsonElement? blocked, string reason,
+        string waitingOn, string sessionId, string by, string note, FleetService fleet,
+        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor, JsonElement? harness = null)
+    {
+        if (!TryParseFlag(blocked, out var blockedFlag) || blockedFlag is null)
+            return new { ok = false, error = "blocked must be a boolean, 'true', or 'false'" };
+        var principal = accessor.HttpContext?.GetPrincipal();
+        by = string.IsNullOrWhiteSpace(by)
+            ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name) ? name : "openclaw"
+            : by;
+        string? harnessText;
+        try
+        {
+            if (!TryParseNullableString(harness, out harnessText)) return new { ok = false, error = "harness must be a string" };
+            harnessText = PlanHarness.Normalize(harnessText);
+        }
+        catch (ArgumentException ex) { return new { ok = false, error = ex.Message }; }
+        var outcome = await fleet.SetPlanBlockedAsync(planId, blockedFlag.Value,
+            string.IsNullOrWhiteSpace(reason) ? null : reason.Trim(),
+            string.IsNullOrWhiteSpace(waitingOn) ? null : waitingOn.Trim(),
+            by, string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim(),
+            harnessText, string.IsNullOrWhiteSpace(note) ? null : note.Trim());
+        if (!outcome.Ok) return new { ok = false, error = outcome.Error };
+        if (outcome.Routed)
+            return new
+            {
+                ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                note = "the owning spoke applies the blocked flag on its own row; the projection refreshes with it"
+            };
+        return new
+        {
+            ok = true, status = outcome.Plan?.Status, blocked = outcome.Plan?.IsBlockedBool,
+            blockedReason = outcome.Plan?.BlockedReason, waitingOn = outcome.Plan?.WaitingOn,
+            warnings = outcome.Warnings
+        };
+    }
+
+    [McpServerTool, Description("Set a plan's author metadata (plan-report-metadata): title, summary (≤240), userImpact (≤400), origin (≤240), waitingOn (andy|agent|external), and structured relationships dependsOn/supersedes/supersededBy (slug or id strings; JSON array or comma-separated). Every field is optional: omitted/null leaves it unchanged; an empty string (or [] for relationships) clears it. Length/validation errors are refused, never truncated; unresolved relationship slugs are returned as warnings, never silently dropped. Unresolved tokens are not stored. Records who/when (metadata history + plan.metadata_changed) and marks supersession housekeeping (plan.superseded). Optional harness records the actor harness explicitly (omitted = unknown). Hub-local plans apply immediately; spoke-projected plans route to the owning spoke.")]
+    public static async Task<object> SetPlanMetadata(string planId, FleetService fleet,
+        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor,
+        JsonElement? title = null, JsonElement? summary = null, JsonElement? userImpact = null,
+        JsonElement? origin = null, JsonElement? waitingOn = null,
+        JsonElement? dependsOn = null, JsonElement? supersedes = null, JsonElement? supersededBy = null,
+        JsonElement? harness = null, JsonElement? by = null, JsonElement? note = null,
+        JsonElement? sessionId = null)
+    {
+        var patch = new PlanMetadataPatch();
+        if (!TryParsePatchString(title, "title", out var titleValue)) return new { ok = false, error = "title must be a string" };
+        if (titleValue.Supplied) { patch.HasTitle = true; patch.Title = titleValue.Value; }
+        if (!TryParsePatchString(summary, "summary", out var summaryValue)) return new { ok = false, error = "summary must be a string" };
+        if (summaryValue.Supplied) { patch.HasSummary = true; patch.Summary = summaryValue.Value; }
+        if (!TryParsePatchString(userImpact, "userImpact", out var impactValue)) return new { ok = false, error = "userImpact must be a string" };
+        if (impactValue.Supplied) { patch.HasUserImpact = true; patch.UserImpact = impactValue.Value; }
+        if (!TryParsePatchString(origin, "origin", out var originValue)) return new { ok = false, error = "origin must be a string" };
+        if (originValue.Supplied) { patch.HasOrigin = true; patch.Origin = originValue.Value; }
+        if (!TryParsePatchString(waitingOn, "waitingOn", out var waitingValue)) return new { ok = false, error = "waitingOn must be a string" };
+        if (waitingValue.Supplied) { patch.HasWaitingOn = true; patch.WaitingOn = waitingValue.Value; }
+        if (!TryParseLinkArg(dependsOn, out var depList, out var depError)) return new { ok = false, error = depError };
+        if (depList is not null) { patch.HasDependsOn = true; patch.DependsOn = depList; }
+        if (!TryParseLinkArg(supersedes, out var supList, out var supError)) return new { ok = false, error = supError };
+        if (supList is not null) { patch.HasSupersedes = true; patch.Supersedes = supList; }
+        if (!TryParseLinkArg(supersededBy, out var supByList, out var supByError)) return new { ok = false, error = supByError };
+        if (supByList is not null) { patch.HasSupersededBy = true; patch.SupersededBy = supByList; }
+        if (!patch.HasAny) return new { ok = false, error = "no metadata fields supplied" };
+        var principal = accessor.HttpContext?.GetPrincipal();
+        if (!TryParseNullableString(by, out var byText))
+            return new { ok = false, error = "by must be a string" };
+        byText = string.IsNullOrWhiteSpace(byText)
+            ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name) ? name : "openclaw"
+            : byText;
+        string? harnessText, noteText, sessionText;
+        try
+        {
+            if (!TryParseNullableString(harness, out harnessText)) return new { ok = false, error = "harness must be a string" };
+            harnessText = PlanHarness.Normalize(harnessText);
+        }
+        catch (ArgumentException ex) { return new { ok = false, error = ex.Message }; }
+        if (!TryParseNullableString(note, out noteText)) return new { ok = false, error = "note must be a string" };
+        if (!TryParseNullableString(sessionId, out sessionText)) return new { ok = false, error = "sessionId must be a string" };
+        var outcome = await fleet.SetPlanMetadataAsync(planId, patch, byText!, sessionText,
+            harnessText, noteText);
+        if (!outcome.Ok) return new { ok = false, error = outcome.Error };
+        if (outcome.Routed)
+            return new
+            {
+                ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                note = "the owning spoke applies the metadata patch to its own row; the projection refreshes with it"
+            };
+        var detail = await fleet.GetPlanAsync(outcome.Plan!.Id);
+        var p = detail?.Plan;
+        return new
+        {
+            ok = true, id = outcome.Plan.Id, slug = outcome.Plan.Slug,
+            title = p is null ? TitleOf(outcome.Plan) : TitleOf(p),
+            summary = p?.Summary ?? outcome.Plan.Summary ?? "",
+            userImpact = p?.UserImpact ?? outcome.Plan.UserImpact ?? "",
+            origin = p?.Origin ?? outcome.Plan.Origin ?? "",
+            waitingOn = p?.WaitingOn ?? outcome.Plan.WaitingOn,
+            dependsOn = LinksOf(p?.DependsOn), unblocks = LinksOf(p?.Unblocks),
+            supersedes = LinksOf(p?.Supersedes), supersededBy = LinksOf(p?.SupersededBy),
+            warnings = outcome.Warnings
+        };
+    }
+
+    [McpServerTool, Description("Record done-state facts on a plan (plan-report-metadata R5), optionally moving status through the same lifecycle state machine. status = \"\" records facts only on a verified/done plan; a non-empty status applies the manual transition first. verifiedBy/verifiedAt apply to verified (and done); doneAt/landedSha/deployedSha/deployRunId apply only to done. Timestamps accept ISO-8601 or epoch milliseconds; pass \"\" for not supplied. All facts are optional and never inferred by the hub — the report distinguishes merged (landedSha) from live (deployedSha/deployRunId). Optional harness records the actor harness explicitly (omitted = unknown). sessionId/by/note use \"\" for not supplied. Hub-local plans apply immediately; spoke-projected plans route to the owning spoke.")]
+    public static async Task<object> RecordPlanOutcome(string planId, string status, string verifiedBy,
+        string verifiedAt, string landedSha, string deployedSha, string deployRunId, string doneAt,
+        string sessionId, string by, string note, FleetService fleet,
+        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor, JsonElement? harness = null)
+    {
+        string? harnessText;
+        try
+        {
+            if (!TryParseNullableString(harness, out harnessText)) return new { ok = false, error = "harness must be a string" };
+            harnessText = PlanHarness.Normalize(harnessText);
+        }
+        catch (ArgumentException ex) { return new { ok = false, error = ex.Message }; }
+        DateTimeOffset? verifiedAtValue = null, doneAtValue = null;
+        if (!string.IsNullOrWhiteSpace(verifiedAt) && !TryParseTimeString(verifiedAt, out verifiedAtValue))
+            return new { ok = false, error = "verifiedAt must be an ISO-8601 timestamp or epoch milliseconds" };
+        if (!string.IsNullOrWhiteSpace(doneAt) && !TryParseTimeString(doneAt, out doneAtValue))
+            return new { ok = false, error = "doneAt must be an ISO-8601 timestamp or epoch milliseconds" };
+        var facts = new PlanOutcomeFacts
+        {
+            VerifiedBy = string.IsNullOrWhiteSpace(verifiedBy) ? null : verifiedBy.Trim(),
+            VerifiedAt = verifiedAtValue,
+            LandedSha = string.IsNullOrWhiteSpace(landedSha) ? null : landedSha.Trim(),
+            DeployedSha = string.IsNullOrWhiteSpace(deployedSha) ? null : deployedSha.Trim(),
+            DeployRunId = string.IsNullOrWhiteSpace(deployRunId) ? null : deployRunId.Trim(),
+            DoneAt = doneAtValue
+        };
+        if (!string.IsNullOrWhiteSpace(status) && !PlanStatusCodes.AllCodes.Contains(status.Trim()))
+            return new { ok = false, error = $"unknown status '{status}'" };
+        var principal = accessor.HttpContext?.GetPrincipal();
+        by = string.IsNullOrWhiteSpace(by)
+            ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name) ? name : "openclaw"
+            : by;
+        var outcome = await fleet.RecordPlanOutcomeAsync(planId,
+            string.IsNullOrWhiteSpace(status) ? null : status.Trim(), facts, by,
+            string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim(), harnessText,
+            string.IsNullOrWhiteSpace(note) ? null : note.Trim());
+        if (!outcome.Ok) return new { ok = false, error = outcome.Error };
+        if (outcome.Routed)
+            return new
+            {
+                ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                note = "the owning spoke records the outcome facts/transition on its own row; the projection refreshes with it"
+            };
+        var p = outcome.Plan!;
+        return new
+        {
+            ok = true, id = p.Id, slug = p.Slug, status = p.Status,
+            landedSha = p.LandedSha, deployedSha = p.DeployedSha, deployRunId = p.DeployRunId,
+            verifiedBy = p.VerifiedBy, verifiedAt = p.VerifiedAt, doneAt = p.DoneAt,
+            warnings = outcome.Warnings
+        };
+    }
+
+    [McpServerTool, Description("Read-only daily report feed (plan-report-metadata): the plans that changed status in the half-open window [since, until), with title, slug, status, summary, userImpact, origin, blockedReason, waitingOn, dependsOn/unblocks/supersedes/supersededBy, and done-state facts inline (no full markdown), plus the transition (fromStatus→toStatus, at, actor, actorHarness, note). Bulk/reconcile/archive and supersede housekeeping is marked housekeeping=true so a report can separate it from a real day's work. since and until are ISO-8601 timestamps or epoch milliseconds; since must be before until and the range is at most 31 days. Ordered deterministically by time, then slug. Read-only; reader role allowed.")]
+    public static async Task<object> GetDailyDigest(string since, string until, DailyDigestService digest)
+    {
+        if (!TryParseTimeString(since, out var sinceValue) || sinceValue is null)
+            return new { error = "since must be an ISO-8601 timestamp or epoch milliseconds" };
+        if (!TryParseTimeString(until, out var untilValue) || untilValue is null)
+            return new { error = "until must be an ISO-8601 timestamp or epoch milliseconds" };
+        if (sinceValue >= untilValue)
+            return new { error = "since must be before until" };
+        if (untilValue - sinceValue > DailyDigestService.MaxRange)
+            return new { error = $"range must be at most {DailyDigestService.MaxRangeDays} days" };
+        DailyDigestResult result;
+        try
+        {
+            result = await digest.BuildAsync(sinceValue.Value, untilValue.Value);
+        }
+        catch (ArgumentException ex)
+        {
+            return new { error = ex.Message };
+        }
+        return new
+        {
+            since = result.Since, until = result.Until,
+            items = result.Items.Select(i =>
+            {
+                var p = i.Plan;
+                return new
+                {
+                    planId = i.PlanId, slug = i.Slug,
+                    title = p is null ? null : TitleOf(p), name = p?.Name,
+                    status = p?.Status, summary = p?.Summary ?? "", userImpact = p?.UserImpact ?? "",
+                    origin = p?.Origin ?? "", blockedReason = p?.BlockedReason,
+                    waitingOn = p?.WaitingOn,
+                    dependsOn = p is null ? Array.Empty<object>() : LinksOf(p.DependsOn),
+                    unblocks = p is null ? Array.Empty<object>() : LinksOf(p.Unblocks),
+                    supersedes = p is null ? Array.Empty<object>() : LinksOf(p.Supersedes),
+                    supersededBy = p is null ? Array.Empty<object>() : LinksOf(p.SupersededBy),
+                    landedSha = p?.LandedSha, deployedSha = p?.DeployedSha,
+                    deployRunId = p?.DeployRunId, verifiedBy = p?.VerifiedBy,
+                    verifiedAt = p?.VerifiedAt, doneAt = p?.DoneAt,
+                    housekeeping = i.Transition.Housekeeping,
+                    transition = new
+                    {
+                        type = i.Transition.Type, seq = i.Transition.Seq,
+                        at = i.Transition.At, fromStatus = i.Transition.FromStatus,
+                        toStatus = i.Transition.ToStatus, actor = i.Transition.Actor,
+                        actorType = i.Transition.ActorType, actorHarness = i.Transition.ActorHarness,
+                        note = i.Transition.Note, command = i.Transition.Command
+                    }
+                };
+            }).ToList()
+        };
     }
 
     [McpServerTool, Description("Close a plan whose file is already archived. Marks done only when the plan file is under docs/plans/done/ or docs/plans/archive/, and re-points the registration at that copy. Refuses a live (unarchived) file, active work, abandoned rows, and a path another plan already holds. archivedPath = \"\" discovers done/<basename> then a unique archive/ match; pass a path when several copies exist. sessionId/by/note use \"\" for not supplied. Hub-local plans apply immediately; spoke-projected plans are routed to the owning spoke and return routed=true. This is the submitted-to-done edge for files already in the archive; update_plan_status still follows the lifecycle and cannot jump submitted → done.")]
@@ -287,11 +549,18 @@ public static class AgentHqTools
         return new { ok = true };
     }
 
-    [McpServerTool, Description("Claim a plan for implementing (agent-hq-collision-guards): first writer wins. Refused while another session holds a live claim (the error names the holder, the claim time and the release path); your own re-claim refreshes it; a claim older than the TTL (default 30 min, AGENTHQ_CLAIM_TTL_MINUTES) is taken over. worktree/branch default to the plan file's Worktree/Branch header — pass them only to override. The `implement` transition claims through the same rule, so this tool is for claiming before you start or re-claiming with a note. sessionId = the holder of record (pass \"\" to use your authenticated identity); note = \"\" for none. Hub-local plans apply immediately; spoke-projected plans are checked against the projection first — a live foreign claim is refused immediately (ok=false, naming holder, claim time and release path), otherwise the claim routes to the owning spoke and returns routed=true (the spoke still enforces first-writer-wins on a stale-projection race).")]
+    [McpServerTool, Description("Claim a plan for implementing (agent-hq-collision-guards): first writer wins. Refused while another session holds a live claim (the error names the holder, the claim time and the release path); your own re-claim refreshes it; a claim older than the TTL (default 30 min, AGENTHQ_CLAIM_TTL_MINUTES) is taken over. worktree/branch default to the plan file's Worktree/Branch header — pass them only to override. The `implement` transition claims through the same rule, so this tool is for claiming before you start or re-claiming with a note. sessionId = the holder of record (pass \"\" to use your authenticated identity); note = \"\" for none. Optional harness records the actor harness explicitly (omitted = unknown). Hub-local plans apply immediately; spoke-projected plans are checked against the projection first — a live foreign claim is refused immediately (ok=false, naming holder, claim time and release path), otherwise the claim routes to the owning spoke and returns routed=true (the spoke still enforces first-writer-wins on a stale-projection race).")]
     public static async Task<object> ClaimPlan(string planId, string sessionId, string worktree,
         string branch, string note, FleetService fleet,
-        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
+        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor, JsonElement? harness = null)
     {
+        string? harnessText;
+        try
+        {
+            if (!TryParseNullableString(harness, out harnessText)) return new { ok = false, error = "harness must be a string" };
+            harnessText = PlanHarness.Normalize(harnessText);
+        }
+        catch (ArgumentException ex) { return new { ok = false, error = ex.Message }; }
         var principal = accessor.HttpContext?.GetPrincipal();
         var holder = string.IsNullOrWhiteSpace(sessionId)
             ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
@@ -301,7 +570,7 @@ public static class AgentHqTools
             string.IsNullOrWhiteSpace(worktree) ? null : worktree.Trim(),
             string.IsNullOrWhiteSpace(branch) ? null : branch.Trim(),
             string.IsNullOrWhiteSpace(note) ? null : note.Trim(),
-            holder);
+            holder, harnessText);
         if (!outcome.Ok)
             return new { ok = false, error = outcome.Error };
         if (outcome.Routed)
@@ -318,11 +587,18 @@ public static class AgentHqTools
         };
     }
 
-    [McpServerTool, Description("Release a plan claim (agent-hq-collision-guards). The holder always may; anyone may release a claim older than the claim TTL (default 30 min) by passing a note — do that when the holder is clearly gone. sessionId = the releasing session (pass \"\" when releasing a stale claim as an outsider). Refused (ok=false) for a live foreign claim: the error names the holder, claim time and release path. Hub-local plans apply immediately; spoke-projected plans refuse a live foreign claim immediately at the hub (including an outsider with sessionId=\"\") and otherwise route to the owning spoke (routed=true), which remains the first-writer-wins authority on a stale-projection race. Claims also clear automatically when a plan reaches done or abandoned.")]
+    [McpServerTool, Description("Release a plan claim (agent-hq-collision-guards). The holder always may; anyone may release a claim older than the claim TTL (default 30 min) by passing a note — do that when the holder is clearly gone. sessionId = the releasing session (pass \"\" when releasing a stale claim as an outsider). Refused (ok=false) for a live foreign claim: the error names the holder, claim time and release path. Optional harness records the actor harness explicitly (omitted = unknown). Hub-local plans apply immediately; spoke-projected plans refuse a live foreign claim immediately at the hub (including an outsider with sessionId=\"\") and otherwise route to the owning spoke (routed=true), which remains the first-writer-wins authority on a stale-projection race. Claims also clear automatically when a plan reaches done or abandoned.")]
     public static async Task<object> ReleasePlan(string planId, string sessionId, string note,
         string by, FleetService fleet,
-        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
+        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor, JsonElement? harness = null)
     {
+        string? harnessText;
+        try
+        {
+            if (!TryParseNullableString(harness, out harnessText)) return new { ok = false, error = "harness must be a string" };
+            harnessText = PlanHarness.Normalize(harnessText);
+        }
+        catch (ArgumentException ex) { return new { ok = false, error = ex.Message }; }
         var principal = accessor.HttpContext?.GetPrincipal();
         by = string.IsNullOrWhiteSpace(by)
             ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name) ? name : "openclaw"
@@ -330,7 +606,7 @@ public static class AgentHqTools
         var outcome = await fleet.ReleasePlanAsync(planId,
             string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim(),
             string.IsNullOrWhiteSpace(note) ? null : note.Trim(),
-            by);
+            by, harnessText);
         if (!outcome.Ok)
             return new { ok = false, error = outcome.Error };
         if (outcome.Routed)
@@ -345,8 +621,15 @@ public static class AgentHqTools
     [McpServerTool, Description("Declare or replace a plan's write scope (agent-hq-collision-guards): the repo-relative path prefixes the plan will touch (files or directories). writeScope accepts a JSON array string ('[\"src/x\", \"docs/y\"]') or a comma/newline-separated list; pass \"\" to clear the scope. Entries must be repository-relative (no leading '/', no '..'); an empty or undeclared scope clashes with nothing. While a live claim holds, only the claimant may change the scope. Overlaps with other live plans' scopes are ADVISORY (clashes on list_plans/read_plan/get_dashboard) — never blocking. Set it at claim time and keep it current if it grows. Hub-local plans apply immediately; spoke-projected plans are refused immediately (ok=false, naming holder, claim time and release path) when the projection shows a live foreign claim, otherwise routed to the owning spoke (routed=true).")]
     public static async Task<object> SetPlanWriteScope(string planId, string writeScope,
         string sessionId, string by, FleetService fleet,
-        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor)
+        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor, JsonElement? harness = null)
     {
+        string? harnessText;
+        try
+        {
+            if (!TryParseNullableString(harness, out harnessText)) return new { ok = false, error = "harness must be a string" };
+            harnessText = PlanHarness.Normalize(harnessText);
+        }
+        catch (ArgumentException ex) { return new { ok = false, error = ex.Message }; }
         var principal = accessor.HttpContext?.GetPrincipal();
         by = string.IsNullOrWhiteSpace(by)
             ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name) ? name : "openclaw"
@@ -354,7 +637,7 @@ public static class AgentHqTools
         var (scope, parseError) = ParseScopeArgument(writeScope);
         if (parseError is not null) return new { ok = false, error = parseError };
         var outcome = await fleet.SetWriteScopeAsync(planId, scope,
-            string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim(), by);
+            string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim(), by, harnessText);
         if (!outcome.Ok)
             return new { ok = false, error = outcome.Error };
         if (outcome.Routed)
@@ -453,11 +736,16 @@ public static class AgentHqTools
     /// who holds what. Nulls are omitted by the SDK serializer policy.</summary>
     private static object PlanRowJson(PlanView p) => new
     {
-        id = p.Id, slug = p.Slug, name = p.Name, description = p.Description,
+        id = p.Id, slug = p.Slug, name = p.Name, title = TitleOf(p), description = p.Description,
+        summary = p.Summary ?? "", userImpact = p.UserImpact ?? "", origin = p.Origin ?? "",
         repositoryId = p.RepositoryId,
         filePath = p.FilePath, status = p.Status, priority = p.Priority,
         isBlocked = p.IsBlocked, isBlockedBool = p.IsBlocked, blocked = p.IsBlocked,
-        blockedReason = p.BlockedReason,
+        blockedReason = p.BlockedReason, waitingOn = p.WaitingOn,
+        landedSha = p.LandedSha, deployedSha = p.DeployedSha, deployRunId = p.DeployRunId,
+        verifiedBy = p.VerifiedBy, verifiedAt = p.VerifiedAt, doneAt = p.DoneAt,
+        dependsOn = LinksOf(p.DependsOn), unblocks = LinksOf(p.Unblocks),
+        supersedes = LinksOf(p.Supersedes), supersededBy = LinksOf(p.SupersededBy),
         sessionExternalId = p.SessionExternalId, session = p.SessionExternalId,
         implementedBySessionId = p.ImplementedBySessionId, implementedBy = p.ImplementedBySessionId,
         claimedBy = p.ClaimedBy, claimedAt = p.ClaimedAt,
@@ -468,12 +756,140 @@ public static class AgentHqTools
         version = p.Version, updated = p.Updated, worker = p.Worker
     };
 
+    private static string TitleOf(PlanView p) => string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title;
+    private static string TitleOf(AgentHQ.Models.PlanRow p) => string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title!;
+
+    private static object LinksOf(IReadOnlyList<PlanDependencyView>? links) =>
+        (links ?? Array.Empty<PlanDependencyView>())
+            .Select(d => new { id = d.Id, slug = d.Slug, status = d.Status }).ToList();
+
     /// <summary>
     /// Boolean filter binding: MCP clients naturally send JSON booleans for flag parameters
     /// (a string-typed parameter fails in the SDK marshaller before the tool runs). Accepts
     /// JSON true/false, the string spellings "true"/"false"/"" (sentinel = off), and
     /// omitted/null (off); anything else is rejected so the tool returns its error object.
     /// </summary>
+    /// <summary>Optional metadata string with clear semantics (plan-report-metadata):
+    /// omitted/null = not supplied; a JSON string = supplied (empty string trims to null =
+    /// clear); any other JSON type is refused.</summary>
+    private static bool TryParsePatchString(JsonElement? raw, string field, out (bool Supplied, string? Value) result)
+    {
+        result = (false, null);
+        if (raw is null) return true;
+        switch (raw.Value.ValueKind)
+        {
+            case JsonValueKind.Undefined:
+            case JsonValueKind.Null:
+                return true;
+            case JsonValueKind.String:
+                var text = (raw.Value.GetString() ?? "").Trim();
+                result = (true, text.Length == 0 ? null : text);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryParseLinkArg(JsonElement? raw, out IReadOnlyList<string>? list, out string? error)
+    {
+        list = null;
+        error = null;
+        if (raw is null) return true;
+        if (raw.Value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return true;
+        if (raw.Value.ValueKind == JsonValueKind.String)
+        {
+            var (parsed, parseError) = ParseScopeArgument(raw.Value.GetString() ?? "");
+            if (parseError is not null) { error = parseError; return false; }
+            list = parsed ?? Array.Empty<string>();
+            return true;
+        }
+        if (raw.Value.ValueKind == JsonValueKind.Array)
+        {
+            var result = new List<string>();
+            foreach (var item in raw.Value.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String)
+                {
+                    error = "relationship lists must be a JSON array of strings or a comma-separated list";
+                    return false;
+                }
+                var text = (item.GetString() ?? "").Trim();
+                if (text.Length > 0) result.Add(text);
+            }
+            list = result;
+            return true;
+        }
+        error = "relationship lists must be a JSON array of strings or a comma-separated list";
+        return false;
+    }
+
+    private static bool TryParseOptionalTime(JsonElement? raw, out DateTimeOffset? value)
+    {
+        value = null;
+        if (raw is null) return true;
+        if (raw.Value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return true;
+        if (raw.Value.ValueKind == JsonValueKind.Number && raw.Value.TryGetInt64(out var ms))
+        {
+            value = DateTimeOffset.FromUnixTimeMilliseconds(ms);
+            return true;
+        }
+        if (raw.Value.ValueKind == JsonValueKind.String)
+        {
+            var text = (raw.Value.GetString() ?? "").Trim();
+            if (text.Length == 0) return true;
+            if (long.TryParse(text, out var epoch))
+            {
+                value = DateTimeOffset.FromUnixTimeMilliseconds(epoch);
+                return true;
+            }
+            if (DateTimeOffset.TryParse(text, out var parsed))
+            {
+                value = parsed;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryParseTimeString(string? raw, out DateTimeOffset? value)
+    {
+        value = null;
+        var text = (raw ?? "").Trim();
+        if (text.Length == 0) return false;
+        if (long.TryParse(text, out var epoch))
+        {
+            value = DateTimeOffset.FromUnixTimeMilliseconds(epoch);
+            return true;
+        }
+        if (DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed))
+        {
+            value = parsed;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Optional nullable-string binding for MCP arguments: omitted/null means not
+    /// supplied; a JSON string is trimmed (empty becomes null); anything else is refused.</summary>
+    private static bool TryParseNullableString(JsonElement? raw, out string? value)
+    {
+        value = null;
+        if (raw is null) return true;
+        switch (raw.Value.ValueKind)
+        {
+            case JsonValueKind.Undefined:
+            case JsonValueKind.Null:
+                return true;
+            case JsonValueKind.String:
+                var text = (raw.Value.GetString() ?? "").Trim();
+                value = text.Length == 0 ? null : text;
+                return true;
+            default:
+                return false;
+        }
+    }
+
     /// <summary>Optional string argument binding: omitted/null means not supplied; a JSON string
     /// is trimmed; anything else is refused so the tool returns an error object.</summary>
     private static bool TryParseOptionalString(JsonElement? raw, out string? value)

@@ -7,8 +7,23 @@ what each state means, and the rules that keep claims honest.
 ## Anatomy of a plan
 
 Plans live at `docs/plans/<slug>.md` inside the repository they belong to. The file is the
-source of truth for the work itself; Agent HQ's database holds only the mechanical record
-(identity, status, progress counts, history).
+source of truth for the work itself; Agent HQ's database holds the mechanical record
+(identity, status, progress counts, history) plus additive report metadata: `title` (the
+first `# ` H1, falling back to the plan name), author-written `summary` (≤240) and
+`userImpact` (≤400), `origin` (≤240), structured relationships (`dependsOn` / derived inverse
+`unblocks`, `supersedes` / `supersededBy`), `blockedReason` / `waitingOn`
+(`andy|agent|external`), and done-state facts (`landedSha`, `deployedSha`, `deployRunId`,
+`verifiedBy`, `verifiedAt`, `doneAt`).
+
+The header block above the first `## ` section may declare `Summary:`, `User impact:`,
+`Origin:`, `Depends on:`, `Supersedes:`, `Superseded by:`, and `Waiting on:` lines (a
+bullet list under `## Dependencies` also declares `dependsOn`). Parsing is deterministic and
+literal; only declared fields update, unresolved relationship slugs are warnings (never a
+silent drop), and over-long explicit values are refused rather than truncated. `summary`
+falls back to the terse description extraction; `userImpact` has no derived fallback. The
+metadata setter (`set_plan_metadata` / `PATCH /plans/{id}/metadata`) updates the same fields
+and records who/when plus `plan.metadata_changed`; a metadata write to an undeclared field is
+not reverted by a later document parse.
 
 The slug is derived from the plan name when it is submitted — lowercase, spaces become `-`,
 everything else is stripped, and a numeric suffix (`-2`, `-3`) is added on collision within the
@@ -129,8 +144,13 @@ it marks the plan **blocked** with a reason:
 ```
 
 The lifecycle status does not move. After `/plan unblock <file>`, work resumes exactly where it
-stopped, because it never left. Every block is also recorded as its own row with reason, actor,
-and later resolution, and emits a `plan.blocked` / `plan.unblocked` event.
+stopped, because it never left. Every block is also recorded as its own history row (command
+`block`/`unblock`, actor harness, one-line note) and emits a `plan.blocked` / `plan.unblocked`
+event carrying `fromStatus`, `toStatus`, `actor`, `actorHarness`, `note`, `blockedReason` and
+`waitingOn`. The blocked-set paths (MCP `set_plan_blocked`, `PATCH /plans/{id}/status` with
+`blocked`) accept `blockedReason` and `waitingOn` (`andy|agent|external`, case-insensitive,
+invalid values refused). Unblocking clears `blockedReason` and `waitingOn`; `get_overview`
+summarises blocked counts by `waitingOn`.
 
 Blocked plans are the project-manager agent's primary herding trigger: the blocked list is the
 needs-attention queue, and each entry carries the reason the agent recorded.
@@ -141,13 +161,26 @@ Every transition produces two things: a history row and an event.
 
 The **history row** holds `from_status`, `to_status`, the actor (`session`, `openclaw`, `andy`
 via the browser, or `reconcile` for ledger corrections), the actor's session id when there is
-one, the command that caused it,
+one, the explicit **actor harness** (`dsh`, `cursor`, `glm`, `grok`, …; `unknown` when the
+write tool omitted it — never guessed), the command that caused it,
 the git `HEAD` at the time (for `implementing`, `implemented` and `verified` transitions, when
-the repository is a git checkout), a short note (the reason tail of `/plan fail`, `sendback`,
-`block`, `defer`, `abandon`) and a separation-of-duties flag.
+the repository is a git checkout), a one-line note (the reason tail of `/plan fail`,
+`sendback`, `block`, `defer`, `abandon`) and a separation-of-duties flag.
 
-The **event** is `plan.status_changed` with the same data in its payload, so any consumer
-watching the [event stream](events.md) sees the transition as it happens.
+The **event** carries the same data in its payload: `seq`, `at`, `type`, `planId`, `slug`,
+`fromStatus`, `toStatus` (plus compatibility `from`/`to`), `actor`, `actorType`,
+`actorSessionId`, `actorHarness`, `command`, `gitHead`, `note`, `separationOfDutiesWarning`.
+Genuine transitions emit `plan.status_changed`; reconciliation corrections and archive closes
+emit `plan.bulk_status_changed` with `bulk: true` (housekeeping), and supersession records
+emit `plan.superseded` — never a fake `plan.status_changed` stamp at one shared second.
+
+### Done-state facts
+
+`verified` transitions accept `verifiedBy` / `verifiedAt`; `done` transitions accept `doneAt`
+plus `landedSha` (merged), `deployedSha` and `deployRunId` (live). Facts are supplied by the
+caller on `update_plan_status` / `record_plan_outcome` / `PATCH /plans/{id}/status` /
+`POST /plans/{id}/outcome` and are **never inferred** by the hub (no GitHub or deploy queries).
+Leaving a terminal status clears the terminal-only facts. `doneAt` is distinct from `updated`.
 
 The narrative — what was actually done, which commits, which test output — is deliberately
 **not** in the database. It goes into the plan file's Status Log, which travels with the code in
@@ -184,7 +217,8 @@ Retire is not a lifecycle move.
 
 `reconcile-plans --apply` records abandons through the normal command route
 (`command = "/plan abandon"`) and its own mark-done/re-point corrections with
-`command = "reconcile"`, `actorType = "reconcile"`, `gitHead = null` (see
+`command = "reconcile"`, `actorType = "reconcile"`, `gitHead = null`; both are emitted as
+`plan.bulk_status_changed` (`bulk: true`), not `plan.status_changed` (see
 [Ledger reconciliation](#ledger-reconciliation)).
 
 ### The short-cut entry
@@ -370,7 +404,8 @@ database.
   duplicate abandoned earlier in the run). It does not use `RepointFileAsync` /
   `FindByFilePathAsync` (which throw on duplicate-path clusters). A mark-done writes history
   `from → done`, `actorType = "reconcile"`, `command = "reconcile"`, `gitHead = null`, and
-  emits `plan.status_changed`; a re-point emits `plan.file_changed` with `actor = "reconcile"`.
+  emits `plan.bulk_status_changed` (`bulk: true`; abandons likewise); a re-point emits
+  `plan.file_changed` with `actor = "reconcile"`.
   The re-point runs before the transition so every intermediate state is repaired by re-running.
 - **Priorities come from `docs/outstanding-work` on `origin/main`.** Files under that directory
   except `README.md`/`RUNS.md`/`LIST.md` are parsed for strict front matter (byte 0 must be

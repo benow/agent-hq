@@ -159,15 +159,25 @@ public sealed class WorkerService
             writer.WriteStartObject();
             writer.WriteString("workerId", workerId);
             writer.WriteNumber("originSeq", e.originSeq);
-            writer.WriteString("actor", e.actor);
-            writer.WriteString("transportedBy", e.transportedBy);
-            writer.WriteString("occurredAt", e.occurredAt);
+            // Payload fields win when present (a spoke event carries its own actor); the
+            // enrichment supplies only what the payload lacks, so no key is ever written twice.
+            var reserved = new HashSet<string>(StringComparer.Ordinal)
+                { "workerId", "originSeq", "actor", "transportedBy", "occurredAt" };
+            JsonElement? actorProp = null;
             if (doc.RootElement.ValueKind == JsonValueKind.Object)
             {
                 foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    if (prop.Name == "actor") actorProp = prop.Value;
+                    if (reserved.Contains(prop.Name)) continue;
                     prop.WriteTo(writer);
+                }
             }
-            else
+            if (actorProp is { ValueKind: JsonValueKind.String } a) writer.WriteString("actor", a.GetString());
+            else writer.WriteString("actor", e.actor);
+            writer.WriteString("transportedBy", e.transportedBy);
+            writer.WriteString("occurredAt", e.occurredAt);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
                 writer.WritePropertyName("data");
                 doc.RootElement.WriteTo(writer);

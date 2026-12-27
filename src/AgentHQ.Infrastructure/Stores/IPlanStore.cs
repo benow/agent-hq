@@ -39,6 +39,13 @@ public interface IPlanStore
     /// and-filters R1): creation and re-index may derive a fallback, but an explicit description
     /// is never overwritten. Compare-and-set on emptiness; returns the row when it wrote.</summary>
     Task<PlanRow?> SetDescriptionIfEmptyAsync(string id, string description);
+    /// <summary>Applies an explicit metadata patch (plan-report-metadata R2-R4): only supplied
+    /// fields change; empty values clear. Does not bump updated_at (metadata is not an edit).</summary>
+    Task<PlanRow?> UpdateMetadataAsync(string id, PlanMetadataPatch patch);
+    /// <summary>Records supplied done-state facts (R5). Null arguments leave the existing value
+    /// untouched; leaving verified/done clears the terminal-only facts in SetStatusAsync.</summary>
+    Task<PlanRow?> SetOutcomeAsync(string id, string? verifiedBy, long? verifiedAtMs,
+        string? landedSha, string? deployedSha, string? deployRunId, long? doneAtMs);
     Task SetStatusAsync(string id, string status);
     /// <summary>
     /// Takes the implement claim (agent-hq-collision-guards R1), first writer wins: the
@@ -60,7 +67,7 @@ public interface IPlanStore
     /// <summary>Adoption bootstrap: backdate a freshly registered row to its file's mtime
     /// (created_at keeps the earlier value; no history row — adoption is not a transition).</summary>
     Task StampTimesAsync(string id, long mtimeMs);
-    Task SetBlockedAsync(string id, bool blocked, string? reason);
+    Task SetBlockedAsync(string id, bool blocked, string? reason, string? waitingOn);
     Task SetImplementedByAsync(string id, string? sessionId);
     Task AddBlockAsync(string planId, string reason, string actor);
     Task ResolveOpenBlockAsync(string planId, string? resolution);
@@ -68,6 +75,13 @@ public interface IPlanStore
     Task<IReadOnlyList<HistoryRow>> HistoryAsync(string planId);
     Task<bool> AddDependencyAsync(string planId, string requiresPlanId);
     Task<IReadOnlyList<PlanRow>> DependenciesAsync(string planId);
+    Task ClearDependenciesAsync(string planId);
+    Task<IReadOnlyList<DependencyEdgeRow>> ListDependenciesAsync();
+    Task<IReadOnlyList<PlanRow>> SupersessionsAsync(string planId);
+    Task<IReadOnlyList<PlanRow>> SupersededByAsync(string planId);
+    Task ReplaceSupersessionsAsync(string planId, IReadOnlyList<string> supersedesPlanIds);
+    Task ReplaceSupersededByAsync(string planId, IReadOnlyList<string> supersederPlanIds);
+    Task<IReadOnlyList<SupersessionRow>> ListSupersessionsAsync();
     Task UpsertLessonsAsync(string repositoryId, IReadOnlyList<LessonEntry> entries, string contentHash);
     Task<IReadOnlyList<LessonRow>> LessonsAsync(string repositoryId);
 }

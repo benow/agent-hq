@@ -36,10 +36,18 @@ State-only commands: `sendback`, `block`, `unblock`, `defer`, `reactivate`, `imp
   For this to work, the repository's `.zcode/worktree.json` must set `"autoSession": false` —
   an auto-session worktree cannot edit main's plan file.
 - **The hub is the single status authority.** No `Status:` header line is written into the plan
-  file — that was a second state machine. The header block carries mechanical facts only
-  (`Worktree:` / `Branch:` / `Started:`); status is read from Agent HQ (web UI, MCP, or a
-  command's response). Evidence and narrative live in the plan file (Status Log, Verification
-  Evidence, Deferred), exactly as in [the lifecycle](plan-lifecycle.md#how-a-transition-is-recorded).
+  file — that was a second state machine. The header block carries mechanical facts
+  (`Worktree:` / `Branch:` / `Started:`) and the author-written **report metadata** lines
+  Agent HQ parses deterministically: `Summary:` (≤240 chars), `User impact:` (≤400),
+  `Origin:` (≤240), optional `Depends on:` / `Supersedes:` / `Superseded by:` (slug or id
+  lists), and `Waiting on: andy|agent|external`. The plan's **title** is its first `# ` H1
+  (falling back to the plan name). No model writes these; empty means the author has not
+  stated them (summary falls back to the terse description extraction; userImpact never does).
+  A document parse updates only fields the document declares, so an explicit metadata write
+  to a field the document does not declare is never reverted. Status is read from Agent HQ
+  (web UI, MCP, or a command's response). Evidence and narrative live in the plan file
+  (Status Log, Verification Evidence, Deferred), exactly as in
+  [the lifecycle](plan-lifecycle.md#how-a-transition-is-recorded).
 - **New plans are registered, not auto-ingested.** `/plan:start` on a brand-new plan does the
   file and worktree work; Agent HQ records the state once the plan is registered (hub UI or
   `submit_plan`), then `/plan start docs/plans/<name>.md` records the ownership. A command for
@@ -53,7 +61,7 @@ State-only commands: `sendback`, `block`, `unblock`, `defer`, `reactivate`, `imp
 
 ## One plan file format
 
-Header block (worktree facts) · `## Goal` · `## Context` · `## Decision` · `## Steps`
+Header block (worktree facts + `Summary:` / `User impact:` / `Origin:` / relationship lines) · `## Goal` · `## Context` · `## Decision` · `## Steps`
 (checkboxes — these drive hub progress) · `## Dependencies` · `## Verification Criteria` ·
 `## Documentation` · `## Status Log`, with `## Verification Evidence` appended by verification
 and `## Deferred` written at done when gaps were acknowledged. See

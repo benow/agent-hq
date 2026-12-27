@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace AgentHQ.Core.Events;
@@ -20,6 +21,29 @@ public sealed record AgentHqEvent(
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
+
+    /// <summary>Adds the event envelope fields (seq, at, type) to an object payload so every
+    /// stored event is self-describing even outside the SSE frame (plan-report-metadata R6).
+    /// Non-object payloads are left unchanged; a malformed payload is returned verbatim.</summary>
+    public static string EnrichPayloadJson(string json, long seq, string type, DateTimeOffset at)
+    {
+        try
+        {
+            var node = JsonNode.Parse(json);
+            if (node is not JsonObject obj) return json;
+            obj["seq"] = seq;
+            obj["at"] = at.ToString("O");
+            obj["type"] = type;
+            return obj.ToJsonString(JsonOpts);
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
+        {
+            // The payload is not an object, not JSON, or carries duplicate keys: the envelope
+            // lives on the event row itself, so leave the raw column untouched rather than
+            // corrupting it (logged by the caller's append path on the event row envelope).
+            return json;
+        }
+    }
 }
 
 public static class EventTypes
@@ -41,6 +65,13 @@ public static class EventTypes
 
     // Ledger reconciliation (plan-ledger-reconcile): a priority changed by the reconcile CLI.
     public const string PlanReconciled = "plan.reconciled";
+
+    // Plan report metadata (plan-report-metadata R6): bulk/archive/reconcile transitions and
+    // supersession are housekeeping event types, never fake plan.status_changed stamps.
+    public const string PlanBulkStatusChanged = "plan.bulk_status_changed";
+    public const string PlanMetadataChanged = "plan.metadata_changed";
+    public const string PlanSuperseded = "plan.superseded";
+    public const string PlanOutcomeRecorded = "plan.outcome_recorded";
 
     // Plan claim + write scope (agent-hq-collision-guards): who is implementing, and which
     // paths it declared. Claim/release carry the holder and the worktree/branch; the scope

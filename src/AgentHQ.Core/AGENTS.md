@@ -147,3 +147,18 @@ hold (documented in [docs/features/plan-lifecycle.md](../../docs/features/plan-l
 `SessionInfo.Status(now)` derives `deleted`/`archived`/`active`/`idle` (30-minute window) and is
 used by both the provider and `SessionStore.DeriveStatus`. If one changes, change both — or better,
 have the store call the model.
+
+## Report metadata parser (PlanDocument / PlanMetadata)
+
+- `PlanDocument.Title` is the first H1 (`# `) outside a fenced code block, trimmed to
+  `PlanMetadataLimits.TitleMax` (200); no H1 → caller falls back to the plan name.
+- `PlanDocument.Metadata` reads the header block **before the first `## ` section**:
+  `Summary:` (≤240), `User impact:` (≤400), `Origin:` (≤240), `Depends on:`, `Supersedes:`,
+  `Superseded by:`, `Waiting on:` lines; when no `Depends on:` header line exists, a
+  `## Dependencies` bullet list declares the dependency set (first token per bullet, or a
+  comma list). A `Declares*` flag distinguishes "document did not declare" (leave stored value)
+  from "declared and cleared". Explicit metadata writes use `PlanMetadataValidation` (length
+  refusal, never truncation); `waitingOn` is `andy|agent|external`; harness defaults to `unknown`.
+- Merge contract: a document parse updates only declared fields, so an explicit metadata write
+  to an undeclared field is never reverted. `userImpact` has no derived fallback; `summary` may
+  fall back to the terse description extraction.

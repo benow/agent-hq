@@ -266,7 +266,7 @@ public sealed class PlanReconcileService
                     {
                         var outcome = await _planService.ApplyCommandAsync(row,
                             new PlanCommand("abandon", row.Slug, action.Reason),
-                            new TransitionActor("reconcile", null));
+                            new TransitionActor("reconcile", null), bulk: true);
                         if (!outcome.Ok)
                             throw new InvalidOperationException(outcome.Error ?? "abandon refused");
                         applied++;

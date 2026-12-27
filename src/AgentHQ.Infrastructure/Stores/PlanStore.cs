@@ -16,17 +16,24 @@ public sealed class PlanStore : IPlanStore
         await conn.ExecuteAsync(
             @"INSERT INTO plans (id, slug, name, description, repository_id, file_path, status, priority, is_blocked,
                   content_hash, checked, total, version, created_at, updated_at, finished_at,
-                  claimed_by, claimed_at, claim_worktree, claim_branch, write_scope)
+                  claimed_by, claimed_at, claim_worktree, claim_branch, write_scope,
+                  title, summary, user_impact, origin, waiting_on, landed_sha, deployed_sha,
+                  deploy_run_id, verified_by, verified_at, done_at)
               VALUES (@Id, @Slug, @Name, @Description, @RepositoryId, @FilePath, @Status, @Priority, @IsBlocked,
                   @ContentHash, @Checked, @Total, @Version, @CreatedAt, @UpdatedAt, @FinishedAt,
-                  @ClaimedBy, @ClaimedAt, @ClaimWorktree, @ClaimBranch, @WriteScope)",
+                  @ClaimedBy, @ClaimedAt, @ClaimWorktree, @ClaimBranch, @WriteScope,
+                  @Title, @Summary, @UserImpact, @Origin, @WaitingOn, @LandedSha, @DeployedSha,
+                  @DeployRunId, @VerifiedBy, @VerifiedAt, @DoneAt)",
             new
             {
                 plan.Id, plan.Slug, plan.Name, Description = plan.Description ?? "",
                 plan.RepositoryId, plan.FilePath, plan.Status,
                 plan.Priority, plan.IsBlocked, plan.ContentHash, plan.Checked, plan.Total,
                 plan.Version, plan.CreatedAt, plan.UpdatedAt, plan.FinishedAt,
-                plan.ClaimedBy, plan.ClaimedAt, plan.ClaimWorktree, plan.ClaimBranch, plan.WriteScope
+                plan.ClaimedBy, plan.ClaimedAt, plan.ClaimWorktree, plan.ClaimBranch, plan.WriteScope,
+                plan.Title, plan.Summary, plan.UserImpact, plan.Origin, plan.WaitingOn,
+                plan.LandedSha, plan.DeployedSha, plan.DeployRunId, plan.VerifiedBy,
+                plan.VerifiedAt, plan.DoneAt
             });
         return plan;
     }
@@ -143,6 +150,8 @@ public sealed class PlanStore : IPlanStore
         await conn.ExecuteAsync("DELETE FROM plan_dependencies WHERE plan_id = @id OR requires_plan_id = @id",
             new { id }, tx);
         await conn.ExecuteAsync("DELETE FROM plan_blocks WHERE plan_id = @id", new { id }, tx);
+        await conn.ExecuteAsync("DELETE FROM plan_supersessions WHERE plan_id = @id OR supersedes_plan_id = @id",
+            new { id }, tx);
         await conn.ExecuteAsync("DELETE FROM plans WHERE id = @id", new { id }, tx);
         await tx.CommitAsync();
     }
@@ -281,6 +290,12 @@ public sealed class PlanStore : IPlanStore
                   claimed_at = CASE WHEN @status IN ('done', 'abandoned') THEN NULL ELSE claimed_at END,
                   claim_worktree = CASE WHEN @status IN ('done', 'abandoned') THEN NULL ELSE claim_worktree END,
                   claim_branch = CASE WHEN @status IN ('done', 'abandoned') THEN NULL ELSE claim_branch END,
+                  verified_by = CASE WHEN @status IN ('verified', 'done') THEN verified_by ELSE NULL END,
+                  verified_at = CASE WHEN @status IN ('verified', 'done') THEN verified_at ELSE NULL END,
+                  landed_sha = CASE WHEN @status = 'done' THEN landed_sha ELSE NULL END,
+                  deployed_sha = CASE WHEN @status = 'done' THEN deployed_sha ELSE NULL END,
+                  deploy_run_id = CASE WHEN @status = 'done' THEN deploy_run_id ELSE NULL END,
+                  done_at = CASE WHEN @status = 'done' THEN done_at ELSE NULL END,
                   updated_at = @now
               WHERE id = @id",
             new { id, status, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
@@ -347,12 +362,12 @@ public sealed class PlanStore : IPlanStore
             new { id, mtimeMs });
     }
 
-    public async Task SetBlockedAsync(string id, bool blocked, string? reason)
+    public async Task SetBlockedAsync(string id, bool blocked, string? reason, string? waitingOn)
     {
         await using var conn = _db.Open();
         await conn.ExecuteAsync(
-            "UPDATE plans SET is_blocked = @blocked, blocked_reason = @reason, updated_at = @now WHERE id = @id",
-            new { id, blocked = blocked ? 1 : 0, reason, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+            "UPDATE plans SET is_blocked = @blocked, blocked_reason = @reason, waiting_on = @waitingOn, updated_at = @now WHERE id = @id",
+            new { id, blocked = blocked ? 1 : 0, reason, waitingOn, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
     }
 
     public async Task SetImplementedByAsync(string id, string? sessionId)
@@ -385,12 +400,13 @@ public sealed class PlanStore : IPlanStore
         await using var conn = _db.Open();
         await conn.ExecuteAsync(
             @"INSERT INTO plan_status_history (plan_id, from_status, to_status, actor_type, actor_session_id,
-                  command, git_head, note, separation_of_duties_warning, via_shortcut, at)
-              VALUES (@PlanId, @FromStatus, @ToStatus, @ActorType, @ActorSessionId, @Command, @GitHead,
-                  @Note, @SodWarning, @ViaShortcut, @At)",
+                  actor_harness, command, git_head, note, separation_of_duties_warning, via_shortcut, at)
+              VALUES (@PlanId, @FromStatus, @ToStatus, @ActorType, @ActorSessionId, @ActorHarness,
+                  @Command, @GitHead, @Note, @SodWarning, @ViaShortcut, @At)",
             new
             {
                 row.PlanId, row.FromStatus, row.ToStatus, row.ActorType, row.ActorSessionId,
+                ActorHarness = string.IsNullOrWhiteSpace(row.ActorHarness) ? "unknown" : row.ActorHarness,
                 row.Command, row.GitHead, row.Note,
                 SodWarning = row.SodWarning ? 1 : 0,
                 ViaShortcut = row.ViaShortcutBool ? 1 : 0,
@@ -431,6 +447,119 @@ public sealed class PlanStore : IPlanStore
         return (await conn.QueryAsync<PlanRow>(
             "SELECT " + Columns.WithPrefix(Columns.Plan, "p.") + @" FROM plans p JOIN plan_dependencies d ON d.requires_plan_id = p.id
               WHERE d.plan_id = @planId", new { planId })).ToList();
+    }
+
+    public async Task<PlanRow?> UpdateMetadataAsync(string id, PlanMetadataPatch patch)
+    {
+        await using var conn = _db.Open();
+        var sets = new List<string>();
+        var p = new DynamicParameters();
+        p.Add("Id", id);
+        void Add(string column, string param, object? value)
+        {
+            sets.Add($"{column} = @{param}");
+            p.Add(param, value);
+        }
+        if (patch.HasTitle) Add("title", "Title", string.IsNullOrWhiteSpace(patch.Title) ? null : patch.Title.Trim());
+        if (patch.HasSummary) Add("summary", "Summary", string.IsNullOrWhiteSpace(patch.Summary) ? null : patch.Summary.Trim());
+        if (patch.HasUserImpact) Add("user_impact", "UserImpact", string.IsNullOrWhiteSpace(patch.UserImpact) ? null : patch.UserImpact.Trim());
+        if (patch.HasOrigin) Add("origin", "Origin", string.IsNullOrWhiteSpace(patch.Origin) ? null : patch.Origin.Trim());
+        if (patch.HasWaitingOn) Add("waiting_on", "WaitingOn", string.IsNullOrWhiteSpace(patch.WaitingOn) ? null : patch.WaitingOn.Trim());
+        if (sets.Count > 0)
+            await conn.ExecuteAsync($"UPDATE plans SET {string.Join(", ", sets)} WHERE id = @Id", p);
+        return await conn.QuerySingleOrDefaultAsync<PlanRow>(
+            "SELECT " + Columns.Plan + " FROM plans WHERE id = @Id", new { Id = id });
+    }
+
+    public async Task<PlanRow?> SetOutcomeAsync(string id, string? verifiedBy, long? verifiedAtMs,
+        string? landedSha, string? deployedSha, string? deployRunId, long? doneAtMs)
+    {
+        await using var conn = _db.Open();
+        await conn.ExecuteAsync(
+            @"UPDATE plans SET
+                  verified_by = COALESCE(@VerifiedBy, verified_by),
+                  verified_at = COALESCE(@VerifiedAtMs, verified_at),
+                  landed_sha = COALESCE(@LandedSha, landed_sha),
+                  deployed_sha = COALESCE(@DeployedSha, deployed_sha),
+                  deploy_run_id = COALESCE(@DeployRunId, deploy_run_id),
+                  done_at = COALESCE(@DoneAtMs, done_at)
+              WHERE id = @Id",
+            new
+            {
+                Id = id, VerifiedBy = verifiedBy, VerifiedAtMs = verifiedAtMs,
+                LandedSha = landedSha, DeployedSha = deployedSha, DeployRunId = deployRunId,
+                DoneAtMs = doneAtMs
+            });
+        return await conn.QuerySingleOrDefaultAsync<PlanRow>(
+            "SELECT " + Columns.Plan + " FROM plans WHERE id = @Id", new { Id = id });
+    }
+
+    public async Task ClearDependenciesAsync(string planId)
+    {
+        await using var conn = _db.Open();
+        await conn.ExecuteAsync("DELETE FROM plan_dependencies WHERE plan_id = @planId", new { planId });
+    }
+
+    public async Task<IReadOnlyList<DependencyEdgeRow>> ListDependenciesAsync()
+    {
+        await using var conn = _db.Open();
+        return (await conn.QueryAsync<DependencyEdgeRow>(
+            "SELECT plan_id AS PlanId, requires_plan_id AS RequiresPlanId FROM plan_dependencies")).ToList();
+    }
+
+    public async Task<IReadOnlyList<PlanRow>> SupersessionsAsync(string planId)
+    {
+        await using var conn = _db.Open();
+        return (await conn.QueryAsync<PlanRow>(
+            "SELECT " + Columns.WithPrefix(Columns.Plan, "p.") + @" FROM plans p
+              JOIN plan_supersessions s ON s.supersedes_plan_id = p.id WHERE s.plan_id = @planId",
+            new { planId })).ToList();
+    }
+
+    public async Task<IReadOnlyList<PlanRow>> SupersededByAsync(string planId)
+    {
+        await using var conn = _db.Open();
+        return (await conn.QueryAsync<PlanRow>(
+            "SELECT " + Columns.WithPrefix(Columns.Plan, "p.") + @" FROM plans p
+              JOIN plan_supersessions s ON s.plan_id = p.id WHERE s.supersedes_plan_id = @planId",
+            new { planId })).ToList();
+    }
+
+    public async Task ReplaceSupersessionsAsync(string planId, IReadOnlyList<string> supersedesPlanIds)
+    {
+        await using var conn = _db.Open();
+        await using var tx = await conn.BeginTransactionAsync();
+        await conn.ExecuteAsync("DELETE FROM plan_supersessions WHERE plan_id = @planId", new { planId }, tx);
+        foreach (var id in supersedesPlanIds.Distinct(StringComparer.Ordinal))
+        {
+            if (id == planId) continue;
+            await conn.ExecuteAsync(
+                "INSERT OR IGNORE INTO plan_supersessions (plan_id, supersedes_plan_id) VALUES (@planId, @supersedesPlanId)",
+                new { planId, supersedesPlanId = id }, tx);
+        }
+        await tx.CommitAsync();
+    }
+
+    public async Task ReplaceSupersededByAsync(string planId, IReadOnlyList<string> supersederPlanIds)
+    {
+        await using var conn = _db.Open();
+        await using var tx = await conn.BeginTransactionAsync();
+        await conn.ExecuteAsync("DELETE FROM plan_supersessions WHERE supersedes_plan_id = @planId", new { planId }, tx);
+        foreach (var id in supersederPlanIds.Distinct(StringComparer.Ordinal))
+        {
+            if (id == planId) continue;
+            await conn.ExecuteAsync(
+                "INSERT OR IGNORE INTO plan_supersessions (plan_id, supersedes_plan_id) VALUES (@planId, @supersedesPlanId)",
+                new { planId, supersedesPlanId = id }, tx);
+        }
+        await tx.CommitAsync();
+    }
+
+    public async Task<IReadOnlyList<SupersessionRow>> ListSupersessionsAsync()
+    {
+        await using var conn = _db.Open();
+        return (await conn.QueryAsync<SupersessionRow>(
+            "SELECT plan_id AS PlanId, supersedes_plan_id AS SupersedesPlanId FROM plan_supersessions")).ToList();
     }
 
     public async Task UpsertLessonsAsync(string repositoryId, IReadOnlyList<AgentHQ.Core.Plans.LessonEntry> entries, string contentHash)

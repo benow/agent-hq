@@ -3,6 +3,7 @@ using AgentHQ.Client;
 using AgentHQ.Core.Events;
 using AgentHQ.Infrastructure.Events;
 using AgentHQ.Infrastructure.Stores;
+using AgentHQ.Models;
 
 namespace AgentHQ.Api.Spoke;
 
@@ -25,6 +26,32 @@ public sealed class SpokeSnapshotBuilder(IPlanStore plans, ISessionStore session
     {
         var repoRows = await repos.ListAsync();
         var planRows = await plans.ListAsync();
+        var planElements = new List<SnapshotPlan>();
+        foreach (var p in planRows)
+        {
+            var w = new WorkerPlanRow
+            {
+                Id = p.Id, Slug = p.Slug, Name = p.Name, Description = p.Description,
+                RepositoryId = p.RepositoryId, FilePath = p.FilePath, Status = p.Status,
+                Priority = p.Priority, IsBlocked = p.IsBlocked, BlockedReason = p.BlockedReason,
+                SessionExternalId = p.SessionExternalId, ImplementedBySessionId = p.ImplementedBySessionId,
+                ContentHash = p.ContentHash, Checked = p.Checked, Total = p.Total, Version = p.Version,
+                CreatedAt = p.CreatedAt, UpdatedAt = p.UpdatedAt, FinishedAt = p.FinishedAt,
+                ClaimedBy = p.ClaimedBy, ClaimedAt = p.ClaimedAt, ClaimWorktree = p.ClaimWorktree,
+                ClaimBranch = p.ClaimBranch, WriteScope = p.WriteScope,
+                Title = string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title,
+                Summary = p.Summary, UserImpact = p.UserImpact, Origin = p.Origin,
+                WaitingOn = p.WaitingOn, LandedSha = p.LandedSha, DeployedSha = p.DeployedSha,
+                DeployRunId = p.DeployRunId, VerifiedBy = p.VerifiedBy, VerifiedAt = p.VerifiedAt,
+                DoneAt = p.DoneAt,
+                DependsOn = SerializeLinks(await plans.DependenciesAsync(p.Id)),
+                Unblocks = SerializeLinks(await plans.DependentsAsync(p.Id)),
+                Supersedes = SerializeLinks(await plans.SupersessionsAsync(p.Id)),
+                SupersededBy = SerializeLinks(await plans.SupersededByAsync(p.Id))
+            };
+            planElements.Add(new SnapshotPlan(
+                JsonSerializer.SerializeToElement(w, Dtos.Json), readFile(p.FilePath) ?? ""));
+        }
         var history = new List<JsonElement>();
         foreach (var plan in planRows)
             foreach (var row in await plans.HistoryAsync(plan.Id))
@@ -41,14 +68,18 @@ public sealed class SpokeSnapshotBuilder(IPlanStore plans, ISessionStore session
         var snapshot = new Snapshot(
             repoRows.Select(r => new SnapshotRepo(
                 Path.GetFileName(r.RootPath.TrimEnd('/')), r.RootPath)).ToArray(),
-            planRows.Select(p => new SnapshotPlan(
-                JsonSerializer.SerializeToElement(p, Dtos.Json), readFile(p.FilePath) ?? "")).ToArray(),
+            planElements.ToArray(),
             history.ToArray(),
             (await sessions.ListAsync()).Select(s => JsonSerializer.SerializeToElement(s, Dtos.Json)).ToArray(),
             lessons.ToArray(),
             tail.Select(e => new EventDelta(e.Seq, e.Type, e.At, ActorOf(e), workerId, e.Payload)).ToArray());
         return (snapshot, watermark);
     }
+
+    private static string? SerializeLinks(IReadOnlyList<PlanRow> rows) =>
+        rows.Count == 0
+            ? null
+            : JsonSerializer.Serialize(rows.Select(r => new { id = r.Id, slug = r.Slug, status = r.Status }).ToList(), Dtos.Json);
 
     private static string ActorOf(AgentHqEvent evt)
     {

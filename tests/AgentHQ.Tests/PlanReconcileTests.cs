@@ -919,9 +919,12 @@ public class PlanReconcileIntegrationTests
         Assert.Null(movedH.GitHead);
         Assert.Equal("file on origin/main is under done/", movedH.Note);
 
-        // Events: status changes with the exact actor/command; file_changed; plan.reconciled.
-        var statusChanges = (await store.EventsOfTypeAsync(EventTypes.PlanStatusChanged))
+        // Events: reconciliation status corrections are bulk housekeeping events
+        // (plan.bulk_status_changed), never fake plan.status_changed stamps; exact
+        // actor/command preserved. file_changed and plan.reconciled stay as before.
+        var statusChanges = (await store.EventsOfTypeAsync(EventTypes.PlanBulkStatusChanged))
             .EnumerateArray().ToList();
+        Assert.Empty((await store.EventsOfTypeAsync(EventTypes.PlanStatusChanged)).EnumerateArray());
         var dupEvt = statusChanges.Single(e => e.GetProperty("slug").GetString() == "dup-b");
         Assert.Equal("abandoned", dupEvt.GetProperty("to").GetString());
         Assert.Equal("reconcile", dupEvt.GetProperty("actor").GetString());
@@ -1038,10 +1041,11 @@ public class PlanReconcileIntegrationTests
         var fileEvents = (await store.EventsOfTypeAsync(EventTypes.PlanFileChanged)).EnumerateArray().ToList();
         var fileEvt = Assert.Single(fileEvents, e => e.GetProperty("planId").GetString() == live.Id);
         Assert.Equal("reconcile", fileEvt.GetProperty("actor").GetString());
-        var statusEvents = (await store.EventsOfTypeAsync(EventTypes.PlanStatusChanged)).EnumerateArray().ToList();
+        var statusEvents = (await store.EventsOfTypeAsync(EventTypes.PlanBulkStatusChanged)).EnumerateArray().ToList();
         Assert.Contains(statusEvents, e => e.GetProperty("planId").GetString() == live.Id
             && e.GetProperty("to").GetString() == "done"
             && e.GetProperty("actorType").GetString() == "reconcile");
+        Assert.Empty((await store.EventsOfTypeAsync(EventTypes.PlanStatusChanged)).EnumerateArray());
 
         // Local target absent: refused with a clear message and no writes.
         var missing = await store.Service.ReconcileApplyAsync(

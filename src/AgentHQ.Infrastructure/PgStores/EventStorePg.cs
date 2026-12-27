@@ -34,7 +34,11 @@ public sealed class EventStorePg : IEventStore
         var seq = await conn.ExecuteScalarAsync<long>(
             "INSERT INTO events (type, payload, at) VALUES (@type, @payload, @at) RETURNING seq",
             new { type, payload = json, at = at.ToUnixTimeMilliseconds() });
-        return await PublishedAfterCommitAsync(seq, type, json, at);
+        var enriched = AgentHqEvent.EnrichPayloadJson(json, seq, type, at);
+        if (enriched != json)
+            await conn.ExecuteAsync("UPDATE events SET payload = @payload WHERE seq = @seq",
+                new { payload = enriched, seq });
+        return await PublishedAfterCommitAsync(seq, type, enriched, at);
     }
 
     public async Task<AgentHqEvent> AppendAsync(string type, object payload, System.Data.Common.DbTransaction tx,
@@ -45,7 +49,11 @@ public sealed class EventStorePg : IEventStore
         var seq = await tx.Connection!.ExecuteScalarAsync<long>(
             "INSERT INTO events (type, payload, at) VALUES (@type, @payload, @at) RETURNING seq",
             new { type, payload = json, at = at.ToUnixTimeMilliseconds() }, tx);
-        return new AgentHqEvent(seq, type, JsonSerializer.Deserialize<JsonElement>(json), at);
+        var enriched = AgentHqEvent.EnrichPayloadJson(json, seq, type, at);
+        if (enriched != json)
+            await tx.Connection!.ExecuteAsync("UPDATE events SET payload = @payload WHERE seq = @seq",
+                new { payload = enriched, seq }, tx);
+        return new AgentHqEvent(seq, type, JsonSerializer.Deserialize<JsonElement>(enriched), at);
     }
 
     public async Task<AgentHqEvent> PublishedAfterCommitAsync(AgentHqEvent evt)
@@ -80,6 +88,30 @@ public sealed class EventStorePg : IEventStore
             sql += " AND type IN (" + string.Join(", ", names) + ")";
         }
         sql += " ORDER BY seq LIMIT @limit";
+        var rows = await conn.QueryAsync<(long seq, string type, string payload, long at)>(sql, p);
+        return rows.Select(r => new AgentHqEvent(r.seq, r.type,
+            JsonSerializer.Deserialize<JsonElement>(r.payload),
+            DateTimeOffset.FromUnixTimeMilliseconds(r.at))).ToList();
+    }
+
+    public async Task<IReadOnlyList<AgentHqEvent>> ReadRangeAsync(long fromMs, long toMs,
+        IReadOnlyList<string>? types = null, int limit = 100_000)
+    {
+        await using var conn = await _db.OpenAsync();
+        var sql = "SELECT seq, type, payload, at FROM events WHERE at >= @fromMs AND at < @toMs";
+        var p = new DynamicParameters(new { fromMs, toMs, limit });
+        if (types is { Count: > 0 })
+        {
+            var names = new List<string>(types.Count);
+            for (var i = 0; i < types.Count; i++)
+            {
+                var name = "type" + i;
+                names.Add("@" + name);
+                p.Add(name, types[i]);
+            }
+            sql += " AND type IN (" + string.Join(", ", names) + ")";
+        }
+        sql += " ORDER BY at, seq LIMIT @limit";
         var rows = await conn.QueryAsync<(long seq, string type, string payload, long at)>(sql, p);
         return rows.Select(r => new AgentHqEvent(r.seq, r.type,
             JsonSerializer.Deserialize<JsonElement>(r.payload),

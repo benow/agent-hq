@@ -27,7 +27,14 @@ public sealed record PlanView(
     string Description = "",
     string? ClaimedBy = null, DateTimeOffset? ClaimedAt = null, string? ClaimWorktree = null,
     string? ClaimBranch = null, IReadOnlyList<string>? WriteScope = null,
-    IReadOnlyList<PlanClash>? Clashes = null);
+    IReadOnlyList<PlanClash>? Clashes = null,
+    string Title = "", string Summary = "", string UserImpact = "", string Origin = "",
+    string? WaitingOn = null, string? LandedSha = null, string? DeployedSha = null,
+    string? DeployRunId = null, string? VerifiedBy = null, DateTimeOffset? VerifiedAt = null,
+    DateTimeOffset? DoneAt = null,
+    IReadOnlyList<PlanDependencyView>? DependsOn = null, IReadOnlyList<PlanDependencyView>? Unblocks = null,
+    IReadOnlyList<PlanDependencyView>? Supersedes = null,
+    IReadOnlyList<PlanDependencyView>? SupersededBy = null);
 
 /// <summary>One overlapping pair from this plan's declared write scope: the other plan and the
 /// paths both declared. Advisory — never blocks a transition or a claim.</summary>
@@ -37,7 +44,7 @@ public sealed record PlanDependencyView(string Id, string Slug, string Status);
 
 public sealed record PlanHistoryView(
     string? FromStatus, string ToStatus, string ActorType, string? ActorSessionId,
-    string? Command, string? GitHead, string? Note, bool SeparationOfDutiesWarning,
+    string ActorHarness, string? Command, string? GitHead, string? Note, bool SeparationOfDutiesWarning,
     bool ViaShortcut, long At);
 
 public sealed record PlanDetailView(
@@ -168,6 +175,7 @@ public sealed class FleetService
             if (hubIds.Contains(p.Id)) continue;
             all.Add(ToView(p, workers.GetValueOrDefault(p.WorkerId, "")));
         }
+        all = (await AttachRelationsAsync(all)).ToList();
         IReadOnlyList<PlanView> enriched = AttachClashes(all, nowAt);
 
         // Filters apply to the enriched views. The ready queue excludes plans a live claim
@@ -246,12 +254,20 @@ public sealed class FleetService
         {
             var content = await _planService.TryReadContentAsync(hubRow);
             var history = (await _plans.HistoryAsync(id)).Select(h => new PlanHistoryView(
-                h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId, h.Command, h.GitHead,
-                h.Note, h.SodWarning, h.ViaShortcutBool, h.At)).ToList();
+                h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId,
+                string.IsNullOrWhiteSpace(h.ActorHarness) ? "unknown" : h.ActorHarness,
+                h.Command, h.GitHead, h.Note, h.SodWarning, h.ViaShortcutBool, h.At)).ToList();
             var deps = (await _plans.DependenciesAsync(id))
                 .Select(d => new PlanDependencyView(d.Id, d.Slug, d.Status)).ToList();
             var view = ToView(hubRow);
-            view = view with { Clashes = await ClashesForPlanAsync(view) };
+            view = view with
+            {
+                DependsOn = deps,
+                Unblocks = (await _plans.DependentsAsync(id)).Select(ToLink).ToList(),
+                Supersedes = (await _plans.SupersessionsAsync(id)).Select(ToLink).ToList(),
+                SupersededBy = (await _plans.SupersededByAsync(id)).Select(ToLink).ToList(),
+                Clashes = await ClashesForPlanAsync(view)
+            };
             return new PlanDetailView(view,
                 content.IsFound ? content.Markdown : null,
                 content.IsFound ? null : content.Detail,
@@ -265,8 +281,9 @@ public sealed class FleetService
         var spokeHistory = (await _workers.ListHistoryAsync(projection.WorkerId))
             .Where(h => h.PlanId == id)
             .Select(h => new PlanHistoryView(
-                h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId, h.Command, h.GitHead,
-                h.Note, h.SeparationOfDutiesWarning != 0, h.ViaShortcut != 0, h.At)).ToList();
+                h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId,
+                string.IsNullOrWhiteSpace(h.ActorHarness) ? "unknown" : h.ActorHarness,
+                h.Command, h.GitHead, h.Note, h.SeparationOfDutiesWarning != 0, h.ViaShortcut != 0, h.At)).ToList();
         var spokeView = ToView(projection, workerName);
         spokeView = spokeView with { Clashes = await ClashesForPlanAsync(spokeView) };
         return new PlanDetailView(spokeView, projection.Markdown, null,
@@ -335,13 +352,13 @@ public sealed class FleetService
     /// <summary>Enqueues a `/plan` command to a spoke-owned repository, preserving the
     /// original actor so the spoke's history names who acted.</summary>
     public Task<string> RoutePlanCommandAsync(SpokeRepoClaim claim, string slug, string command,
-        string? note, string actor, string actorType)
+        string? note, string actor, string actorType, string? harness = null, string? sessionId = null)
     {
         var prompt = $"/plan {command} {slug}{(string.IsNullOrWhiteSpace(note) ? "" : " " + note)}";
         return _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
             JsonSerializer.SerializeToElement(new
             {
-                prompt, repoName = claim.RepoName, slug, actor, actorType
+                prompt, repoName = claim.RepoName, slug, actor, actorType, harness, sessionId
             }, Dtos.Json));
     }
 
@@ -379,34 +396,129 @@ public sealed class FleetService
     /// <summary>Enqueues an implement claim to the spoke that owns the row (collision-guards
     /// R1): the spoke's row is the truth, and the claim's first-writer-wins rule runs there.</summary>
     public Task<string> RouteClaimAsync(SpokeRepoClaim claim, string slug, string holder,
-        string? worktree, string? branch, string? note, string actor, string actorType) =>
+        string? worktree, string? branch, string? note, string actor, string actorType,
+        string? harness = null) =>
         _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
             JsonSerializer.SerializeToElement(new
             {
                 prompt = "", claim = true, repoName = claim.RepoName, slug, holder,
-                worktree, branch, note, actor, actorType
+                worktree, branch, note, actor, actorType, harness
             }, Dtos.Json));
 
     /// <summary>Enqueues a claim release to the spoke that owns the row.</summary>
     public Task<string> RouteReleaseAsync(SpokeRepoClaim claim, string slug, string? sessionId,
-        string? note, string actor, string actorType) =>
+        string? note, string actor, string actorType, string? harness = null) =>
         _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
             JsonSerializer.SerializeToElement(new
             {
                 prompt = "", release = true, repoName = claim.RepoName, slug,
-                sessionId, note, actor, actorType
+                sessionId, note, actor, actorType, harness
             }, Dtos.Json));
 
     /// <summary>Enqueues a write-scope replacement to the spoke that owns the row
     /// (collision-guards R2). An empty list clears the scope.</summary>
     public Task<string> RouteSetWriteScopeAsync(SpokeRepoClaim claim, string slug,
-        IReadOnlyList<string>? writeScope, string? sessionId, string actor, string actorType) =>
+        IReadOnlyList<string>? writeScope, string? sessionId, string actor, string actorType,
+        string? harness = null) =>
         _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
             JsonSerializer.SerializeToElement(new
             {
                 prompt = "", setWriteScope = true, repoName = claim.RepoName, slug,
-                writeScope, sessionId, actor, actorType
+                writeScope, sessionId, actor, actorType, harness
             }, Dtos.Json));
+
+    /// <summary>Enqueues a metadata patch to the spoke that owns the plan (plan-report-metadata
+    /// R2/R3): the spoke validates/applies to its own row; the next snapshot refreshes the
+    /// projection, including resolved relationships.</summary>
+    public Task<string> RouteMetadataAsync(SpokeRepoClaim claim, string slug, PlanMetadataPatch patch,
+        string actor, string actorType, string? sessionId, string? harness, string? note) =>
+        _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
+            JsonSerializer.SerializeToElement(new
+            {
+                prompt = "", metadata = true, repoName = claim.RepoName, slug, patch,
+                actor, actorType, sessionId, harness, note
+            }, Dtos.Json));
+
+    /// <summary>Enqueues an outcome record/transition to the owning spoke.</summary>
+    public Task<string> RouteOutcomeAsync(SpokeRepoClaim claim, string slug, string? targetStatus,
+        PlanOutcomeFacts facts, string actor, string actorType, string? sessionId, string? harness,
+        string? note) =>
+        _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
+            JsonSerializer.SerializeToElement(new
+            {
+                prompt = "", outcome = true, repoName = claim.RepoName, slug, targetStatus,
+                facts, actor, actorType, sessionId, harness, note
+            }, Dtos.Json));
+
+    /// <summary>Enqueues a blocked-flag change (with waitingOn) to the owning spoke.</summary>
+    public Task<string> RouteBlockedAsync(SpokeRepoClaim claim, string slug, bool blocked,
+        string? reason, string? waitingOn, string actor, string actorType, string? sessionId,
+        string? harness, string? note) =>
+        _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
+            JsonSerializer.SerializeToElement(new
+            {
+                prompt = "", setBlocked = true, repoName = claim.RepoName, slug, blocked,
+                reason, waitingOn, actor, actorType, sessionId, harness, note
+            }, Dtos.Json));
+
+    /// <summary>REST + MCP metadata setter (plan-report-metadata R2/R3): hub-local applies
+    /// immediately; a spoke-projected plan routes the patch to the owning spoke.</summary>
+    public Task<PlanMutationOutcome> SetPlanMetadataAsync(string planId, PlanMetadataPatch patch,
+        string actorType, string? actorSessionId, string? harness, string? note) =>
+        ApplyOrRouteAsync(planId,
+            plan => _planService.SetMetadataAsync(plan, patch, actorType, actorSessionId, harness, note),
+            (claim, projection) => RouteMetadataAsync(claim, projection.Slug, patch,
+                actorSessionId ?? actorType, actorType, actorSessionId, harness, note));
+
+    /// <summary>REST + MCP outcome recorder (plan-report-metadata R5): optionally transitions
+    /// the plan (same state machine) while recording supplied done-state facts; a projection
+    /// routes to the owning spoke.</summary>
+    public async Task<PlanMutationOutcome> RecordPlanOutcomeAsync(string planId, string? targetStatus,
+        PlanOutcomeFacts facts, string actorType, string? actorSessionId, string? harness, string? note)
+    {
+        var hub = await _plans.GetAsync(planId);
+        if (hub is not null)
+        {
+            TransitionOutcome outcome;
+            if (!string.IsNullOrWhiteSpace(targetStatus))
+            {
+                PlanStatus to;
+                try { to = PlanStatusCodes.FromCode(targetStatus.Trim()); }
+                catch (ArgumentException) { return new(false, 422, $"unknown status '{targetStatus}'", false, null, null, hub, []); }
+                outcome = await _planService.ApplyManualTransitionAsync(hub, to, actorType,
+                    actorSessionId, null, note, harness: harness, outcome: facts);
+            }
+            else
+            {
+                outcome = await _planService.RecordOutcomeAsync(hub, facts, actorType,
+                    actorSessionId, harness, note);
+            }
+            return outcome.Ok
+                ? new(true, 200, null, false, null, null, outcome.Plan, outcome.Warnings)
+                : new(false, 422, outcome.Error, false, null, null, outcome.Plan, outcome.Warnings);
+        }
+        var projection = await GetProjectionAsync(planId);
+        if (projection is null)
+            return new(false, 404, "not found", false, null, null, null, []);
+        var claim = await FindClaimAsync(projection.WorkerId, projection.RepositoryId);
+        if (claim is null)
+            return new(false, 422, $"repository for plan '{projection.Slug}' is not claimed by a spoke",
+                false, null, null, null, []);
+        var commandId = await RouteOutcomeAsync(claim, projection.Slug,
+            string.IsNullOrWhiteSpace(targetStatus) ? null : targetStatus.Trim(), facts,
+            actorSessionId ?? actorType, actorType, actorSessionId, harness, note);
+        return new(true, 202, null, true, projection.WorkerId, commandId, null, []);
+    }
+
+    /// <summary>REST + MCP blocked-set path (plan-report-metadata R4): hub-local applies
+    /// immediately; a projection routes to the owning spoke.</summary>
+    public Task<PlanMutationOutcome> SetPlanBlockedAsync(string planId, bool blocked, string? reason,
+        string? waitingOn, string actorType, string? actorSessionId, string? harness, string? note) =>
+        ApplyOrRouteAsync(planId,
+            plan => _planService.SetBlockedAsync(plan, blocked, reason, waitingOn, actorType,
+                actorSessionId, harness, note),
+            (claim, projection) => RouteBlockedAsync(claim, projection.Slug, blocked, reason,
+                waitingOn, actorSessionId ?? actorType, actorType, actorSessionId, harness, note));
 
     /// <summary>REST + MCP close of an archived plan: hub-local applies immediately;
     /// a spoke-owned plan is queued to the owning spoke.</summary>
@@ -545,50 +657,50 @@ public sealed class FleetService
     /// immediately; a spoke-projected plan is refused synchronously when the projection
     /// shows a live foreign claim (same-session re-claim and stale takeover still route).</summary>
     public Task<PlanMutationOutcome> ClaimPlanAsync(string planId, string holder,
-        string? worktree, string? branch, string? note, string actorType)
+        string? worktree, string? branch, string? note, string actorType, string? harness = null)
     {
         string? PreRouteClaimRefusal(WorkerPlanRow p) =>
             LiveForeignClaimTime(p, holder) is { } at
                 ? PlanClaim.Refusal(p.ClaimedBy!, at, _claimTtl, ReleaseHint)
                 : null;
         return ApplyOrRouteAsync(planId,
-            plan => _planService.ClaimPlanAsync(plan, holder, worktree, branch, note, actorType),
+            plan => _planService.ClaimPlanAsync(plan, holder, worktree, branch, note, actorType, harness),
             PreRouteClaimRefusal,
             (claim, projection) => RouteClaimAsync(claim, projection.Slug, holder, worktree,
-                branch, note, actorType, actorType));
+                branch, note, actorType, actorType, harness));
     }
 
     /// <summary>REST + MCP release of a plan claim: the holder always may, a stale claim by
     /// anyone with a note; a spoke-projected plan refuses a live foreign claim synchronously
     /// (holder release and stale release still route to the owning spoke).</summary>
     public Task<PlanMutationOutcome> ReleasePlanAsync(string planId, string? sessionId,
-        string? note, string actorType)
+        string? note, string actorType, string? harness = null)
     {
         string? PreRouteClaimRefusal(WorkerPlanRow p) =>
             LiveForeignClaimTime(p, sessionId) is { } at
                 ? PlanClaim.ReleaseRefusal(p.ClaimedBy!, at, _claimTtl, ReleaseHint)
                 : null;
         return ApplyOrRouteAsync(planId,
-            plan => _planService.ReleasePlanAsync(plan, sessionId, note, actorType),
+            plan => _planService.ReleasePlanAsync(plan, sessionId, note, actorType, harness),
             PreRouteClaimRefusal,
             (claim, projection) => RouteReleaseAsync(claim, projection.Slug, sessionId, note,
-                actorType, actorType));
+                actorType, actorType, harness));
     }
 
     /// <summary>REST + MCP write-scope replacement (collision-guards R2); an empty list clears.
     /// A spoke-projected plan refuses a live foreign claim synchronously before routing.</summary>
     public Task<PlanMutationOutcome> SetWriteScopeAsync(string planId,
-        IReadOnlyList<string>? writeScope, string? sessionId, string actorType)
+        IReadOnlyList<string>? writeScope, string? sessionId, string actorType, string? harness = null)
     {
         string? PreRouteClaimRefusal(WorkerPlanRow p) =>
             LiveForeignClaimTime(p, sessionId) is { } at
                 ? PlanClaim.WriteScopeRefusal(p.ClaimedBy!, at, _claimTtl, ReleaseHint)
                 : null;
         return ApplyOrRouteAsync(planId,
-            plan => _planService.SetWriteScopeAsync(plan, writeScope, sessionId, actorType),
+            plan => _planService.SetWriteScopeAsync(plan, writeScope, sessionId, actorType, harness),
             PreRouteClaimRefusal,
             (claim, projection) => RouteSetWriteScopeAsync(claim, projection.Slug, writeScope,
-                sessionId, actorType, actorType));
+                sessionId, actorType, actorType, harness));
     }
 
     /// <summary>The claim on the owning spoke for a projection's repository id.</summary>
@@ -698,12 +810,59 @@ public sealed class FleetService
 
     // ---- mapping ----
 
+    /// <summary>Attaches structured relationship lists (plan-report-metadata R3) to every
+    /// view: dependsOn from the dependency edges, unblocks as their inverse, and
+    /// supersedes/supersededBy from plan_supersessions. Spoke projection rows carry their own
+    /// serialized lists from the snapshot; hub-local rows are computed here.</summary>
+    private async Task<IReadOnlyList<PlanView>> AttachRelationsAsync(IReadOnlyList<PlanView> views)
+    {
+        var depEdges = await _plans.ListDependenciesAsync();
+        var supEdges = await _plans.ListSupersessionsAsync();
+        var byId = views.GroupBy(v => v.Id, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        PlanDependencyView Link(string id) =>
+            byId.TryGetValue(id, out var target)
+                ? new PlanDependencyView(target.Id, target.Slug, target.Status)
+                : new PlanDependencyView(id, id, "unknown");
+        return views.Select(v =>
+        {
+            if (v.Worker is not null) return v;
+            return v with
+            {
+                DependsOn = depEdges.Where(e => e.PlanId == v.Id).Select(e => Link(e.RequiresPlanId)).ToList(),
+                Unblocks = depEdges.Where(e => e.RequiresPlanId == v.Id).Select(e => Link(e.PlanId)).ToList(),
+                Supersedes = supEdges.Where(e => e.PlanId == v.Id).Select(e => Link(e.SupersedesPlanId)).ToList(),
+                SupersededBy = supEdges.Where(e => e.SupersedesPlanId == v.Id).Select(e => Link(e.PlanId)).ToList()
+            };
+        }).ToList();
+    }
+
+    private static PlanDependencyView ToLink(PlanRow p) => new(p.Id, p.Slug, p.Status);
+
+    private static IReadOnlyList<PlanDependencyView> ParseLinks(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return Array.Empty<PlanDependencyView>();
+        try
+        {
+            return JsonSerializer.Deserialize<List<PlanDependencyView>>(json, Dtos.Json)
+                   ?? new List<PlanDependencyView>();
+        }
+        catch (JsonException)
+        {
+            return Array.Empty<PlanDependencyView>();
+        }
+    }
+
     private static PlanView ToView(PlanRow p) => new(
         p.Id, p.Slug, p.Name, p.RepositoryId, p.FilePath, p.Status, p.Priority, p.IsBlockedBool,
         p.BlockedReason, p.SessionExternalId, p.ImplementedBySessionId, p.Checked, p.Total,
         p.Version, p.Created, p.Updated, p.Finished, Worker: null, Description: p.Description ?? "",
         ClaimedBy: p.ClaimedBy, ClaimedAt: p.Claimed, ClaimWorktree: p.ClaimWorktree,
-        ClaimBranch: p.ClaimBranch, WriteScope: ScopeOrNone(p.WriteScope));
+        ClaimBranch: p.ClaimBranch, WriteScope: ScopeOrNone(p.WriteScope),
+        Title: string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title!, Summary: p.Summary ?? "",
+        UserImpact: p.UserImpact ?? "", Origin: p.Origin ?? "", WaitingOn: p.WaitingOn,
+        LandedSha: p.LandedSha, DeployedSha: p.DeployedSha, DeployRunId: p.DeployRunId,
+        VerifiedBy: p.VerifiedBy, VerifiedAt: p.Verified, DoneAt: p.Done);
 
     private static PlanView ToView(WorkerPlanRow p, string worker) => new(
         p.Id, p.Slug, p.Name, p.RepositoryId, p.FilePath, p.Status, p.Priority, p.IsBlocked != 0,
@@ -715,7 +874,15 @@ public sealed class FleetService
         ClaimedBy: p.ClaimedBy,
         ClaimedAt: p.ClaimedAt is { } claimed ? DateTimeOffset.FromUnixTimeMilliseconds(claimed) : null,
         ClaimWorktree: p.ClaimWorktree, ClaimBranch: p.ClaimBranch,
-        WriteScope: ScopeOrNone(p.WriteScope));
+        WriteScope: ScopeOrNone(p.WriteScope),
+        Title: string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title!, Summary: p.Summary ?? "",
+        UserImpact: p.UserImpact ?? "", Origin: p.Origin ?? "", WaitingOn: p.WaitingOn,
+        LandedSha: p.LandedSha, DeployedSha: p.DeployedSha, DeployRunId: p.DeployRunId,
+        VerifiedBy: p.VerifiedBy,
+        VerifiedAt: p.VerifiedAt is { } va ? DateTimeOffset.FromUnixTimeMilliseconds(va) : null,
+        DoneAt: p.DoneAt is { } da ? DateTimeOffset.FromUnixTimeMilliseconds(da) : null,
+        DependsOn: ParseLinks(p.DependsOn), Unblocks: ParseLinks(p.Unblocks),
+        Supersedes: ParseLinks(p.Supersedes), SupersededBy: ParseLinks(p.SupersededBy));
 
     /// <summary>An undeclared (null/empty) scope stays null so the wire shape is unchanged
     /// for plans that never declared one — an empty JSON array would read as a declaration.</summary>

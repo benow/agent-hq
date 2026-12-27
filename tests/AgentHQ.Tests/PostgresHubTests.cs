@@ -176,13 +176,13 @@ public sealed class PostgresHubTests(PostgresFixture pg) : IClassFixture<Postgre
         Assert.False(await store.AddDependencyAsync(aId, bId));       // cycle refused
         Assert.Single(await store.DependenciesAsync(bId));
 
-        await store.SetBlockedAsync(aId, true, "waiting");
+        await store.SetBlockedAsync(aId, true, "waiting", null);
         await store.AddBlockAsync(aId, "waiting", "andy");
         var blocked = await store.GetAsync(aId);
         Assert.True(blocked!.IsBlockedBool);
         Assert.Equal("waiting", blocked.BlockedReason);
         await store.ResolveOpenBlockAsync(aId, "done");
-        await store.SetBlockedAsync(aId, false, null);
+        await store.SetBlockedAsync(aId, false, null, null);
         Assert.False((await store.GetAsync(aId))!.IsBlockedBool);
 
         // Content CAS: first external edit bumps, the same hash again does not.

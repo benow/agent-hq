@@ -1,4 +1,4 @@
-<!-- agent-hq v3 -->
+<!-- agent-hq v4 -->
 ---
 name: plan:review
 description: Review the plan — hunt gaps, inconsistencies and trip hazards, rewrite it with fixes

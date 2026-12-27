@@ -86,5 +86,15 @@ public static class DashboardService
         p.Checked, p.Total, p.Version, p.CreatedAt, p.Updated, p.FinishedAt, p.Worker,
         p.Description ?? "",
         p.ClaimedBy, p.ClaimedAt, p.ClaimWorktree, p.ClaimBranch, p.WriteScope,
-        p.Clashes?.Select(c => new BoardClash(c.PlanId, c.Slug, c.Paths)).ToList());
+        p.Clashes?.Select(c => new BoardClash(c.PlanId, c.Slug, c.Paths)).ToList(),
+        Title: string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title,
+        Summary: p.Summary ?? "", UserImpact: p.UserImpact ?? "", Origin: p.Origin ?? "",
+        WaitingOn: p.WaitingOn, LandedSha: p.LandedSha, DeployedSha: p.DeployedSha,
+        DeployRunId: p.DeployRunId, VerifiedBy: p.VerifiedBy, VerifiedAt: p.VerifiedAt,
+        DoneAt: p.DoneAt,
+        Unblocks: ToLinks(p.Unblocks), Supersedes: ToLinks(p.Supersedes), SupersededBy: ToLinks(p.SupersededBy));
+
+    private static IReadOnlyList<BoardDependencyState>? ToLinks(IReadOnlyList<PlanDependencyView>? links) =>
+        links?.Select(l => new BoardDependencyState(l.Id, l.Slug, l.Status,
+            l.Status is "verified" or "done")).ToList();
 }

@@ -10,6 +10,7 @@ using AgentHQ.Infrastructure.Events;
 using AgentHQ.Infrastructure.Services;
 // BuildService is the operator picture for leases, UAT, and slow steps.
 using AgentHQ.Infrastructure.Stores;
+using AgentHQ.Models;
 
 namespace AgentHQ.Api.Endpoints;
 
@@ -28,16 +29,40 @@ public static class ApiEndpoints
             if (rows.Count == 0) continue;
             byStatus[status] = rows.Select(p => new
             {
-                p.Id, p.Slug, p.Name, description = p.Description ?? "", priority = p.Priority,
-                blocked = p.IsBlockedBool, blockedReason = p.BlockedReason,
+                p.Id, p.Slug, p.Name, title = string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title,
+                description = p.Description ?? "", summary = p.Summary ?? "",
+                userImpact = p.UserImpact ?? "", origin = p.Origin ?? "",
+                priority = p.Priority,
+                blocked = p.IsBlockedBool, blockedReason = p.BlockedReason, waitingOn = p.WaitingOn,
+                landedSha = p.LandedSha, deployedSha = p.DeployedSha, deployRunId = p.DeployRunId,
+                verifiedBy = p.VerifiedBy, verifiedAt = p.Verified,
+                doneAt = p.Done,
                 progress = new { checkedCount = p.Checked, total = p.Total },
                 session = p.SessionExternalId
             }).ToList();
         }
-        var blocked = (await plans.ListAsync()).Where(p => p.IsBlockedBool)
-            .Select(p => new { p.Id, p.Slug, description = p.Description ?? "", reason = p.BlockedReason, status = p.Status }).ToList();
+        var allRows = await plans.ListAsync();
+        var blocked = allRows.Where(p => p.IsBlockedBool)
+            .Select(p => new
+            {
+                p.Id, p.Slug, title = string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title,
+                summary = p.Summary ?? "", userImpact = p.UserImpact ?? "",
+                description = p.Description ?? "", reason = p.BlockedReason,
+                blockedReason = p.BlockedReason, waitingOn = p.WaitingOn, status = p.Status
+            }).ToList();
+        var waitingOn = new
+        {
+            andy = allRows.Count(p => p.IsBlockedBool && p.WaitingOn == "andy"),
+            agent = allRows.Count(p => p.IsBlockedBool && p.WaitingOn == "agent"),
+            external = allRows.Count(p => p.IsBlockedBool && p.WaitingOn == "external")
+        };
         var verificationQueue = (await plans.ListAsync(status: "implemented"))
-            .Select(p => new { p.Id, p.Slug, description = p.Description ?? "", implementedBy = p.ImplementedBySessionId }).ToList();
+            .Select(p => new
+            {
+                p.Id, p.Slug, title = string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title,
+                description = p.Description ?? "", summary = p.Summary ?? "",
+                userImpact = p.UserImpact ?? "", implementedBy = p.ImplementedBySessionId
+            }).ToList();
         // The fleet's motion: spoke session projections joined with the hub's own, the
         // worker named so "who's working on what, since when" is one glance.
         var spokeSessions = new List<(string ExternalId, string Title, string Worker, string Repository,
@@ -76,8 +101,15 @@ public static class ApiEndpoints
                 workerId = w.Id, name = w.Name, online = WorkerService.IsOnline(w),
                 plans = wPlans.Select(p => new
                 {
-                    p.Id, p.Slug, p.Name, description = p.Description ?? "", status = p.Status, priority = p.Priority,
-                    blocked = p.IsBlocked != 0, blockedReason = p.BlockedReason,
+                    p.Id, p.Slug, p.Name, title = string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title,
+                    description = p.Description ?? "", summary = p.Summary ?? "",
+                    userImpact = p.UserImpact ?? "", origin = p.Origin ?? "",
+                    status = p.Status, priority = p.Priority,
+                    blocked = p.IsBlocked != 0, blockedReason = p.BlockedReason, waitingOn = p.WaitingOn,
+                    landedSha = p.LandedSha, deployedSha = p.DeployedSha, deployRunId = p.DeployRunId,
+                    verifiedBy = p.VerifiedBy,
+                    verifiedAt = p.VerifiedAt is { } va ? DateTimeOffset.FromUnixTimeMilliseconds(va) : (DateTimeOffset?)null,
+                    doneAt = p.DoneAt is { } da ? DateTimeOffset.FromUnixTimeMilliseconds(da) : (DateTimeOffset?)null,
                     progress = new { checkedCount = p.Checked, total = p.Total },
                     repository = claims.FirstOrDefault(c =>
                         p.RepositoryId.EndsWith(c, StringComparison.Ordinal)
@@ -116,6 +148,7 @@ public static class ApiEndpoints
             plans = byStatus,
             spokes,
             blocked,
+            waitingOn,
             verificationQueue,
             recentSessions,
             lastEventSeq = await events.LastSeqAsync(),
@@ -227,12 +260,18 @@ public static class ApiEndpoints
             var plan = outcome.Plan!;
             if (outcome.Adopted)
                 return Results.Json(
-                    new { plan.Id, plan.Slug, plan.Status, description = plan.Description ?? "",
+                    new { plan.Id, plan.Slug, plan.Name, Title = PlanTitle(plan), plan.Status,
+                        description = plan.Description ?? "", summary = plan.Summary ?? "",
+                        userImpact = plan.UserImpact ?? "", origin = plan.Origin ?? "",
+                        waitingOn = plan.WaitingOn,
                         adopted = true, existing = outcome.Existing,
                         warnings = outcome.Warnings, file = plan.FilePath },
                     statusCode: outcome.StatusCode);
             return Results.Created($"/plans/{plan.Id}",
-                new { plan.Id, plan.Slug, plan.Status, description = plan.Description ?? "",
+                new { plan.Id, plan.Slug, plan.Name, Title = PlanTitle(plan), plan.Status,
+                    description = plan.Description ?? "", summary = plan.Summary ?? "",
+                    userImpact = plan.UserImpact ?? "", origin = plan.Origin ?? "",
+                    waitingOn = plan.WaitingOn,
                     warnings = outcome.Warnings, file = plan.FilePath });
         });
 
@@ -256,9 +295,17 @@ public static class ApiEndpoints
             // itself is still readable — it names the missing path and the remedy.
             return Results.Json(new
             {
-                plan.Id, plan.Slug, plan.Name, plan.Description, plan.Status, priority = plan.Priority,
+                plan.Id, plan.Slug, plan.Name, title = PlanTitle(plan), plan.Description,
+                summary = plan.Summary ?? "", userImpact = plan.UserImpact ?? "",
+                origin = plan.Origin ?? "", plan.Status, priority = plan.Priority,
                 plan.RepositoryId, worker = plan.Worker,
                 blocked = plan.IsBlocked, blockedReason = plan.BlockedReason,
+                waitingOn = plan.WaitingOn,
+                landedSha = plan.LandedSha, deployedSha = plan.DeployedSha,
+                deployRunId = plan.DeployRunId, verifiedBy = plan.VerifiedBy,
+                verifiedAt = plan.VerifiedAt, doneAt = plan.DoneAt,
+                dependsOn = LinksOf(plan.DependsOn), unblocks = LinksOf(plan.Unblocks),
+                supersedes = LinksOf(plan.Supersedes), supersededBy = LinksOf(plan.SupersededBy),
                 session = plan.SessionExternalId, implementedBy = plan.ImplementedBySessionId,
                 claimedBy = plan.ClaimedBy, claimedAt = plan.ClaimedAt,
                 claimWorktree = plan.ClaimWorktree, claimBranch = plan.ClaimBranch,
@@ -271,7 +318,7 @@ public static class ApiEndpoints
                 dependencies = detail.Dependencies.Select(d => new { d.Id, d.Slug, d.Status }),
                 history = detail.History.Select(h => new
                 {
-                    h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId, h.Command,
+                    h.FromStatus, h.ToStatus, h.ActorType, h.ActorSessionId, h.ActorHarness, h.Command,
                     h.GitHead, h.Note, separationOfDutiesWarning = h.SeparationOfDutiesWarning,
                     viaShortcut = h.ViaShortcut, at = h.At
                 }),
@@ -430,7 +477,7 @@ public static class ApiEndpoints
                 string.IsNullOrWhiteSpace(req.Worktree) ? null : req.Worktree,
                 string.IsNullOrWhiteSpace(req.Branch) ? null : req.Branch,
                 string.IsNullOrWhiteSpace(req.Note) ? null : req.Note,
-                req.By ?? holder);
+                req.By ?? holder, req.Harness);
             return OutcomeResult(outcome, routedNote:
                 "the owning spoke records the claim on its own row; the projection refreshes with it");
         });
@@ -448,7 +495,7 @@ public static class ApiEndpoints
             var outcome = await fleet.ReleasePlanAsync(id,
                 string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId,
                 string.IsNullOrWhiteSpace(req.Note) ? null : req.Note,
-                by!);
+                by!, req.Harness);
             return OutcomeResult(outcome, routedNote:
                 "the owning spoke releases the claim on its own row; the projection refreshes with it");
         });
@@ -465,9 +512,93 @@ public static class ApiEndpoints
                     ? name : "andy"
                 : req.By;
             var outcome = await fleet.SetWriteScopeAsync(id, req.WriteScope,
-                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId, by!);
+                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId, by!, req.Harness);
             return OutcomeResult(outcome, routedNote:
                 "the owning spoke applies the write scope to its own row; the projection refreshes with it");
+        });
+
+        // Explicit author metadata patch (plan-report-metadata R2-R4): title, summary,
+        // userImpact, origin, waitingOn, blockedReason and structured relationships. Null /
+        // omitted fields are untouched; an empty string (or empty list) clears the field.
+        // Validation refusals are 422; spoke-projected plans route to the owning spoke.
+        app.MapPatch("/plans/{id}/metadata", async (string id, MetadataRequest req, FleetService fleet,
+            Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+        {
+            var principal = accessor.HttpContext?.GetPrincipal();
+            var by = string.IsNullOrWhiteSpace(req.By)
+                ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
+                    ? name : "andy"
+                : req.By;
+            var patch = new PlanMetadataPatch();
+            if (req.Title is not null) { patch.HasTitle = true; patch.Title = req.Title; }
+            if (req.Summary is not null) { patch.HasSummary = true; patch.Summary = req.Summary; }
+            if (req.UserImpact is not null) { patch.HasUserImpact = true; patch.UserImpact = req.UserImpact; }
+            if (req.Origin is not null) { patch.HasOrigin = true; patch.Origin = req.Origin; }
+            if (req.WaitingOn is not null) { patch.HasWaitingOn = true; patch.WaitingOn = req.WaitingOn; }
+            if (req.DependsOn is not null) { patch.HasDependsOn = true; patch.DependsOn = req.DependsOn; }
+            if (req.Supersedes is not null) { patch.HasSupersedes = true; patch.Supersedes = req.Supersedes; }
+            if (req.SupersededBy is not null) { patch.HasSupersededBy = true; patch.SupersededBy = req.SupersededBy; }
+            if (!patch.HasAny)
+                return Results.Json(new { ok = false, error = "no metadata fields supplied" }, statusCode: 422);
+            var outcome = await fleet.SetPlanMetadataAsync(id, patch, by!, req.SessionId,
+                req.Harness, req.Note);
+            if (!outcome.Ok)
+                return outcome.StatusCode == 404
+                    ? Results.NotFound(new { ok = false, error = "not_found", detail = outcome.Error })
+                    : Results.UnprocessableEntity(new { ok = false, error = outcome.Error });
+            if (outcome.Routed)
+                return Results.Accepted(null, new
+                {
+                    ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                    note = "the owning spoke applies the metadata patch to its own row; the projection refreshes with it"
+                });
+            return Results.Ok(new
+            {
+                ok = true, plan = PlanListItemJson(PlanViewOf(outcome.Plan!)),
+                warnings = outcome.Warnings
+            });
+        });
+
+        // Outcome facts (plan-report-metadata R5): optionally transitions through the same
+        // state machine while recording supplied verified/done facts; never inferred.
+        app.MapPost("/plans/{id}/outcome", async (string id, OutcomeRequest req, FleetService fleet,
+            Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+        {
+            var principal = accessor.HttpContext?.GetPrincipal();
+            var by = string.IsNullOrWhiteSpace(req.By)
+                ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
+                    ? name : "andy"
+                : req.By;
+            var facts = new PlanOutcomeFacts
+            {
+                VerifiedBy = string.IsNullOrWhiteSpace(req.VerifiedBy) ? null : req.VerifiedBy.Trim(),
+                VerifiedAt = req.VerifiedAt,
+                LandedSha = string.IsNullOrWhiteSpace(req.LandedSha) ? null : req.LandedSha.Trim(),
+                DeployedSha = string.IsNullOrWhiteSpace(req.DeployedSha) ? null : req.DeployedSha.Trim(),
+                DeployRunId = string.IsNullOrWhiteSpace(req.DeployRunId) ? null : req.DeployRunId.Trim(),
+                DoneAt = req.DoneAt
+            };
+            if (!string.IsNullOrWhiteSpace(req.Status) && !PlanStatusCodes.AllCodes.Contains(req.Status.Trim()))
+                return Results.BadRequest(new { ok = false, error = $"unknown status '{req.Status}'" });
+            var outcome = await fleet.RecordPlanOutcomeAsync(id,
+                string.IsNullOrWhiteSpace(req.Status) ? null : req.Status.Trim(), facts, by!,
+                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId, req.Harness, req.Note);
+            if (!outcome.Ok)
+                return outcome.StatusCode == 404
+                    ? Results.NotFound(new { ok = false, error = "not_found", detail = outcome.Error })
+                    : Results.UnprocessableEntity(new { ok = false, error = outcome.Error });
+            if (outcome.Routed)
+                return Results.Accepted(null, new
+                {
+                    ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId
+                });
+            return Results.Ok(new
+            {
+                ok = true, status = outcome.Plan!.Status, landedSha = outcome.Plan.LandedSha,
+                deployedSha = outcome.Plan.DeployedSha, deployRunId = outcome.Plan.DeployRunId,
+                verifiedBy = outcome.Plan.VerifiedBy,
+                verifiedAt = outcome.Plan.Verified, doneAt = outcome.Plan.Done, warnings = outcome.Warnings
+            });
         });
 
         app.MapPatch("/plans/{id}/status", async (string id, PatchStatusRequest req, IPlanStore store,
@@ -485,14 +616,16 @@ public static class ApiEndpoints
                 var by = req.By ?? "andy";
                 if (req.Blocked is not null)
                 {
-                    if (req.Blocked.Value && string.IsNullOrWhiteSpace(req.Note))
+                    if (req.Blocked.Value && string.IsNullOrWhiteSpace(req.BlockedReason ?? req.Note))
                         return Results.UnprocessableEntity(new { ok = false, error = "'block' requires a reason." });
-                    var blockCmd = req.Blocked.Value ? "block" : "unblock";
-                    var blockId = await fleet.RoutePlanCommandAsync(claim, projection.Slug, blockCmd,
-                        req.Note, by, by);
+                    var blockOutcome = await fleet.SetPlanBlockedAsync(id, req.Blocked.Value,
+                        req.BlockedReason ?? req.Note, req.WaitingOn, by,
+                        string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId, req.Harness, req.Note);
+                    if (!blockOutcome.Ok)
+                        return Results.UnprocessableEntity(new { ok = false, error = blockOutcome.Error });
                     return Results.Accepted(null, new
                     {
-                        ok = true, routed = true, workerId = projection.WorkerId, commandId = blockId
+                        ok = true, routed = true, workerId = blockOutcome.WorkerId, commandId = blockOutcome.CommandId
                     });
                 }
                 PlanStatus target;
@@ -502,12 +635,25 @@ public static class ApiEndpoints
                 var validation = PlanStateMachine.Validate(from, target);
                 if (!validation.IsAllowed)
                     return Results.UnprocessableEntity(new { ok = false, error = validation.Error });
+                var facts = OutcomeFactsOf(req);
+                if (facts.HasAny)
+                {
+                    var outcomeResult = await fleet.RecordPlanOutcomeAsync(id, target.Code(), facts, by,
+                        string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId, req.Harness, req.Note);
+                    if (!outcomeResult.Ok)
+                        return Results.UnprocessableEntity(new { ok = false, error = outcomeResult.Error });
+                    return Results.Accepted(null, new
+                    {
+                        ok = true, routed = true, workerId = outcomeResult.WorkerId, commandId = outcomeResult.CommandId,
+                        status = target.Code(), warnings = validation.Warnings
+                    });
+                }
                 var command = PlanStateMachine.CommandFor(from, target);
                 if (command is null)
                     return Results.UnprocessableEntity(new { ok = false,
                         error = $"no /plan command moves {from.Code()} to {target.Code()}" });
                 var routedId = await fleet.RoutePlanCommandAsync(claim, projection.Slug, command,
-                    req.Note, by, by);
+                    req.Note, by, by, req.Harness, req.SessionId);
                 return Results.Accepted(null, new
                 {
                     ok = true, routed = true, workerId = projection.WorkerId, commandId = routedId,
@@ -518,20 +664,36 @@ public static class ApiEndpoints
             // Blocking is the orthogonal flag, not a lifecycle move: {blocked: true|false}.
             if (req.Blocked is not null)
             {
-                var blockOutcome = await svc.ApplyManualTransitionAsync(plan, null, req.By ?? "andy",
-                    req.SessionId, command: null, note: req.Note, blocked: req.Blocked);
+                var blockOutcome = await svc.SetBlockedAsync(plan, req.Blocked.Value,
+                    req.BlockedReason ?? req.Note, req.WaitingOn, req.By ?? "andy",
+                    req.SessionId, req.Harness, req.Note);
                 return blockOutcome.Ok
-                    ? Results.Ok(new { ok = true, status = blockOutcome.Plan!.Status, blocked = blockOutcome.Plan.IsBlockedBool })
+                    ? Results.Ok(new
+                    {
+                        ok = true, status = blockOutcome.Plan!.Status,
+                        blocked = blockOutcome.Plan.IsBlockedBool,
+                        blockedReason = blockOutcome.Plan.BlockedReason,
+                        waitingOn = blockOutcome.Plan.WaitingOn
+                    })
                     : Results.UnprocessableEntity(new { ok = false, error = blockOutcome.Error });
             }
 
             PlanStatus to;
             try { to = PlanStatusCodes.FromCode(req.Status ?? ""); }
             catch (ArgumentException) { return Results.BadRequest(new { error = $"unknown status '{req.Status}'" }); }
+            var factsForTransition = OutcomeFactsOf(req);
             var outcome = await svc.ApplyManualTransitionAsync(plan, to, req.By ?? "andy", req.SessionId,
-                command: null, note: req.Note);
+                command: null, note: req.Note, harness: req.Harness,
+                outcome: factsForTransition.HasAny ? factsForTransition : null);
             return outcome.Ok
-                ? Results.Ok(new { ok = true, status = outcome.Plan!.Status, warnings = outcome.Warnings })
+                ? Results.Ok(new
+                {
+                    ok = true, status = outcome.Plan!.Status,
+                    landedSha = outcome.Plan.LandedSha, deployedSha = outcome.Plan.DeployedSha,
+                    deployRunId = outcome.Plan.DeployRunId, verifiedBy = outcome.Plan.VerifiedBy,
+                    verifiedAt = outcome.Plan.Verified, doneAt = outcome.Plan.Done,
+                    warnings = outcome.Warnings
+                })
                 : Results.UnprocessableEntity(new { ok = false, error = outcome.Error });
         });
 
@@ -676,15 +838,27 @@ public static class ApiEndpoints
     public record RepointRequest(string? Path, string? By);
     public record UpdateContentRequest(string? Markdown);
     public record PatchPlanRequest(long? Priority, string? SessionId);
-    public record PatchStatusRequest(string? Status, string? SessionId, string? By, string? Note, bool? Blocked);
+    public record PatchStatusRequest(string? Status, string? SessionId, string? By, string? Note, bool? Blocked,
+        string? BlockedReason = null, string? WaitingOn = null, string? Harness = null,
+        string? VerifiedBy = null, DateTimeOffset? VerifiedAt = null, string? LandedSha = null,
+        string? DeployedSha = null, string? DeployRunId = null, DateTimeOffset? DoneAt = null);
+    public record MetadataRequest(string? Title = null, string? Summary = null, string? UserImpact = null,
+        string? Origin = null, string? WaitingOn = null, IReadOnlyList<string>? DependsOn = null,
+        IReadOnlyList<string>? Supersedes = null, IReadOnlyList<string>? SupersededBy = null,
+        string? SessionId = null, string? By = null, string? Harness = null, string? Note = null);
+    public record OutcomeRequest(string? Status = null, string? VerifiedBy = null,
+        DateTimeOffset? VerifiedAt = null, string? LandedSha = null, string? DeployedSha = null,
+        string? DeployRunId = null, DateTimeOffset? DoneAt = null, string? SessionId = null,
+        string? By = null, string? Harness = null, string? Note = null);
     public record CloseArchivedRequest(string? ArchivedPath, string? SessionId, string? By, string? Note);
     public record RetireDuplicateRequest(string? CanonicalPlanId, string? SessionId, string? By, string? Note);
     public record PlanCommandRequest(string? Command, string? Note, string? By);
     public record MessageRequest(string Body, string? By);
     public record ClaimPlanRequest(string? Holder, string? SessionId, string? Worktree, string? Branch,
-        string? Note, string? By);
-    public record ReleasePlanRequest(string? SessionId, string? Note, string? By);
-    public record WriteScopeRequest(IReadOnlyList<string>? WriteScope, string? SessionId, string? By);
+        string? Note, string? By, string? Harness = null);
+    public record ReleasePlanRequest(string? SessionId, string? Note, string? By, string? Harness = null);
+    public record WriteScopeRequest(IReadOnlyList<string>? WriteScope, string? SessionId, string? By,
+        string? Harness = null);
 
     public record DependencyRequest(string? RequiresPlanId);
 
@@ -694,14 +868,47 @@ public static class ApiEndpoints
     /// policy, so an unclaimed/undeclared plan serializes exactly as before.</summary>
     public static object PlanListItemJson(PlanView p) => new
     {
-        p.Id, p.Slug, p.Name, p.Description, p.Status, priority = p.Priority,
-        blocked = p.IsBlocked, blockedReason = p.BlockedReason,
+        p.Id, p.Slug, p.Name, title = PlanTitle(p), p.Description, p.Status, priority = p.Priority,
+        summary = p.Summary ?? "", userImpact = p.UserImpact ?? "", origin = p.Origin ?? "",
+        blocked = p.IsBlocked, blockedReason = p.BlockedReason, waitingOn = p.WaitingOn,
+        landedSha = p.LandedSha, deployedSha = p.DeployedSha, deployRunId = p.DeployRunId,
+        verifiedBy = p.VerifiedBy, verifiedAt = p.VerifiedAt, doneAt = p.DoneAt,
+        dependsOn = LinksOf(p.DependsOn), unblocks = LinksOf(p.Unblocks),
+        supersedes = LinksOf(p.Supersedes), supersededBy = LinksOf(p.SupersededBy),
         session = p.SessionExternalId, implementedBy = p.ImplementedBySessionId,
         claimedBy = p.ClaimedBy, claimedAt = p.ClaimedAt,
         claimWorktree = p.ClaimWorktree, claimBranch = p.ClaimBranch,
         writeScope = p.WriteScope, clashes = p.Clashes,
         progress = new { checkedCount = p.Checked, total = p.Total },
         p.Version, updated = p.Updated, repositoryId = p.RepositoryId, worker = p.Worker
+    };
+
+    private static string PlanTitle(PlanRow p) => string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title!;
+    private static string PlanTitle(PlanView p) => string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title;
+
+    private static object LinksOf(IReadOnlyList<PlanDependencyView>? links) =>
+        (links ?? Array.Empty<PlanDependencyView>())
+            .Select(d => new { id = d.Id, slug = d.Slug, status = d.Status }).ToList();
+
+    private static PlanView PlanViewOf(PlanRow p) => new(
+        p.Id, p.Slug, p.Name, p.RepositoryId, p.FilePath, p.Status, p.Priority, p.IsBlockedBool,
+        p.BlockedReason, p.SessionExternalId, p.ImplementedBySessionId, p.Checked, p.Total,
+        p.Version, p.Created, p.Updated, p.Finished, Worker: null, Description: p.Description ?? "",
+        ClaimedBy: p.ClaimedBy, ClaimedAt: p.Claimed, ClaimWorktree: p.ClaimWorktree,
+        ClaimBranch: p.ClaimBranch, WriteScope: WriteScope.Parse(p.WriteScope),
+        Title: string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title!, Summary: p.Summary ?? "",
+        UserImpact: p.UserImpact ?? "", Origin: p.Origin ?? "", WaitingOn: p.WaitingOn,
+        LandedSha: p.LandedSha, DeployedSha: p.DeployedSha, DeployRunId: p.DeployRunId,
+        VerifiedBy: p.VerifiedBy, VerifiedAt: p.Verified, DoneAt: p.Done);
+
+    private static PlanOutcomeFacts OutcomeFactsOf(PatchStatusRequest req) => new()
+    {
+        VerifiedBy = string.IsNullOrWhiteSpace(req.VerifiedBy) ? null : req.VerifiedBy.Trim(),
+        VerifiedAt = req.VerifiedAt,
+        LandedSha = string.IsNullOrWhiteSpace(req.LandedSha) ? null : req.LandedSha.Trim(),
+        DeployedSha = string.IsNullOrWhiteSpace(req.DeployedSha) ? null : req.DeployedSha.Trim(),
+        DeployRunId = string.IsNullOrWhiteSpace(req.DeployRunId) ? null : req.DeployRunId.Trim(),
+        DoneAt = req.DoneAt
     };
 
     /// <summary>One status mapping for the claim/release/write-scope routes: hub-local plans
@@ -715,16 +922,7 @@ public static class ApiEndpoints
                 ok = true,
                 plan = outcome.Plan is null
                     ? null
-                    : PlanListItemJson(new PlanView(
-                        outcome.Plan.Id, outcome.Plan.Slug, outcome.Plan.Name, outcome.Plan.RepositoryId,
-                        outcome.Plan.FilePath, outcome.Plan.Status, outcome.Plan.Priority,
-                        outcome.Plan.IsBlockedBool, outcome.Plan.BlockedReason, outcome.Plan.SessionExternalId,
-                        outcome.Plan.ImplementedBySessionId, outcome.Plan.Checked, outcome.Plan.Total,
-                        outcome.Plan.Version, outcome.Plan.Created, outcome.Plan.Updated, outcome.Plan.Finished,
-                        Worker: null, Description: outcome.Plan.Description ?? "",
-                        ClaimedBy: outcome.Plan.ClaimedBy, ClaimedAt: outcome.Plan.Claimed,
-                        ClaimWorktree: outcome.Plan.ClaimWorktree, ClaimBranch: outcome.Plan.ClaimBranch,
-                        WriteScope: WriteScope.Parse(outcome.Plan.WriteScope))),
+                    : PlanListItemJson(PlanViewOf(outcome.Plan)),
                 warnings = outcome.Warnings
             }),
             202 => Results.Accepted(null, new

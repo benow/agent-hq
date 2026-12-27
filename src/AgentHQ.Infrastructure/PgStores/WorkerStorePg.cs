@@ -148,9 +148,13 @@ public sealed class WorkerStorePg : IWorkerStore
             var seq = await conn.ExecuteScalarAsync<long>(
                 "INSERT INTO events (type, payload, at) VALUES (@type, @payload, @at) RETURNING seq",
                 new { type = e.Type, payload = e.PayloadJson, at = e.At }, tx);
+            var at = DateTimeOffset.FromUnixTimeMilliseconds(e.At);
+            var enriched = AgentHqEvent.EnrichPayloadJson(e.PayloadJson, seq, e.Type, at);
+            if (enriched != e.PayloadJson)
+                await conn.ExecuteAsync("UPDATE events SET payload = @payload WHERE seq = @seq",
+                    new { payload = enriched, seq }, tx);
             if (applied.Count == 0) globalSeqFrom = seq;
-            applied.Add(new AgentHqEvent(seq, e.Type, JsonSerializer.Deserialize<JsonElement>(e.PayloadJson),
-                DateTimeOffset.FromUnixTimeMilliseconds(e.At)));
+            applied.Add(new AgentHqEvent(seq, e.Type, JsonSerializer.Deserialize<JsonElement>(enriched), at));
         }
 
         await conn.ExecuteAsync(
@@ -207,11 +211,17 @@ public sealed class WorkerStorePg : IWorkerStore
                 INSERT INTO worker_plans (worker_id, id, slug, name, description, repository_id, file_path, status,
                 priority, is_blocked, blocked_reason, session_external_id, implemented_by_session_id,
                 content_hash, checked, total, version, created_at, updated_at, finished_at, markdown,
-                claimed_by, claimed_at, claim_worktree, claim_branch, write_scope)
+                claimed_by, claimed_at, claim_worktree, claim_branch, write_scope,
+                title, summary, user_impact, origin, waiting_on, landed_sha, deployed_sha,
+                deploy_run_id, verified_by, verified_at, done_at,
+                depends_on, unblocks, supersedes, superseded_by)
                 VALUES (@WorkerId, @Id, @Slug, @Name, @Description, @RepositoryId, @FilePath, @Status, @Priority,
                 @IsBlocked, @BlockedReason, @SessionExternalId, @ImplementedBySessionId, @ContentHash,
                 @Checked, @Total, @Version, @CreatedAt, @UpdatedAt, @FinishedAt, @Markdown,
-                @ClaimedBy, @ClaimedAt, @ClaimWorktree, @ClaimBranch, @WriteScope)
+                @ClaimedBy, @ClaimedAt, @ClaimWorktree, @ClaimBranch, @WriteScope,
+                @Title, @Summary, @UserImpact, @Origin, @WaitingOn, @LandedSha, @DeployedSha,
+                @DeployRunId, @VerifiedBy, @VerifiedAt, @DoneAt,
+                @DependsOn, @Unblocks, @Supersedes, @SupersededBy)
                 """, p, tx);
 
         await conn.ExecuteAsync("DELETE FROM worker_history WHERE worker_id = @workerId", new { workerId }, tx);
@@ -219,9 +229,10 @@ public sealed class WorkerStorePg : IWorkerStore
             await conn.ExecuteAsync(
                 """
                 INSERT INTO worker_history (worker_id, seq, plan_id, from_status, to_status, actor_type,
-                actor_session_id, command, git_head, note, separation_of_duties_warning, via_shortcut, at)
+                actor_session_id, actor_harness, command, git_head, note, separation_of_duties_warning,
+                via_shortcut, at)
                 VALUES (@WorkerId, @Seq, @PlanId, @FromStatus, @ToStatus, @ActorType, @ActorSessionId,
-                @Command, @GitHead, @Note, @SeparationOfDutiesWarning, @ViaShortcut, @At)
+                @ActorHarness, @Command, @GitHead, @Note, @SeparationOfDutiesWarning, @ViaShortcut, @At)
                 """, h, tx);
 
         await conn.ExecuteAsync("DELETE FROM worker_sessions WHERE worker_id = @workerId", new { workerId }, tx);
@@ -254,6 +265,11 @@ public sealed class WorkerStorePg : IWorkerStore
             lastGlobal = await conn.ExecuteScalarAsync<long>(
                 "INSERT INTO events (type, payload, at) VALUES (@type, @payload, @at) RETURNING seq",
                 new { type = e.Type, payload = e.PayloadJson, at = e.At }, tx);
+            var enriched = AgentHqEvent.EnrichPayloadJson(e.PayloadJson, lastGlobal, e.Type,
+                DateTimeOffset.FromUnixTimeMilliseconds(e.At));
+            if (enriched != e.PayloadJson)
+                await conn.ExecuteAsync("UPDATE events SET payload = @payload WHERE seq = @seq",
+                    new { payload = enriched, seq = lastGlobal }, tx);
         }
 
         await conn.ExecuteAsync(

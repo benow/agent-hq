@@ -21,6 +21,11 @@ public interface IEventStore
     Task<IReadOnlyList<AgentHqEvent>> ReadSinceAsync(long sinceSeq, IReadOnlyList<string>? types = null,
         int limit = 100_000);
 
+    /// <summary>Events with at in the half-open window [fromMs, toMs), ordered by (at, seq),
+    /// optionally filtered by type (plan-report-metadata R7).</summary>
+    Task<IReadOnlyList<AgentHqEvent>> ReadRangeAsync(long fromMs, long toMs,
+        IReadOnlyList<string>? types = null, int limit = 100_000);
+
     Task<long> LastSeqAsync();
 
     /// <summary>The oldest event seq at or after <paramref name="atMs"/>, or null.</summary>

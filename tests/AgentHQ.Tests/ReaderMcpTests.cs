@@ -148,6 +148,26 @@ public class ReaderMcpTests(ReaderMcpFixture app) : IClassFixture<ReaderMcpFixtu
             });
             Assert.Equal(HttpStatusCode.OK, buildResp.StatusCode);
             Assert.False(CallFailed(build), build.ToString());
+
+            // plan-report-metadata R7: the reader role can call the read-only daily digest.
+            var now = DateTimeOffset.UtcNow;
+            var (digestResp, digest) = await McpAsync(client, session, new
+            {
+                jsonrpc = "2.0", id = 4, method = "tools/call",
+                @params = new
+                {
+                    name = "get_daily_digest",
+                    arguments = new
+                    {
+                        since = now.AddHours(-1).ToString("O"),
+                        until = now.AddHours(1).ToString("O")
+                    }
+                }
+            });
+            Assert.Equal(HttpStatusCode.OK, digestResp.StatusCode);
+            Assert.False(CallFailed(digest), digest.ToString());
+            Assert.True(digest.GetProperty("result").GetProperty("content")[0]
+                .GetProperty("text").GetString()!.Contains("\"items\""));
         }
     }
 

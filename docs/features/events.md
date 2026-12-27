@@ -49,12 +49,16 @@ The connection carries no per-client state; if it drops, reconnect with the last
 
 | Type | Emitted when | Payload highlights |
 |---|---|---|
-| `plan.created` | A plan is submitted | `planId`, `slug`, `name`, `repositoryId`, `status`, `progress` |
-| `plan.status_changed` | Any lifecycle transition, including defer, abandon, reactivate, and `reconcile-plans` corrections | `from`, `to`, `actor`, `actorType`, `command`, `gitHead`, `note`, `separationOfDutiesWarning` |
+| `plan.created` | A plan is submitted | `planId`, `slug`, `name`, `title`, `summary`, `userImpact`, `origin`, `repositoryId`, `status`, `progress` |
+| `plan.status_changed` | A genuine lifecycle transition (commands, PATCH, MCP; defer, abandon, reactivate) | `seq`, `at`, `type`, `planId`, `slug`, `fromStatus`, `toStatus` (+ `from`/`to`), `actor`, `actorType`, `actorSessionId`, `actorHarness`, `command`, `gitHead`, `note`, `separationOfDutiesWarning` |
+| `plan.bulk_status_changed` | Bulk/reconcile/archive-sweep status corrections (ledger reconcile, `close_archived_plan`) — housekeeping, never a fake `plan.status_changed` | same shape as `plan.status_changed` plus `bulk: true` |
+| `plan.metadata_changed` | An explicit metadata write (`set_plan_metadata`, `PATCH /plans/{id}/metadata`) | `planId`, `slug`, `changed`, `title`, `summary`, `userImpact`, `origin`, `waitingOn`, `actor`, `actorHarness`, `note`, `warnings` |
+| `plan.superseded` | A supersession relation was recorded (`supersedes` / `supersededBy`) — housekeeping | `planId` (the superseded plan), `slug`, `supersededBy {id, slug}`, `actor`, `actorHarness`, `note`, `bulk: true` |
+| `plan.outcome_recorded` | Done-state facts recorded without a status move | `planId`, `slug`, `status`, `landedSha`, `deployedSha`, `deployRunId`, `verifiedBy`, `verifiedAt`, `doneAt`, `actor`, `actorHarness`, `note` |
 | `plan.file_changed` | A registration was re-pointed at another plan file (manual re-point, archive move, or `reconcile-plans`) | `planId`, `slug`, `from`, `to`, `actor` (`"reconcile"` for reconcile re-points) |
 | `plan.reconciled` | `reconcile-plans --apply` changed a plan's priority from `docs/outstanding-work` | `planId`, `slug`, `repositoryId`, `priority`, `previousPriority`, `matchedOutstanding`, `reason` |
-| `plan.blocked` | The blocked flag is set | `slug`, `actor`, `reason`, `status` |
-| `plan.unblocked` | The blocked flag is cleared | `slug`, `actor`, `reason` (the resolution) |
+| `plan.blocked` | The blocked flag is set | `seq`, `at`, `type`, `planId`, `slug`, `fromStatus`, `toStatus`, `actor`, `actorType`, `actorSessionId`, `actorHarness`, `note`, `reason`, `status`, `blockedReason`, `waitingOn` |
+| `plan.unblocked` | The blocked flag is cleared | same envelope; `note`/`reason` is the resolution; `blockedReason`/`waitingOn` cleared |
 | `plan.updated` | The plan **file** changed outside Agent HQ (an agent edited it) | `version`, `progress`, `reason: "external-edit"` |
 | `plan.session_linked` | A work command claimed a plan for a session | `planId`, `sessionId` |
 | `session.created` | A session first appears in the mirror | `sessionId`, `title`, `repositoryId`, `status` |
@@ -65,11 +69,23 @@ The connection carries no per-client state; if it drops, reconnect with the last
 | `build.problem` | A build-system problem opened or repeated | `fingerprint`, `title`, `detail` |
 
 The ledger reconciliation CLI is a fourth actor type: `reconcile` appears as `actorType` (and
-as `actor` when there is no session) on `plan.status_changed` / `plan.file_changed` events it
-emits, with `command = "/plan abandon"` for duplicate and stale-row abandons and
-`command = "reconcile"` for mark-done corrections; `plan.reconciled` carries the priority change
-reason, for example `"outstanding-work P1=200: epg/matcher-p3-p5"` or
+as `actor` when there is no session) on `plan.bulk_status_changed` / `plan.file_changed`
+events it emits, with `command = "/plan abandon"` for duplicate and stale-row abandons and
+`command = "reconcile"` for mark-done corrections; `plan.reconciled` carries the priority
+change reason, for example `"outstanding-work P1=200: epg/matcher-p3-p5"` or
 `"no open outstanding-work match"`. See [Ledger reconciliation](plan-lifecycle.md#ledger-reconciliation).
+
+### Envelope, harness, notes and housekeeping
+
+Every event payload is enriched at append with `seq`, `at` and `type` (the same values as the
+event row / SSE frame), so an event extracted from the stream is self-describing. Status
+transition, blocked/unblocked, metadata, outcome and claim/release events carry
+`actorHarness` — an explicit value passed by the write tool (`dsh`, `cursor`, `glm`, `grok`, …)
+or `unknown` when omitted; the hub never guesses it from a session UUID. Notes are stored as
+one line (whitespace collapsed). Bulk/reconcile/archive and supersession work uses the distinct
+housekeeping event types above (`plan.bulk_status_changed`, `plan.superseded`) with `bulk:true`;
+`get_daily_digest` marks those items `housekeeping: true`. The activity feed's `describe()`
+renders them with a `[housekeeping]` prefix.
 
 Two distinctions are easy to miss:
 

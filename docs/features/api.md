@@ -87,7 +87,7 @@ MCP requires the `reader`, `agent`, or `admin` role. A `reader` principal's `too
 returns only the read catalog (`get_overview`, `list_plans`, `read_plan`, `get_events`,
 `list_repositories`, `list_lessons`, `get_guide`, `get_build_status`, `list_build_problems`,
 `list_sessions`, `get_session_digest`, `get_session_messages`, `feature_writeup_list_unseen`,
-`exchange_list_open`). `tools/call` of any other name is refused and logged. A tool call by
+`exchange_list_open`, `get_daily_digest`). `tools/call` of any other name is refused and logged. A tool call by
 an authenticated identity records that identity as the actor in what the tool writes (plan
 history, exchange rows) — attribution parity with sessions.
 
@@ -106,8 +106,10 @@ worker-agent integration; the service is healthy in all three cases. Health also
 
 ### `GET /overview`
 
-One-call operational picture: `repositories`, `plans` grouped by status, `blocked` (with
-reasons), `verificationQueue`, `recentSessions`, `lastEventSeq`. `recentSessions` is the
+One-call operational picture: `repositories`, `plans` grouped by status (rows carry `title`,
+`summary`, `userImpact`, `origin`, `waitingOn`, `blockedReason`, done-state facts), `blocked`
+(with `blockedReason`/`waitingOn`), a `waitingOn` count summary (`andy`/`agent`/`external`),
+`verificationQueue`, `recentSessions`, `lastEventSeq`. `recentSessions` is the
 sessions registry: hub and spoke sessions merged into one recency-ordered list capped at
 15, each entry `externalId`, `title`, `worker` (spokes), `repository`, `updated`,
 `started`, `status` (active = touched within 30 minutes, else idle; hub entries also
@@ -210,7 +212,7 @@ projection's attributed `worker_lessons` rows.
 never truncated). When omitted/empty it is derived deterministically from the plan's first
 Summary / Decision ("What this changes" paragraph) / Goal sentence, markdown stripped, capped at
 240 chars. Writes `docs/plans/<slug>.md`, indexes it at status `submitted`, emits `plan.created`.
-Returns `201` with `{id, slug, status, description, warnings, file}`. `warnings` lists convention
+Returns `201` with `{id, slug, name, title, status, description, summary, userImpact, origin, waitingOn, warnings, file}` — metadata declared in the plan header is parsed deterministically at creation. `warnings` lists convention
 sections that are missing (soft validation — the plan is still created). For a spoke-owned repository (by hub
 repo id/path or spoke claim name) a markdown submit is queued to the owning spoke and returns
 `202 {routed: true, workerId, commandId}`; `filePath` adopt is refused `422` for spoke-owned
@@ -228,16 +230,20 @@ repositories (the file lives on the spoke).
 
 Hub-local plans and spoke plan projections are merged into one list (spoke rows carry
 `worker` and their `repositoryId` is the spoke's repository id). Rows: `id`, `slug`, `name`,
-`description`, `status`, `priority`, `blocked`, `blockedReason`, `session`, `implementedBy`,
+`title`, `summary`, `userImpact`, `origin`, `waitingOn`, `description`, `status`, `priority`,
+`blocked`, `blockedReason`, done-state facts (`landedSha`, `deployedSha`, `deployRunId`,
+`verifiedBy`, `verifiedAt`, `doneAt`), relationships (`dependsOn`, `unblocks`, `supersedes`,
+`supersededBy` as `{id, slug, status}`), `session`, `implementedBy`,
 `progress {checkedCount, total}`, `version`, `updated`, `repositoryId`, `worker`.
-Ordered by priority desc, then last update desc. Projected plans have no replicated
-dependencies, so their `ready` check applies status + blocked only.
+Ordered by priority desc, then last update desc.
 
 ### `GET /plans/{id}`
 
-Metadata (including `description`) plus `dependencies {id, slug, status}`, `history` — one row
-per transition: `fromStatus`, `toStatus`, `actorType`, `actorSessionId`, `command`, `gitHead`,
-`note`, `separationOfDutiesWarning`, `at` — and `writeups`, the linked completion write-ups
+Metadata (including `description`, `title`, `summary`, `userImpact`, `origin`, `waitingOn`,
+blocked fields, done-state facts and relationship lists, with `dependencies` kept as a
+compatibility alias) plus `history` — one row per transition: `fromStatus`, `toStatus`,
+`actorType`, `actorSessionId`, `actorHarness`, `command`, `gitHead`, `note`,
+`separationOfDutiesWarning`, `at` — and `writeups`, the linked completion write-ups
 (title, body, `howToView`, `videoUrl`, published/recorded metadata) for the drawer's Evidence
 tab. A spoke-projected plan answers too: `worker` names the spoke, the content and history come
 from the projection (`dependencies` is empty). `PATCH /plans/{id}` (priority/session link) and
@@ -297,22 +303,56 @@ A spoke-projected plan returns `202` with `{routed: true, workerId, commandId}`.
 the same service as MCP `retire_duplicate_holder`. After an archive-path retire,
 `close_archived_plan` can re-point the canonical row.
 
+### `PATCH /plans/{id}/metadata`
+
+```json
+{"title": "…", "summary": "…", "userImpact": "…", "origin": "…", "waitingOn": "andy",
+ "dependsOn": ["slug-a"], "supersedes": ["old-slug"], "supersededBy": [], "harness": "dsh",
+ "note": "…"}
+```
+
+Explicit author-metadata patch. Omitted fields are untouched; an empty string (or empty list)
+clears a field. Over-long/invalid values are `422` with a clear message, never truncated;
+unresolved relationship slugs are returned as `warnings` and not stored. Records history
+(`command = metadata`) and `plan.metadata_changed`; supersession changes emit
+`plan.superseded`. A spoke-projected plan returns `202 {routed: true}`. A later document
+parse that does not declare a field does not revert this write.
+
+### `POST /plans/{id}/outcome`
+
+```json
+{"status": "done", "landedSha": "…", "deployedSha": "…", "deployRunId": "…",
+ "verifiedBy": "…", "verifiedAt": "2026-12-27T10:00:00Z", "doneAt": "…", "harness": "dsh"}
+```
+
+Records supplied done-state facts; a non-empty `status` applies the manual transition first
+(same state machine). `status` omitted/empty records facts on an already verified/done plan.
+Facts are never inferred; done facts apply only to `done`; leaving a terminal status clears
+the terminal-only facts. Spoke-projected plans route to the owning spoke.
+
 ### `PATCH /plans/{id}/status`
 
 Two distinct uses on one route:
 
 ```json
-{"status": "verifying", "by": "openclaw", "note": "criteria reviewed"}
+{"status": "verifying", "by": "openclaw", "note": "criteria reviewed", "harness": "dsh",
+ "verifiedBy": "linda", "verifiedAt": "2026-12-27T10:00:00Z"}
 ```
 
 Manual lifecycle transition. Enforces the same state machine as `/plan` commands; the history row
-records the equivalent command (for example `PATCH:/verify`). `422` if the move is illegal.
+records the equivalent command (for example `PATCH:/verify`) and the explicit `harness`
+(omitted = `unknown`). Optional outcome facts (`verifiedBy`/`verifiedAt` on `verified`;
+`doneAt`/`landedSha`/`deployedSha`/`deployRunId` on `done`) are recorded only when supplied.
+`422` if the move is illegal.
 
 ```json
-{"blocked": true, "note": "waiting on credentials"}
+{"blocked": true, "blockedReason": "waiting on credentials", "waitingOn": "andy",
+ "by": "openclaw", "harness": "cursor", "note": "…"}
 ```
 
-Toggles the orthogonal blocked flag instead of moving the lifecycle. Blocking requires a reason.
+Toggles the orthogonal blocked flag instead of moving the lifecycle. Blocking requires a
+reason (`blockedReason` or `note`); `waitingOn` must be `andy|agent|external` (invalid `422`).
+Unblocking clears `blockedReason` and `waitingOn`.
 
 ### `POST /plans/{id}/commands`
 
