@@ -4,6 +4,7 @@ using AgentHQ.Core.Plans;
 using AgentHQ.Infrastructure;
 using AgentHQ.Infrastructure.Services;
 using AgentHQ.Infrastructure.Stores;
+using AgentHQ.Models;
 using Dapper;
 using Npgsql;
 using Testcontainers.PostgreSql;
@@ -507,6 +508,45 @@ public sealed class PostgresHubTests(PostgresFixture pg) : IClassFixture<Postgre
             Assert.Equal("PG report impact.", item.Plan.UserImpact);
             Assert.Equal(dep.GetProperty("id").GetString(), item.Plan.DependsOn!.Single().Id);
             Assert.Equal(successor.GetProperty("id").GetString(), item.Plan.SupersededBy!.Single().Id);
+
+            // Queued routed-submit target listing (preflight) is filtered, ordered and bounded
+            // on the PostgreSQL store too: unfinished plan commands for worker+repo, oldest first.
+            var worker = await app.Get<WorkerService>().EnsureForIdentityAsync(
+                (await app.Get<IdentityService>().CreateIdentityAsync(
+                    "pg-preflight-" + Guid.NewGuid().ToString("N")[..6],
+                    "pw-pg-preflight", AgentHQ.Core.Auth.AuthRoles.Worker)).Id);
+            var workerStore = app.Get<IWorkerStore>();
+            var issued = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var first = await workerStore.InsertCommandAsync(new WorkerCommandRow
+            {
+                Id = "pg-cmd-1-" + Guid.NewGuid().ToString("N")[..6], WorkerId = worker.Id,
+                Kind = "plan.command", Repo = "pg-preflight-repo", Actor = "a",
+                Payload = "{}", IssuedAt = issued
+            });
+            var second = await workerStore.InsertCommandAsync(new WorkerCommandRow
+            {
+                Id = "pg-cmd-2-" + Guid.NewGuid().ToString("N")[..6], WorkerId = worker.Id,
+                Kind = "plan.command", Repo = "pg-preflight-repo", Actor = "a",
+                Payload = "{}", IssuedAt = issued + 1
+            });
+            await workerStore.InsertCommandAsync(new WorkerCommandRow
+            {
+                Id = "pg-cmd-3-" + Guid.NewGuid().ToString("N")[..6], WorkerId = worker.Id,
+                Kind = "plan.command", Repo = "pg-other-repo", Actor = "a",
+                Payload = "{}", IssuedAt = issued + 2
+            });
+            await workerStore.InsertCommandAsync(new WorkerCommandRow
+            {
+                Id = "pg-cmd-4-" + Guid.NewGuid().ToString("N")[..6], WorkerId = worker.Id,
+                Kind = "health.check", Repo = "pg-preflight-repo", Actor = "a",
+                Payload = "{}", IssuedAt = issued + 3
+            });
+            Assert.True(await workerStore.TrySaveResultAsync(first.Id, true, null, "h", issued + 4));
+            var pending = await workerStore.ListUnfinishedCommandsAsync(
+                worker.Id, "plan.command", "pg-preflight-repo", 10);
+            Assert.Equal(second.Id, Assert.Single(pending).Id);
+            var limited = await workerStore.ListUnfinishedCommandsAsync(worker.Id, "plan.command", null, 1);
+            Assert.Equal(second.Id, Assert.Single(limited).Id);
         }
         finally
         {
