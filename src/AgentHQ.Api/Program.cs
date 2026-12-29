@@ -135,6 +135,16 @@ public static class Program
             : TimeSpan.FromMinutes(AgentHQ.Core.Plans.PlanClaim.DefaultTtlMinutes);
     }
 
+    /// <summary>Age after which a fleet-health report is stale. The half-hour check runs every
+    /// 30 minutes; 90 minutes is three missed fires. AGENTHQ_FLEET_HEALTH_STALE_MINUTES overrides.</summary>
+    public static TimeSpan ResolveFleetHealthStaleAfter()
+    {
+        var raw = Environment.GetEnvironmentVariable("AGENTHQ_FLEET_HEALTH_STALE_MINUTES");
+        return int.TryParse(raw, out var minutes) && minutes > 0
+            ? TimeSpan.FromMinutes(minutes)
+            : FleetHealthService.DefaultStaleAfter;
+    }
+
     /// <summary>Root of the ZCode git-worktrees tree: worktree cwds under
     /// <c>&lt;root&gt;/&lt;repo-directory-name&gt;/&lt;worktree&gt;</c> resolve back to the
     /// registered repository with that directory name.</summary>
@@ -258,6 +268,8 @@ public static class AgentHqHost
                 sp.GetRequiredService<AgentHqPgDb>()));
             builder.Services.AddSingleton<IFeatureWriteupStore>(sp => new Infrastructure.PgStores.FeatureWriteupStorePg(
                 sp.GetRequiredService<AgentHqPgDb>()));
+            builder.Services.AddSingleton<IFleetHealthStore>(sp => new Infrastructure.PgStores.FleetHealthStorePg(
+                sp.GetRequiredService<AgentHqPgDb>()));
         }
         else
         {
@@ -276,11 +288,19 @@ public static class AgentHqHost
             builder.Services.AddSingleton<IMessageStore>(sp => new MessageStore(sp.GetRequiredService<AgentHqDb>()));
             builder.Services.AddSingleton<IBuildStore>(sp => new BuildStore(sp.GetRequiredService<AgentHqDb>()));
             builder.Services.AddSingleton<IFeatureWriteupStore>(sp => new FeatureWriteupStore(sp.GetRequiredService<AgentHqDb>()));
+            builder.Services.AddSingleton<IFleetHealthStore>(sp => new FleetHealthStore(sp.GetRequiredService<AgentHqDb>()));
         }
         builder.Services.AddSingleton(sp => new BuildService(
             sp.GetRequiredService<IBuildStore>(),
             sp.GetRequiredService<IEventStore>(),
             logger.ForContext("Subsystem", "build")));
+        // Fleet health: the latest half-hour host-check report (the report is POSTed to
+        // /fleet/health; get_fleet_health reads it). Stale window resolves once here from
+        // the environment — services never read env vars themselves.
+        builder.Services.AddSingleton(sp => new FleetHealthService(
+            sp.GetRequiredService<IFleetHealthStore>(),
+            Program.ResolveFleetHealthStaleAfter(),
+            logger.ForContext("Subsystem", "fleet-health")));
         // Exchange configuration is resolved once here, from the environment and the data dir —
         // services never read environment variables themselves (one composition root).
         var exchangeOptions = ExchangeOptions.FromEnvironment(Environment.GetEnvironmentVariable,
@@ -566,6 +586,7 @@ public static class AgentHqHost
         {
             app.MapGet("/overview", ApiEndpoints.Overview);
             app.MapBuild();
+            app.MapFleetHealth();
             app.MapFeatureWriteups();
             app.MapRepositories();
             app.MapSessions();

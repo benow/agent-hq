@@ -570,4 +570,72 @@ public sealed class PostgresHubTests(PostgresFixture pg) : IClassFixture<Postgre
             await app.DisposeAsync();
         }
     }
+
+    /// <summary>fleet-health slice 1 on the hub dialect: the report table migration applies,
+    /// one row per source upserts, and get_fleet_health reads the same degraded picture the
+    /// SQLite host reads (runner offline, deploy queue stuck, ticket/lease mismatch).</summary>
+    [SkippableFact]
+    public async Task FleetHealth_Report_RoundTrips_On_Postgres()
+    {
+        var connStr = await pg.NewDatabaseAsync();
+        var app = await StartAppAsync(connStr);
+        try
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var posted = await PostJsonAsync(app.Client, "/fleet/health", new
+            {
+                schema = "fleet-health-report/v1",
+                source = "nastv-build-health",
+                reportedAt = now,
+                runner = new { online = false, selfHostedCount = 2, onlineCount = 1, offline = new[] { "nastv-builds" } },
+                deployQueue = new
+                {
+                    activeRuns = 1, oldestQueuedAgeSeconds = 1900, stuck = true,
+                    stuckRuns = new[] { new { id = "r1", sha = "abc123", ageSeconds = 1900, status = "queued" } }
+                },
+                ticketLease = new
+                {
+                    ok = false,
+                    mismatches = new[] { new { kind = "lease-holder-mismatch", detail = "resource=uat-it" } }
+                },
+                problems = new[] { new { kind = "deploy-queue-stuck", detail = "run=r1 ageSec=1900" } }
+            });
+            Assert.True(posted.GetProperty("ok").GetBoolean());
+
+            var health = await app.Client.GetFromJsonAsync<JsonElement>("/fleet/health");
+            Assert.Equal("fleet-health/v1", health.GetProperty("schema").GetString());
+            Assert.Equal("degraded", health.GetProperty("state").GetString());
+            Assert.Equal("nastv-build-health", health.GetProperty("source").GetString());
+            Assert.InRange(health.GetProperty("ageSeconds").GetInt64(), 0L, 60L);
+            Assert.Equal("problem", health.GetProperty("runner").GetProperty("status").GetString());
+            Assert.Equal("stuck", health.GetProperty("deployQueue").GetProperty("status").GetString());
+            Assert.Equal("mismatch", health.GetProperty("ticketLease").GetProperty("status").GetString());
+            Assert.Equal(1, health.GetProperty("problemCount").GetInt32());
+
+            // Same source upserts (no append-only history), and the row reflects the newer report.
+            var store = app.Get<IFleetHealthStore>();
+            var row = await store.GetLatestAsync();
+            Assert.NotNull(row);
+            Assert.Equal(now, row!.ReportedAt);
+            var later = now + 1;
+            await PostJsonAsync(app.Client, "/fleet/health", new
+            {
+                schema = "fleet-health-report/v1",
+                source = "nastv-build-health",
+                reportedAt = later,
+                runner = new { online = true, selfHostedCount = 2, onlineCount = 2 },
+                deployQueue = new { activeRuns = 0, oldestQueuedAgeSeconds = 0, stuck = false },
+                ticketLease = new { ok = true }
+            });
+            Assert.Single(await store.ListLatestAsync(10));
+            Assert.Equal(later, (await store.GetLatestAsync())!.ReportedAt);
+            var healed = await app.Client.GetFromJsonAsync<JsonElement>("/fleet/health");
+            Assert.Equal("healthy", healed.GetProperty("state").GetString());
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
 }

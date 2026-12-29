@@ -149,6 +149,19 @@ public class ReaderMcpTests(ReaderMcpFixture app) : IClassFixture<ReaderMcpFixtu
             Assert.Equal(HttpStatusCode.OK, buildResp.StatusCode);
             Assert.False(CallFailed(build), build.ToString());
 
+            // fleet-health slice 1: the reader can see the latest half-hour report (here:
+            // no report yet, which must read as unknown, never healthy).
+            var (fleetResp, fleet) = await McpAsync(client, session, new
+            {
+                jsonrpc = "2.0", id = 31, method = "tools/call",
+                @params = new { name = "get_fleet_health", arguments = new { } }
+            });
+            Assert.Equal(HttpStatusCode.OK, fleetResp.StatusCode);
+            Assert.False(CallFailed(fleet), fleet.ToString());
+            var fleetText = fleet.GetProperty("result").GetProperty("content")[0]
+                .GetProperty("text").GetString()!;
+            Assert.Contains("\"state\":\"unknown\"", fleetText.Replace(" ", ""));
+
             // plan-report-metadata R7: the reader role can call the read-only daily digest,
             // and it carries the linked completion write-up evidence inline (absolute URLs).
             var (repoId, _) = await app.NewRepoAsync();
