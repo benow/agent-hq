@@ -201,3 +201,16 @@ src/AgentHQ.Commands.ZCode; bump the command template version if the templates c
   flake, 546 passed / 4 skipped / 3 watcher flakes, and 548 passed / 4 skipped / 1 watcher flake
   (total 553 each; all flaked classes pass alone). `dotnet build AgentHQ.slnx` 0 errors;
   `node --check src/AgentHQ.Api/wwwroot/app.js` ok. No push/merge/deploy/status changes.
+- 2026-12-29 — independent verification PASS on `b2a31ac` (verifier session, task-3):
+  VC1–VC6 PASS; pass-2 fixes M1–M5 + lows confirmed by code inspection and targeted tests;
+  mutations reverted byte-identically (gate, harness resolver, gap detector, backfill flag,
+  reconcile pre-repoint gate, colon `/plan:done` ignore, archived-copy fallback) and each
+  turned its targeted tests red. Targeted `ReportEvidence` filter 25 passed; full
+  `scripts/test.sh` 549 passed, 4 skipped (live smoke), 0 failed, 553 total in 44s. Branch
+  landed to `main` via `scripts/hq-land.sh` as `b2a31ac` (rebased on `e025d53`, no foreign
+  claims). Post-merge on `main`: targeted filter 25/25 passed; full runs 548 passed / 4 skipped
+  / 1 failed, the failure being the known pre-existing `RegistrationGapTests.WatcherAdoptsFileUnderDoneDirectoryAsDone`
+  watcher timing flake, which passes alone (8/8). Deploy run `52611917465` (push to main)
+  started for the hub; laptop spoke deploy, identity harness configuration and fresh-window
+  live acceptance (digest actorHarness 100% of new transitions, userImpact quotes) are the
+  remaining rollout checks.
