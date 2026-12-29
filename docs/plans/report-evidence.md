@@ -1,0 +1,137 @@
+Worktree: report-evidence · Branch: zcode/report-evidence · Started: 2026-12-29
+
+# enforce report metadata at plan-done time
+
+Summary: Refuse done with empty userImpact/origin, stamp actorHarness server-side, flag backfilled done facts, record write-up evidence gaps, and keep write-up refs in the digest.
+User impact: Linda's morning report quotes userImpact and origin verbatim, attributes each transition to a real harness instead of "unknown", sees write-up links in the digest, and can list evidence gaps as data — no inference and no read_plan per plan.
+Origin: Linda/Muse morning-report consumer; Andy request 2026-12-29
+Depends on: plan-report-metadata
+
+## Problem, with evidence
+
+The metadata fields landed 2026-12-26/27 and summaries are being filled (6/6 plans in the
+2026-12-28 digest window). But the fields the morning report actually quotes are not:
+
+- `userImpact`: empty on 6/6 plans in the 2026-12-28 digest window.
+- `origin`: empty on 6/6.
+- `actorHarness`: "unknown" on 4/11 transitions in the same window.
+- Write-ups were missing from `get_daily_digest`; at least one done plan
+  (`epg-matcher-and-suggestions`, 2026-12-28) has no write-up because capture was unreachable.
+- Done-state facts are sometimes backfilled after the fact (digest note:
+  "backfill done facts from landing record") rather than recorded natively at the done
+  transition.
+
+Effect: the report infers user impact from summary instead of quoting it. Inference is the
+confident-wrongness risk the report exists to avoid.
+
+### Verified current state (2026-12-29, branch base `89491b1`)
+
+- Ask 3 (write-up refs in the digest) is **already implemented on main**: `9bed3c0`
+  ("include writeup evidence in digest…") and `89491b1` ("only link published write-up URLs
+  in the digest") make every `get_daily_digest` item carry
+  `writeups [{id, title, howToView, videoUrl, summaryUrl, publishedAt, publishedDate}]`.
+  This plan keeps and tests that contract; it does not rebuild it.
+- `actorHarness` is currently an optional client-supplied `harness` on every write tool /
+  REST request, defaulting to `unknown`. Live authenticated identities (`andy`, `linda`,
+  workers, reader) have no harness attribute; the hub cannot stamp a harness from the
+  authenticated session today. Server-side stamping therefore needs a real source of truth.
+- Every lifecycle move funnels through `PlanService`: `ApplyCommandAsync` (`/plan` command),
+  `ApplyManualTransitionAsync` (`update_plan_status` / PATCH), `CloseArchivedAsync`
+  (`close_archived_plan`), and `ReconcileApplyAsync` (mark-done). `RecordOutcomeAsync`
+  records facts-only on an already verified/done row. The done gate must cover all of them.
+- `/plan:done` currently accepts done-state facts on the transition, but the ZCode hook
+  `/plan done <file>` enters done with no facts and the template then tells the agent to call
+  `record_plan_outcome` afterwards — i.e. the default path is a backfill.
+
+## Ask
+
+1. Require `userImpact` and `origin` at the done transition (refuse or warn loudly when
+   empty; author can still close with an explicit "no user impact — engineering only" value).
+2. Stamp `actorHarness` on every transition server-side from the authenticated session, not
+   from client-supplied values; `unknown` only for genuinely unattributed legacy events.
+3. Include write-up references (id, title, howToView) in `get_daily_digest` items, or a
+   hasWriteup flag at minimum.
+4. Record `landedSha`/`deployedSha`/`verifiedBy` natively at done; backfill becomes the
+   exception path, flagged as such.
+5. When write-up capture is unreachable at done time, record that as a first-class evidence
+   gap on the plan (not just a note), so the report can list evidence gaps as a query.
+
+## Acceptance
+
+- A plan cannot reach done with empty userImpact/origin unless explicitly marked
+  engineering-only.
+- `get_daily_digest` for a fresh window shows actorHarness populated on 100% of new
+  transitions.
+- Digest items carry write-up refs; consumer needs no read_plan call for evidence links.
+- Morning report quotes userImpact verbatim for every done plan.
+
+## Design decisions
+
+- **Done gate (ask 1):** one server-side check in `PlanService` for every transition into
+  `done` (command, manual, close-archived, reconcile), evaluated after applying any
+  metadata declared by the plan file so a freshly edited header counts. Both `userImpact`
+  and `origin` must be non-empty. Engineering-only is expressed explicitly as the
+  userImpact value `No user impact — engineering only` (documented constant and error
+  hint); `origin` is still required (provenance is never "no origin"). Refusal is a clear
+  `ok:false` / 422-style error naming the missing field(s); a plan already done is never
+  re-gated by facts-only outcome calls.
+- **Server-side harness (ask 2):** harness is a property of the authenticated caller, not
+  a request field. Add `harness` to `auth_identities` (SQLite + PG), admin-set at identity
+  creation and adjustable with an admin endpoint; login/list expose it. Resolution
+  server-side: cookie session → `human`; bearer token → identity harness, else the
+  identity username (so new events are never `unknown`); loopback hook-feed session →
+  mirrored session provider (`zcode`); loopback with no session → `local`. The resolved
+  value rides routed spoke commands as a server-generated payload. Client-supplied
+  `harness` is removed from the documented MCP/REST contract (ignored if sent for
+  backward compatibility); stored legacy `unknown` rows are untouched.
+- **Write-up refs (ask 3):** already in the digest; add/pin tests and carry it through the
+  new fields (evidence gaps, backfill) without regressing it.
+- **Native done facts + backfill flag (ask 4):** keep facts on the transition that enters
+  done; update `/plan:done` templates/docs to pass them in that same call and treat a
+  later `record_plan_outcome` on an already-done plan as the flagged exception. Mark a
+  post-done facts record as `backfill: true` on the event and expose it on the digest
+  transition (and `factsBackfilled` on the plan) so the report can separate native from
+  backfilled facts.
+- **Evidence gaps (ask 5):** a first-class `plan_evidence_gaps` table (both dialects) with
+  `plan_id`, `kind`, `reason`, `detail`, `recorded_at`, `recorded_by`, `actor_harness`.
+  At done time the hub deterministically detects: a Status Log `FEATURE_WRITEUP: sent skip
+  reason=capture-unreachable` (or `skip reason=capture-unreachable`) → gap
+  `writeup-capture-unreachable`; no linked write-up and no deliberate skip
+  (`not-user-visible`, `tools-missing`) → gap `writeup-missing`. Detection is idempotent.
+  Gaps are exposed on plan reads (`evidenceGaps`, `hasEvidenceGap`) and on
+  `get_daily_digest` items plus a top-level flattened `evidenceGaps` query result.
+
+## Steps
+
+- [ ] Add the Core done-readiness rule (userImpact + origin, engineering-only value) and the write-up evidence-gap parser for the Status Log tokens.
+- [ ] Add SQLite and PostgreSQL migrations for identity `harness`, `plans.facts_backfilled`, and `plan_evidence_gaps` (next numbers; never edit applied migrations).
+- [ ] Wire server-side harness resolution through auth (identity harness + admin setter, principal), REST/MCP boundaries, hook feed, and routed spoke commands; drop client-supplied harness authority.
+- [ ] Enforce the done gate on all transition-into-done paths, including reconcile, with document metadata applied first.
+- [ ] Record native done facts and flag post-done outcome facts as backfill on plan, event and digest.
+- [ ] Detect and store evidence gaps at done time; expose them on read_plan/list_plans/overview/digest.
+- [ ] Keep write-up refs in digest and extend digest items with evidenceGaps/backfill; update the MCP description.
+- [ ] Update `/plan:done` (and verify/pass) templates + docs so facts are passed natively and `capture-unreachable` is recorded as data.
+- [ ] Update feature docs and feature `AGENTS.md` files (api, mcp, events, plan-lifecycle, plan-workflow, auth surface).
+- [ ] Add unit/host tests for each gate, harness source, backfill flag, evidence gap and digest query; cover both dialects where store SQL differs; keep the E2E simulation green.
+- [ ] Full `scripts/test.sh` green, `node --check src/AgentHQ.Api/wwwroot/app.js`, and a clean rebuild check.
+
+## Verification Criteria
+
+1. **Done gate:** with `userImpact` and/or `origin` empty, every path into `done` (command, `update_plan_status`, `close_archived_plan`, reconcile mark-done) is refused with a clear error naming the missing field(s); with both set (including userImpact = `No user impact — engineering only`) the transition succeeds. Updating the plan header before done counts (document metadata applied first). A test fails if the gate is removed.
+2. **Harness:** a fresh transition by a bearer identity with harness set stores that harness; a cookie/browser session stores `human`; a hook-feed ZCode session stores `zcode`; a loopback call with no session stores `local`; a supplied client `harness` value cannot change the stored value; new writes never store `unknown`. Legacy rows keep their stored `unknown`.
+3. **Digest write-ups:** `get_daily_digest` items still carry `writeups` refs (id/title/howToView, published URLs only for published write-ups) with no `read_plan` call.
+4. **Native facts + backfill:** facts supplied on the done transition are stored natively and not marked backfill; facts recorded after done are stored and flagged `backfill: true` on the event and digest transition (and `factsBackfilled` on the plan).
+5. **Evidence gaps:** a done transition whose plan Status Log records `capture-unreachable` (and a plan with no linked write-up and no deliberate skip) yields a first-class gap row exposed on read_plan/list_plans and in `get_daily_digest` items + top-level `evidenceGaps`; idempotent; a deliberate skip or linked write-up does not create a gap. Mutation-check the detection.
+6. Tests green for both SQLite and PostgreSQL store paths where they differ; the existing E2E simulation stays green.
+
+## Documentation
+
+Update docs/features/{mcp,api,events,plan-lifecycle,plan-workflow}.md and the feature
+`AGENTS.md` files under src/AgentHQ.Api, src/AgentHQ.Infrastructure, src/AgentHQ.Core and
+src/AgentHQ.Commands.ZCode; bump the command template version if the templates change.
+
+## Status Log
+
+- 2026-12-29 — registered by lead (`report-evidence`), high priority, depends on
+  plan-report-metadata (done). Worktree `report-evidence`, branch `zcode/report-evidence`,
+  based on `89491b1` (rebased onto origin/main before implementation).
