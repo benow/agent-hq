@@ -12,8 +12,9 @@ source of truth for the work itself; Agent HQ's database holds the mechanical re
 first `# ` H1, falling back to the plan name), author-written `summary` (≤240) and
 `userImpact` (≤400), `origin` (≤240), structured relationships (`dependsOn` / derived inverse
 `unblocks`, `supersedes` / `supersededBy`), `blockedReason` / `waitingOn`
-(`andy|agent|external`), and done-state facts (`landedSha`, `deployedSha`, `deployRunId`,
-`verifiedBy`, `verifiedAt`, `doneAt`).
+(`andy|agent|external`), done-state facts (`landedSha`, `deployedSha`, `deployRunId`,
+`verifiedBy`, `verifiedAt`, `doneAt`, plus `factsBackfilled` when facts arrived after done), and
+first-class evidence gaps (`evidenceGaps` / `hasEvidenceGap`; see [Evidence gaps](#evidence-gaps)).
 
 The header block above the first `## ` section may declare `Summary:`, `User impact:`,
 `Origin:`, `Depends on:`, `Supersedes:`, `Superseded by:`, and `Waiting on:` lines (a
@@ -165,8 +166,11 @@ Every transition produces two things: a history row and an event.
 
 The **history row** holds `from_status`, `to_status`, the actor (`session`, `openclaw`, `andy`
 via the browser, or `reconcile` for ledger corrections), the actor's session id when there is
-one, the explicit **actor harness** (`dsh`, `cursor`, `glm`, `grok`, …; `unknown` when the
-write tool omitted it — never guessed), the command that caused it,
+one, the **actor harness**, resolved server-side from the authenticated caller: cookie → `human`,
+bearer → the identity's configured harness else its username, loopback hook-feed session → the
+mirrored session's provider (`zcode`), loopback with no session → `local`. A client-supplied
+`harness` is ignored (accepted only for backward compatibility), new writes never store
+`unknown`, and `unknown` survives only on legacy stored rows. The command that caused it,
 the git `HEAD` at the time (for `implementing`, `implemented` and `verified` transitions, when
 the repository is a git checkout), a one-line note (the reason tail of `/plan fail`,
 `sendback`, `block`, `defer`, `abandon`) and a separation-of-duties flag.
@@ -178,6 +182,22 @@ Genuine transitions emit `plan.status_changed`; reconciliation corrections and a
 emit `plan.bulk_status_changed` with `bulk: true` (housekeeping), and supersession records
 emit `plan.superseded` — never a fake `plan.status_changed` stamp at one shared second.
 
+### The done gate
+
+A plan may enter `done` only when both report fields are non-empty: `userImpact` and `origin`.
+The gate runs in `PlanService` on **every** transition into `done` — `/plan done` (and
+`close_archived_plan`), `update_plan_status` / `PATCH /plans/{id}/status`,
+`close_archived_plan` / `POST /plans/{id}/close-archived`, and reconcile mark-done — after
+applying any metadata the plan document declares, so a freshly edited `User impact:` / `Origin:`
+header counts even before the watcher runs. Refusal is a `422`-style `ok:false` error naming the
+missing field(s); nothing is written. Engineering-only work is explicit:
+`User impact: No user impact — engineering only` (`PlanDoneGate.EngineeringOnlyUserImpact`);
+`origin` is always required. `close_archived_plan` evaluates the **archived** file's header; when
+the plan file is missing or unreadable the stored metadata is used and a warning is logged. A
+plan already `done` is never re-gated by facts-only calls. The watcher's adoption of a file under
+`done/` (`AdoptUnregisteredFileAsync` / `AdoptPlans`) is a projection bootstrap, not a lifecycle
+transition, and is explicitly exempt from the gate and gap detection.
+
 ### Done-state facts
 
 `verified` transitions accept `verifiedBy` / `verifiedAt`; `done` transitions accept `doneAt`
@@ -188,6 +208,36 @@ caller on `update_plan_status` / `record_plan_outcome` / `PATCH /plans/{id}/stat
 GitHub or deploy queries) — except `doneAt`, which defaults to now when a plan enters `done`
 or a done plan has none. Leaving a terminal status clears the terminal-only facts. `doneAt` is
 distinct from `updated`.
+
+Facts passed **on the transition entering `done`** (or a `verified` transition, or an outcome
+call on a verified plan) are **native**. Calling `record_plan_outcome` on an already-`done` plan
+is the exception path: the record is marked `backfill: true` on the `plan.outcome_recorded`
+event, the digest `transition.backfill` is true, and the plan's `factsBackfilled` becomes true.
+Entering `done` resets `factsBackfilled` to false; leaving `done` clears it (and the
+terminal-only facts); repeated outcome calls on a done plan keep it true. Digests read the
+current plan flag, so a plan with a native done transition and a later backfill shows
+`factsBackfilled: true` with only the outcome item's `transition.backfill` true.
+
+### Evidence gaps
+
+At done time `PlanService` deterministically detects write-up evidence gaps from the plan
+file's `## Status Log` tokens and the linked-write-up table, and stores one row per
+`(plan_id, kind)` in `plan_evidence_gaps` (`plan_id`, `kind`, `reason`, `detail`, `recorded_at`,
+`recorded_by`, `actor_harness`):
+
+- `FEATURE_WRITEUP: skip reason=capture-unreachable` → `writeup-capture-unreachable`;
+- no linked write-up and no deliberate skip token → `writeup-missing`;
+- a deliberate skip (`not-user-visible`, `tools-missing`), a linked write-up, or a
+  `published` / `sent link=` evidence token → no gap;
+- the latest skip token wins; tokens outside the Status Log section do not count.
+
+Detection is idempotent (`ON CONFLICT (plan_id, kind) DO NOTHING`), runs on every fresh done
+transition (replacing prior rows), is cleared when a plan leaves `done` (reopened) and when the
+plan is deleted, and is exposed as `evidenceGaps` + `hasEvidenceGap` on `read_plan` / `GET
+/plans/{id}`, `list_plans`, and `get_overview`/`/overview`, and as per-item `evidenceGaps` +
+top-level flattened `evidenceGaps` in `get_daily_digest`. A hub-local plan's gaps are projected
+to spokes through the worker snapshot (`worker_plans.evidence_gaps` JSON and
+`worker_plans.facts_backfilled`), so projected reads and the overview show the same evidence.
 
 The narrative — what was actually done, which commits, which test output — is deliberately
 **not** in the database. It goes into the plan file's Status Log, which travels with the code in
@@ -213,7 +263,9 @@ history does not depend on where the action came from.
 `close_archived_plan` is the lasting close for a file that already sits in `done/` or
 `archive/`, for rows that are inactive before done (`submitted` / `refining` / `in_review` /
 `deferred`) or already `done` (re-point). It does **not** add a `submitted → done` edge to the
-state machine: `update_plan_status` still refuses that jump. The close refuses a live
+state machine: `update_plan_status` still refuses that jump. Closing runs the done gate against
+the **archived** file's header and records the plan's evidence gaps; a refused close writes
+nothing (no re-point, no status). The close refuses a live
 (unarchived) file, abandoned rows, and active work — `implementing` / `implemented` /
 `verifying` / `fixing` **and `verified`**. A `verified` plan instead closes through the normal
 lifecycle after its file is archived: `update_plan_status` with status `done` (or
@@ -238,9 +290,12 @@ still runs through the normal done path. Spoke-owned plans are routed to the own
 
 `reconcile-plans --apply` records abandons through the normal command route
 (`command = "/plan abandon"`) and its own mark-done/re-point corrections with
-`command = "reconcile"`, `actorType = "reconcile"`, `gitHead = null`; both are emitted as
+`command = "reconcile"`, `actorType = "reconcile"`, `actorHarness = "local"`,
+`gitHead = null`; both are emitted as
 `plan.bulk_status_changed` (`bulk: true`), not `plan.status_changed` (see
-[Ledger reconciliation](#ledger-reconciliation)). A duplicate-cluster abandon records the
+[Ledger reconciliation](#ledger-reconciliation)). Reconcile mark-done runs the same done gate
+(the header of the destination/archived file counts) and records evidence gaps; a refusal leaves
+the row unchanged. A duplicate-cluster abandon records the
 canonical row as the superseded successor (`supersededBy`, `plan.superseded` housekeeping);
 stale-no-file abandons have no identifiable successor and stay unlinked.
 
@@ -326,7 +381,7 @@ agent what the phase means and how to do the work.
 | `/plan unblock <file>` | clears the blocked flag | — | Resuming after the obstacle cleared |
 | `/plan defer <file> <reason>` | any → `deferred` | yes | Postponing, with the revival condition recorded |
 | `/plan reactivate <file>` | `deferred → refining` | — | Reviving a deferred plan |
-| `/plan done <file>` | `verified → done` | — | Closing out. Refuse close unless the Status Log has the feature write-up send or named-skip send token. |
+| `/plan done <file>` | `verified → done` | — | Closing out. Refuse close unless the Status Log has the feature write-up send or named-skip send token, and the plan header has non-empty `User impact:` and `Origin:` (engineering-only uses `No user impact — engineering only`). Native done facts go in the transition entering `done`; a later `record_plan_outcome` is flagged as a backfill. |
 | `/plan abandon <file> <reason>` | any → `abandoned` | yes | Superseded or no longer needed |
 
 Every command also accepts the colon spelling of its
@@ -360,7 +415,9 @@ Two behaviours are worth knowing because they are easy to trip over:
   already owns that slug** — an archive copy of a registered plan is re-pointed (live file
   gone) or left alone (live file still present), never adopted as `{slug}-2`. Timestamps are
   backdated to the file's mtime, and the row carries `session: null` — visible truth over
-  invented attribution; ownership is claimed or linked later. A file inside an
+  invented attribution; ownership is claimed or linked later. This adoption (and the
+  `AdoptPlans` CLI path) is a projection bootstrap: it is exempt from the done gate and evidence
+  gap detection, so a file under `done/` registers as `done` even without report metadata. A file inside an
   already-registered plan directory is not adopted: the directory's aggregator already tracks
   it. A derived-slug collision registers under a `-2` suffix and the warning (requested slug,
   chosen slug, file) rides the command response and the `plan.created` payload.

@@ -1,5 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using AgentHQ.Client;
+using AgentHQ.Core.Events;
 using AgentHQ.Core.Plans;
 using AgentHQ.Infrastructure;
 using AgentHQ.Infrastructure.Services;
@@ -480,9 +482,9 @@ public sealed class PostgresHubTests(PostgresFixture pg) : IClassFixture<Postgre
             refine.EnsureSuccessStatusCode();
             var after = await app.GetPlanAsync(id);
             var history = after.GetProperty("history").EnumerateArray().Last();
-            Assert.Equal("cursor", history.GetProperty("actorHarness").GetString());
+            Assert.Equal("local", history.GetProperty("actorHarness").GetString()); // loopback client harness ignored
             var evt = (await app.EventsSinceAsync(seq)).Single(e => e.Type == "plan.status_changed");
-            Assert.Equal("cursor", evt.Payload.GetProperty("actorHarness").GetString());
+            Assert.Equal("local", evt.Payload.GetProperty("actorHarness").GetString());
             Assert.Equal("pg start", evt.Payload.GetProperty("note").GetString());
 
             // Waiting-on and blockedReason round-trip on Pg; invalid waitingOn is refused.
@@ -503,7 +505,7 @@ public sealed class PostgresHubTests(PostgresFixture pg) : IClassFixture<Postgre
             var until = DateTimeOffset.UtcNow.AddSeconds(1);
             var digest = await app.Get<DailyDigestService>().BuildAsync(since, until);
             var item = digest.Items.Single(i => i.PlanId == id && i.Transition.Type == "plan.status_changed");
-            Assert.Equal("cursor", item.Transition.ActorHarness);
+            Assert.Equal("local", item.Transition.ActorHarness);
             Assert.Equal("PG Report Title", item.Plan!.Title);
             Assert.Equal("PG report impact.", item.Plan.UserImpact);
             Assert.Equal(dep.GetProperty("id").GetString(), item.Plan.DependsOn!.Single().Id);
@@ -564,6 +566,129 @@ public sealed class PostgresHubTests(PostgresFixture pg) : IClassFixture<Postgre
             var preflightLimited = await workerStore.ListPreflightCommandsAsync(
                 worker.Id, "plan.command", "pg-preflight-repo", 1);
             Assert.Equal(first.Id, Assert.Single(preflightLimited).Id);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    /// <summary>report-evidence on the hub dialect: identity harness, the done gate and gap
+    /// table, facts_backfilled clearing, outcome backfill, and worker projection columns.</summary>
+    [Fact]
+    public async Task ReportEvidence_RoundTrips_On_Postgres()
+    {
+        var connStr = await pg.NewDatabaseAsync();
+        var app = new AgentHQApp { DbProvider = "postgres", PgConnStr = connStr, StartWatchers = false };
+        await app.InitializeAsync();
+        try
+        {
+            await app.RegisterRepositoryAsync();
+
+            // Identity harness create/list/login/patch on the PostgreSQL identity store.
+            var username = "pg-harness-" + Guid.NewGuid().ToString("N")[..6];
+            var created = await PostJsonAsync(app.Client, "/auth/identities", new
+            {
+                username, password = "pw-pg-harness", role = "agent", harness = " GLM "
+            });
+            Assert.Equal("glm", created.GetProperty("harness").GetString());
+            var login = await PostJsonAsync(app.Client, "/auth/login",
+                new { username, password = "pw-pg-harness", grant = "token" });
+            Assert.Equal("glm", login.GetProperty("identity").GetProperty("resolvedHarness").GetString());
+            var patched = await app.Client.PatchAsJsonAsync($"/auth/identities/{username}", new { harness = "dsh" });
+            patched.EnsureSuccessStatusCode();
+            Assert.Equal("dsh", (await patched.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("harness").GetString());
+            var identities = await app.Client.GetFromJsonAsync<JsonElement>("/auth/identities");
+            Assert.Equal("dsh", identities.EnumerateArray()
+                .Single(i => i.GetProperty("username").GetString() == username)
+                .GetProperty("harness").GetString());
+
+            // Done gate + gap detection + native facts on the PostgreSQL plan store.
+            var md = """
+                # PG evidence
+
+                User impact: PG report impact.
+                Origin: PG report origin
+
+                ## Goal
+                x
+
+                ## Status Log
+                FEATURE_WRITEUP: skip reason=capture-unreachable
+                """;
+            var plan = await PostJsonAsync(app.Client, "/plans",
+                new { repo = app.RepoRoot, name = "pg evidence", markdown = md });
+            var id = plan.GetProperty("id").GetString()!;
+            foreach (var cmd in new[] { "start", "review", "implement", "implemented", "verify", "pass" })
+                await PostJsonAsync(app.Client, $"/plans/{id}/commands",
+                    new { command = cmd, note = "", by = "andy" });
+            var done = await app.Client.PatchAsJsonAsync($"/plans/{id}/status", new
+            {
+                status = "done", by = "linda", note = "pg done",
+                landedSha = "pg111", deployedSha = "pg222"
+            });
+            done.EnsureSuccessStatusCode();
+            var detail = await app.GetPlanAsync(id);
+            Assert.Equal("done", detail.GetProperty("status").GetString());
+            Assert.Equal("pg111", detail.GetProperty("landedSha").GetString());
+            Assert.False(detail.GetProperty("factsBackfilled").GetBoolean());
+            Assert.True(detail.GetProperty("hasEvidenceGap").GetBoolean());
+            var gap = detail.GetProperty("evidenceGaps").EnumerateArray().Single();
+            Assert.Equal(PlanEvidenceGapKinds.WriteupCaptureUnreachable, gap.GetProperty("kind").GetString());
+            Assert.Equal("local", gap.GetProperty("actorHarness").GetString());
+
+            // A post-done outcome is a flagged backfill in the PostgreSQL event store.
+            var seq = await app.LastSeqAsync();
+            var outcome = await app.Client.PostAsJsonAsync($"/plans/{id}/outcome",
+                new { deployedSha = "pg333", by = "linda", note = "late deploy" });
+            Assert.Equal(System.Net.HttpStatusCode.OK, outcome.StatusCode);
+            var after = await app.GetPlanAsync(id);
+            Assert.True(after.GetProperty("factsBackfilled").GetBoolean());
+            Assert.Equal("pg333", after.GetProperty("deployedSha").GetString());
+            Assert.True(after.GetProperty("hasEvidenceGap").GetBoolean()); // outcome does not clear gaps
+            var evt = (await app.EventsSinceAsync(seq)).Single(e =>
+                e.Type == EventTypes.PlanOutcomeRecorded && e.Payload.GetProperty("planId").GetString() == id);
+            Assert.True(evt.Payload.GetProperty("backfill").GetBoolean());
+            Assert.True(evt.Payload.GetProperty("factsBackfilled").GetBoolean());
+
+            // Leaving done clears facts_backfilled and deletes the gap rows (SQL CASE on PG).
+            var defer = await app.Client.PatchAsJsonAsync($"/plans/{id}/status",
+                new { status = "deferred", by = "linda", note = "reopened" });
+            defer.EnsureSuccessStatusCode();
+            var reopened = await app.GetPlanAsync(id);
+            Assert.Equal("deferred", reopened.GetProperty("status").GetString());
+            Assert.False(reopened.GetProperty("factsBackfilled").GetBoolean());
+            Assert.False(reopened.GetProperty("hasEvidenceGap").GetBoolean());
+            Assert.Empty(reopened.GetProperty("evidenceGaps").EnumerateArray());
+            Assert.Empty(await app.Get<IPlanStore>().EvidenceGapsAsync(id));
+
+            // Worker snapshot projection persists evidence_gaps + facts_backfilled on PG.
+            var worker = await app.Get<WorkerService>().EnsureForIdentityAsync(
+                (await app.Get<IdentityService>().CreateIdentityAsync("pg-ev-worker-" + Guid.NewGuid().ToString("N")[..6],
+                    "pw-pg-ev-worker", AgentHQ.Core.Auth.AuthRoles.Worker)).Id);
+            var gapsJson = JsonSerializer.Serialize(new[]
+            {
+                new PlanEvidenceGapView(PlanEvidenceGapKinds.WriteupCaptureUnreachable, "capture-unreachable",
+                    "pg detail", DateTimeOffset.FromUnixTimeMilliseconds(1700000000000), "linda", "dsh")
+            }, Dtos.Json);
+            var workerRow = new WorkerPlanRow
+            {
+                WorkerId = worker.Id, Id = "pg-ev-plan-" + Guid.NewGuid().ToString("N")[..6],
+                Slug = "pg-ev-plan", Name = "pg evidence plan", Title = "PG Evidence Plan",
+                RepositoryId = "pg-ev-repo-" + Guid.NewGuid().ToString("N")[..6],
+                FilePath = "docs/plans/pg-ev-plan.md", Status = "done",
+                CreatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                Markdown = "# PG Evidence Plan\n", FactsBackfilled = 1, EvidenceGaps = gapsJson
+            };
+            await app.Get<IWorkerStore>().ApplySnapshotAsync(worker.Id,
+                [new WorkerRepoRow { WorkerId = worker.Id, RepoName = workerRow.RepositoryId, RootPath = "/spoke-pg" }],
+                [workerRow], Array.Empty<WorkerHistoryRow>(), Array.Empty<WorkerSessionRow>(),
+                Array.Empty<WorkerLessonRow>(), Array.Empty<IncomingEvent>());
+            var projected = (await app.Get<IWorkerStore>().ListPlansAsync(worker.Id))
+                .Single(p => p.Id == workerRow.Id);
+            Assert.Equal(1, projected.FactsBackfilled);
+            Assert.Equal(gapsJson, projected.EvidenceGaps);
         }
         finally
         {

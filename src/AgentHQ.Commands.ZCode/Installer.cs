@@ -13,7 +13,7 @@ namespace AgentHQ.Commands.ZCode;
 /// </summary>
 public static class Installer
 {
-    public const string CommandVersion = "4";
+    public const string CommandVersion = "5";
 
     public static int Run(string home, string repo, string port)
     {

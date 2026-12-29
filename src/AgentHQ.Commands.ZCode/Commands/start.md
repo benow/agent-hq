@@ -1,4 +1,4 @@
-<!-- agent-hq v4 -->
+<!-- agent-hq v5 -->
 ---
 description: Take ownership of refining a plan to implementable quality
 ---

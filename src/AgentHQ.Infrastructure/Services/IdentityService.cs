@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using AgentHQ.Core.Auth;
+using AgentHQ.Core.Plans;
 using AgentHQ.Infrastructure.Stores;
 using AgentHQ.Models;
 using Serilog;
@@ -120,8 +121,27 @@ public sealed class IdentityService
     public Task<IReadOnlyList<IdentityRow>> ListIdentitiesAsync() => _store.ListAsync();
     public Task<IReadOnlyList<AuthAuditRow>> AuditAsync(int take = 100) => _store.AuditAsync(take);
 
-    public Task<IdentityRow> CreateIdentityAsync(string username, string password, string role) =>
-        _store.CreateAsync(username, role, PasswordHasher.Hash(password));
+    public Task<IdentityRow> CreateIdentityAsync(string username, string password, string role,
+        string? harness = null) =>
+        _store.CreateAsync(username, role, PasswordHasher.Hash(password),
+            PlanHarness.NormalizeIdentity(harness));
+
+    /// <summary>Admin update of an identity's server-resolved actor harness (report-evidence).
+    /// Returns the updated identity, or null when the username is unknown; an invalid harness
+    /// (over-long) throws <see cref="ArgumentException"/>.</summary>
+    public async Task<IdentityRow?> SetIdentityHarnessAsync(string username, string? harness)
+    {
+        var normalized = PlanHarness.NormalizeIdentity(harness);
+        var updated = await _store.SetHarnessAsync(username, normalized);
+        if (updated is not null)
+        {
+            await _store.AppendAuditAsync("harness_updated", username, "/auth/identities", null,
+                normalized is null ? "harness cleared (bearer resolves to username)" : $"harness={normalized}");
+            _logger.Information("auth: identity '{Username}' harness set to {Harness}",
+                username, normalized ?? "(username fallback)");
+        }
+        return updated;
+    }
 
     public Task<bool> DeleteIdentityAsync(string username) => _store.DeleteAsync(username);
 

@@ -1,4 +1,4 @@
-<!-- agent-hq v4 -->
+<!-- agent-hq v5 -->
 ---
 description: Review a refined plan for a junior implementer
 ---

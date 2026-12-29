@@ -318,7 +318,8 @@ public sealed class PlanReconcileService
                             {
                                 planId = row.Id, slug = row.Slug, repositoryId = row.RepositoryId,
                                 priority = action.Priority, previousPriority = row.Priority,
-                                matchedOutstanding = action.MatchedOutstanding, reason = action.Reason
+                                matchedOutstanding = action.MatchedOutstanding, reason = action.Reason,
+                                actor = "reconcile", actorType = "reconcile", actorHarness = "local"
                             });
                         }
                         catch (Exception ex)

@@ -1,4 +1,4 @@
-<!-- agent-hq v4 -->
+<!-- agent-hq v5 -->
 ---
 name: plan:verify
 description: Adversarially verify the plan — re-run every automatable check, record per-criterion evidence, deliver a verdict
@@ -76,9 +76,13 @@ sign-off) → PASS/FAIL/PENDING-user. Commit with an explicit pathspec.
 ## 5. Verdict
 - **All PASS** (user items signed off) → do **not** record `/plan pass` yet.
   Criteria PASS without the write-up post-processing in §5.1 is not a pass.
-  Complete §5.1 in this same session, then `/plan pass docs/plans/<name>.md`
+  Complete §5.1 in this same session, then pass `verifiedBy` / `verifiedAt`
+  in the transition entering `verified` where known (`update_plan_status`
+  with `status: "verified"` plus the facts, or `record_plan_outcome` with
+  `status: "verified"` and the facts), then `/plan pass docs/plans/<name>.md`
   records `verifying → verified`, then `/plan done docs/plans/<name>.md` to
-  land it — do NOT stop and ask "merge or not?" between the two. `done` is
+  land it — do NOT stop and ask "merge or not?" between the two. When the
+  done transition is next, pass the done facts with it (see /plan:done §4.1). `done` is
   the operator's gate, and typing `verified` is not it: a verified plan that
   is left unmerged and unarchived is an unfinished job, and asking again
   after the operator already asked for it is a defect. `done` performs the

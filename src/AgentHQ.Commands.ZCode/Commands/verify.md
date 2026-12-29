@@ -1,4 +1,4 @@
-<!-- agent-hq v4 -->
+<!-- agent-hq v5 -->
 ---
 description: Adversarially verify an implemented plan
 ---
@@ -12,4 +12,4 @@ This command only enters verification; it never moves the plan out of `verifying
 
 Allowed named skips, each logged: `not-user-visible`; `tools-missing` (only for a feature verified before those tools existed — they exist now, so a current verify must not use this skip); `capture-unreachable` after one logged retry. A skip still sends Andy one line that no write-up was published and why.
 
-Status Log tokens, exactly one path: `FEATURE_WRITEUP: published id=<uuid> link=<url>` then `FEATURE_WRITEUP: sent link=<url>`; or `FEATURE_WRITEUP: skip reason=<not-user-visible|tools-missing|capture-unreachable>` then `FEATURE_WRITEUP: sent skip reason=<same>`. `/plan pass` waits until Andy has been sent the generated `/summary` URL, or a named skip was logged and Andy was told. Then run `/plan pass <file>` or `/plan fail <file> <reason>`.
+Status Log tokens, exactly one path: `FEATURE_WRITEUP: published id=<uuid> link=<url>` then `FEATURE_WRITEUP: sent link=<url>`; or `FEATURE_WRITEUP: skip reason=<not-user-visible|tools-missing|capture-unreachable>` then `FEATURE_WRITEUP: sent skip reason=<same>`. `/plan pass` waits until Andy has been sent the generated `/summary` URL, or a named skip was logged and Andy was told. Pass `verifiedBy` / `verifiedAt` in the transition entering `verified` where known (`update_plan_status` with `status: "verified"` plus the facts, or `record_plan_outcome` with `status: "verified"` and the facts); the bare hook-fed `/plan pass` carries none. Then run `/plan pass <file>` or `/plan fail <file> <reason>`.

@@ -1,4 +1,4 @@
-<!-- agent-hq v4 -->
+<!-- agent-hq v5 -->
 ---
 description: Execute an approved plan exactly
 ---

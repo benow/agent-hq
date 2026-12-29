@@ -417,3 +417,41 @@ planner actions through `PlanService` — never raw `SetStatusAsync`/`RepointAsy
   commands do NOT count — parsed for the explicit slug or `PlanSlug.Derive(name)` with the
   collision suffix) and return `warnings`; the spoke's `plan.created` event now carries
   `warnings` (metadata/soft-validation/relationship) alongside `slugWarning`.
+
+## Report evidence (report-evidence)
+
+- Migrations: SQLite `0018_ReportEvidence.sql` / PG `0016_ReportEvidence.sql` (the next free
+  numbers after `0017_FleetHealth` / `0015_FleetHealth`) add `identities.harness`,
+  `plans.facts_backfilled`, `worker_plans.facts_backfilled`, `worker_plans.evidence_gaps` (JSON
+  text) and `plan_evidence_gaps (plan_id, kind, reason, detail, recorded_at, recorded_by,
+  actor_harness, PRIMARY KEY (plan_id, kind))` + `plan_evidence_gaps_plan_idx`. `Columns` adds
+  `Plan.facts_backfilled`, `Identity.harness`, `WorkerPlan.facts_backfilled/evidence_gaps` and
+  `Columns.EvidenceGap`; rows are `PlanRow.FactsBackfilled(Bool)`, `IdentityRow.Harness`,
+  `WorkerPlanRow.FactsBackfilled/EvidenceGaps`, `PlanEvidenceGapRow` (computed `Recorded` ms).
+- Store methods: `IPlanStore.SetFactsBackfilledAsync`, `RecordEvidenceGapsAsync` (SQLite
+  `ON CONFLICT(plan_id, kind) DO NOTHING`, PG `ON CONFLICT (plan_id, kind) DO NOTHING`),
+  `ClearEvidenceGapsAsync`, `EvidenceGapsAsync(planId?)`; `PlanStore.DeleteAsync` deletes the
+  plan's gaps; `SetStatusAsync` adds
+  `facts_backfilled = CASE WHEN @status = 'done' THEN facts_backfilled ELSE 0 END`.
+  `IIdentityStore.CreateAsync(..., harness)` / `SetHarnessAsync` on both stores.
+- `PlanService.PrepareDoneAsync(plan, markdownPath?)` applies document metadata from the file
+  (warning + stored metadata when unreadable/missing) and runs `PlanDoneGate.Validate`; it is
+  wired into `ApplyCommandAsync`, `ApplyManualTransitionAsync`, `CloseArchivedAsync` (against the
+  resolved archived copy before re-point) and `ReconcileApplyAsync`; `RecordTransitionAsync`
+  throws on a done transition whose metadata fails the gate (defense in depth). Adoption paths
+  (`AdoptUnregisteredFileAsync`/`AdoptPlans`) are explicitly exempt. `RecordTransitionAsync`
+  resets `facts_backfilled=false` on entering done, clears/records evidence gaps on done (from
+  the plan file's Status Log + `FeatureWriteupService.ListByPlanAsync` lookup via
+  `UseWriteupLinkLookup`, wired in Program), and clears gaps when leaving done.
+  `RecordOutcomeAsync` flags `backfill` (and sets `facts_backfilled`) when facts are recorded on
+  an already-done plan; the `plan.outcome_recorded` payload carries `backfill`/`factsBackfilled`.
+- Spoke projection: `SpokeSnapshotBuilder` serializes `facts_backfilled` and `evidence_gaps`
+  (JSON list of `PlanEvidenceGapView`, keyed to `worker_plans`); `WorkerStore`/`WorkerStorePg`
+  `ApplySnapshotAsync` write them. `FleetService.PlanView` carries `FactsBackfilled`,
+  `EvidenceGaps`, computed `HasEvidenceGap`; hub plans attach from the gap store, projections
+  parse the JSON (`ParseEvidenceGaps`, warning on unreadable JSON). `DailyDigestService` parses
+  `backfill` from `plan.outcome_recorded` events and adds `EvidenceGaps` (flattened, deduped,
+  ordered slug then kind) to `DailyDigestResult`.
+- `PlanReconcileService`'s `plan.reconciled` event stamps `actor="reconcile"`,
+  `actorType="reconcile"`, `actorHarness="local"`; reconcile mark-done inherits `local` via
+  `TransitionActor("reconcile", null)`.

@@ -22,6 +22,14 @@ public static class ApiEndpoints
         IWorkerStore workers, BuildService build)
     {
         var repositories = await repos.ListAsync();
+        var gapRows = await plans.EvidenceGapsAsync();
+        object[] HubGaps(string planId) => gapRows.Where(g => g.PlanId == planId)
+            .Select(g => (object)new
+            {
+                kind = g.Kind, reason = g.Reason, detail = g.Detail, recordedAt = g.Recorded,
+                recordedBy = g.RecordedBy, actorHarness = g.ActorHarness
+            }).ToArray();
+        bool HubHasGap(string planId) => gapRows.Any(g => g.PlanId == planId);
         var byStatus = new Dictionary<string, object>();
         foreach (var status in PlanStatusCodes.AllCodes)
         {
@@ -36,7 +44,8 @@ public static class ApiEndpoints
                 blocked = p.IsBlockedBool, blockedReason = p.BlockedReason, waitingOn = p.WaitingOn,
                 landedSha = p.LandedSha, deployedSha = p.DeployedSha, deployRunId = p.DeployRunId,
                 verifiedBy = p.VerifiedBy, verifiedAt = p.Verified,
-                doneAt = p.Done,
+                doneAt = p.Done, factsBackfilled = p.FactsBackfilledBool,
+                evidenceGaps = HubGaps(p.Id), hasEvidenceGap = HubHasGap(p.Id),
                 progress = new { checkedCount = p.Checked, total = p.Total },
                 session = p.SessionExternalId
             }).ToList();
@@ -48,7 +57,9 @@ public static class ApiEndpoints
                 p.Id, p.Slug, title = string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title,
                 summary = p.Summary ?? "", userImpact = p.UserImpact ?? "",
                 description = p.Description ?? "", reason = p.BlockedReason,
-                blockedReason = p.BlockedReason, waitingOn = p.WaitingOn, status = p.Status
+                blockedReason = p.BlockedReason, waitingOn = p.WaitingOn, status = p.Status,
+                factsBackfilled = p.FactsBackfilledBool,
+                evidenceGaps = HubGaps(p.Id), hasEvidenceGap = HubHasGap(p.Id)
             }).ToList();
         var waitingOn = new
         {
@@ -61,7 +72,9 @@ public static class ApiEndpoints
             {
                 p.Id, p.Slug, title = string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title,
                 description = p.Description ?? "", summary = p.Summary ?? "",
-                userImpact = p.UserImpact ?? "", implementedBy = p.ImplementedBySessionId
+                userImpact = p.UserImpact ?? "", implementedBy = p.ImplementedBySessionId,
+                factsBackfilled = p.FactsBackfilledBool,
+                evidenceGaps = HubGaps(p.Id), hasEvidenceGap = HubHasGap(p.Id)
             }).ToList();
         // The fleet's motion: spoke session projections joined with the hub's own, the
         // worker named so "who's working on what, since when" is one glance.
@@ -110,6 +123,9 @@ public static class ApiEndpoints
                     verifiedBy = p.VerifiedBy,
                     verifiedAt = p.VerifiedAt is { } va ? DateTimeOffset.FromUnixTimeMilliseconds(va) : (DateTimeOffset?)null,
                     doneAt = p.DoneAt is { } da ? DateTimeOffset.FromUnixTimeMilliseconds(da) : (DateTimeOffset?)null,
+                    factsBackfilled = p.FactsBackfilled != 0,
+                    evidenceGaps = ProjectedGaps(p.EvidenceGaps),
+                    hasEvidenceGap = !string.IsNullOrWhiteSpace(p.EvidenceGaps),
                     progress = new { checkedCount = p.Checked, total = p.Total },
                     repository = claims.FirstOrDefault(c =>
                         p.RepositoryId.EndsWith(c, StringComparison.Ordinal)
@@ -313,6 +329,9 @@ public static class ApiEndpoints
                 landedSha = plan.LandedSha, deployedSha = plan.DeployedSha,
                 deployRunId = plan.DeployRunId, verifiedBy = plan.VerifiedBy,
                 verifiedAt = plan.VerifiedAt, doneAt = plan.DoneAt,
+                factsBackfilled = plan.FactsBackfilled,
+                evidenceGaps = GapsJson(plan.EvidenceGaps),
+                hasEvidenceGap = plan.HasEvidenceGap,
                 dependsOn = LinksOf(effectiveDependsOn), unblocks = LinksOf(plan.Unblocks),
                 supersedes = LinksOf(plan.Supersedes), supersededBy = LinksOf(plan.SupersededBy),
                 session = plan.SessionExternalId, implementedBy = plan.ImplementedBySessionId,
@@ -412,13 +431,15 @@ public static class ApiEndpoints
         // Archived-plan close: mark done only when the file is already in done/ or archive/,
         // and re-point the registration. Same service as MCP close_archived_plan.
         app.MapPost("/plans/{id}/close-archived", async (string id, CloseArchivedRequest req,
-            FleetService fleet, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+            FleetService fleet, ISessionStore sessions, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
         {
             var principal = accessor.HttpContext?.GetPrincipal();
             var by = string.IsNullOrWhiteSpace(req.By)
                 ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
                     ? name : "andy"
                 : req.By;
+            var harness = await CallerHarness.ResolveAsync(accessor.HttpContext, sessions,
+                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId);
             var facts = new PlanOutcomeFacts
             {
                 VerifiedBy = string.IsNullOrWhiteSpace(req.VerifiedBy) ? null : req.VerifiedBy.Trim(),
@@ -432,7 +453,7 @@ public static class ApiEndpoints
                 string.IsNullOrWhiteSpace(req.ArchivedPath) ? null : req.ArchivedPath,
                 by!, string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId,
                 string.IsNullOrWhiteSpace(req.Note) ? null : req.Note,
-                facts.HasAny ? facts : null, req.Harness);
+                facts.HasAny ? facts : null, harness);
             if (!outcome.Ok)
                 return outcome.StatusCode == 404
                     ? Results.NotFound(new { ok = false, error = "not_found", detail = outcome.Error })
@@ -484,20 +505,21 @@ public static class ApiEndpoints
         // only to the state-machine allowlist (never done/submitted), actor + reason recorded
         // as command restore_plan. Same service as MCP restore_plan.
         app.MapPost("/plans/{id}/restore", async (string id, RestorePlanRequest req,
-            FleetService fleet, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+            FleetService fleet, ISessionStore sessions, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
         {
             var principal = accessor.HttpContext?.GetPrincipal();
             var by = string.IsNullOrWhiteSpace(req.By)
                 ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
                     ? name : "andy"
                 : req.By;
+            var harness = await CallerHarness.ResolveAsync(accessor.HttpContext, sessions, req.SessionId);
             var note = string.IsNullOrWhiteSpace(req.Note) ? null : req.Note.Trim();
             if (note is null)
                 return Results.UnprocessableEntity(new { ok = false, error = "restore_plan requires a reason (note)" });
             PlanStatus target;
             try { target = PlanStatusCodes.FromCode((req.Status ?? "").Trim()); }
             catch (ArgumentException) { return Results.BadRequest(new { error = $"unknown status '{req.Status}'" }); }
-            var outcome = await fleet.RestoreAbandonedAsync(id, target, by!, req.SessionId, note, req.Harness);
+            var outcome = await fleet.RestoreAbandonedAsync(id, target, by!, req.SessionId, note, harness);
             if (!outcome.Ok)
                 return outcome.StatusCode == 404
                     ? Results.NotFound(new { ok = false, error = "not_found", detail = outcome.Error })
@@ -519,9 +541,11 @@ public static class ApiEndpoints
         // refused (422) naming the holder, claim time and release path; the holder's own
         // re-claim refreshes; a stale claim may be taken over. Spoke-projected plans route.
         app.MapPost("/plans/{id}/claim", async (string id, ClaimPlanRequest req, FleetService fleet,
-            Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+            ISessionStore sessions, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
         {
             var principal = accessor.HttpContext?.GetPrincipal();
+            var harness = await CallerHarness.ResolveAsync(accessor.HttpContext, sessions,
+                string.IsNullOrWhiteSpace(req.SessionId) ? req.Holder : req.SessionId);
             var holder = !string.IsNullOrWhiteSpace(req.Holder)
                 ? req.Holder
                 : !string.IsNullOrWhiteSpace(req.SessionId)
@@ -533,7 +557,7 @@ public static class ApiEndpoints
                 string.IsNullOrWhiteSpace(req.Worktree) ? null : req.Worktree,
                 string.IsNullOrWhiteSpace(req.Branch) ? null : req.Branch,
                 string.IsNullOrWhiteSpace(req.Note) ? null : req.Note,
-                req.By ?? holder, req.Harness);
+                req.By ?? holder, harness);
             return OutcomeResult(outcome, routedNote:
                 "the owning spoke records the claim on its own row; the projection refreshes with it");
         });
@@ -541,9 +565,11 @@ public static class ApiEndpoints
         // Claim release (collision-guards R1): the holder always may; anyone may release a
         // claim older than the TTL with a note. Spoke-projected plans route.
         app.MapPost("/plans/{id}/release", async (string id, ReleasePlanRequest req, FleetService fleet,
-            Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+            ISessionStore sessions, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
         {
             var principal = accessor.HttpContext?.GetPrincipal();
+            var harness = await CallerHarness.ResolveAsync(accessor.HttpContext, sessions,
+                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId);
             var by = string.IsNullOrWhiteSpace(req.By)
                 ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
                     ? name : "andy"
@@ -551,7 +577,7 @@ public static class ApiEndpoints
             var outcome = await fleet.ReleasePlanAsync(id,
                 string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId,
                 string.IsNullOrWhiteSpace(req.Note) ? null : req.Note,
-                by!, req.Harness);
+                by!, harness);
             return OutcomeResult(outcome, routedNote:
                 "the owning spoke releases the claim on its own row; the projection refreshes with it");
         });
@@ -560,15 +586,17 @@ public static class ApiEndpoints
         // clears it). Validated in Core; only the live claimant may change a claimed plan's
         // scope. Spoke-projected plans route.
         app.MapPut("/plans/{id}/write-scope", async (string id, WriteScopeRequest req, FleetService fleet,
-            Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+            ISessionStore sessions, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
         {
             var principal = accessor.HttpContext?.GetPrincipal();
+            var harness = await CallerHarness.ResolveAsync(accessor.HttpContext, sessions,
+                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId);
             var by = string.IsNullOrWhiteSpace(req.By)
                 ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
                     ? name : "andy"
                 : req.By;
             var outcome = await fleet.SetWriteScopeAsync(id, req.WriteScope,
-                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId, by!, req.Harness);
+                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId, by!, harness);
             return OutcomeResult(outcome, routedNote:
                 "the owning spoke applies the write scope to its own row; the projection refreshes with it");
         });
@@ -579,9 +607,11 @@ public static class ApiEndpoints
         // fields are untouched; an empty string (or empty list) clears the field.
         // Validation refusals are 422; spoke-projected plans route to the owning spoke.
         app.MapPatch("/plans/{id}/metadata", async (string id, MetadataRequest req, FleetService fleet,
-            Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+            ISessionStore sessions, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
         {
             var principal = accessor.HttpContext?.GetPrincipal();
+            var harness = await CallerHarness.ResolveAsync(accessor.HttpContext, sessions,
+                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId);
             var by = string.IsNullOrWhiteSpace(req.By)
                 ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
                     ? name : "andy"
@@ -598,7 +628,7 @@ public static class ApiEndpoints
             if (!patch.HasAny)
                 return Results.Json(new { ok = false, error = "no metadata fields supplied" }, statusCode: 422);
             var outcome = await fleet.SetPlanMetadataAsync(id, patch, by!, req.SessionId,
-                req.Harness, req.Note);
+                harness, req.Note);
             if (!outcome.Ok)
                 return outcome.StatusCode == 404
                     ? Results.NotFound(new { ok = false, error = "not_found", detail = outcome.Error })
@@ -619,9 +649,11 @@ public static class ApiEndpoints
         // Outcome facts (plan-report-metadata R5): optionally transitions through the same
         // state machine while recording supplied verified/done facts; never inferred.
         app.MapPost("/plans/{id}/outcome", async (string id, OutcomeRequest req, FleetService fleet,
-            Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+            ISessionStore sessions, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
         {
             var principal = accessor.HttpContext?.GetPrincipal();
+            var harness = await CallerHarness.ResolveAsync(accessor.HttpContext, sessions,
+                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId);
             var by = string.IsNullOrWhiteSpace(req.By)
                 ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
                     ? name : "andy"
@@ -639,7 +671,7 @@ public static class ApiEndpoints
                 return Results.BadRequest(new { ok = false, error = $"unknown status '{req.Status}'" });
             var outcome = await fleet.RecordPlanOutcomeAsync(id,
                 string.IsNullOrWhiteSpace(req.Status) ? null : req.Status.Trim(), facts, by!,
-                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId, req.Harness, req.Note);
+                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId, harness, req.Note);
             if (!outcome.Ok)
                 return outcome.StatusCode == 404
                     ? Results.NotFound(new { ok = false, error = "not_found", detail = outcome.Error })
@@ -659,8 +691,11 @@ public static class ApiEndpoints
         });
 
         app.MapPatch("/plans/{id}/status", async (string id, PatchStatusRequest req, IPlanStore store,
-            PlanService svc, FleetService fleet) =>
+            PlanService svc, FleetService fleet, ISessionStore sessions,
+            Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
         {
+            var harness = await CallerHarness.ResolveAsync(accessor.HttpContext, sessions,
+                string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId);
             var plan = await store.GetAsync(id);
             if (plan is null)
             {
@@ -677,7 +712,7 @@ public static class ApiEndpoints
                         return Results.UnprocessableEntity(new { ok = false, error = "'block' requires a reason." });
                     var blockOutcome = await fleet.SetPlanBlockedAsync(id, req.Blocked.Value,
                         req.BlockedReason ?? req.Note, req.WaitingOn, by,
-                        string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId, req.Harness, req.Note);
+                        string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId, harness, req.Note);
                     if (!blockOutcome.Ok)
                         return Results.UnprocessableEntity(new { ok = false, error = blockOutcome.Error });
                     return Results.Accepted(null, new
@@ -696,7 +731,7 @@ public static class ApiEndpoints
                 if (facts.HasAny)
                 {
                     var outcomeResult = await fleet.RecordPlanOutcomeAsync(id, target.Code(), facts, by,
-                        string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId, req.Harness, req.Note);
+                        string.IsNullOrWhiteSpace(req.SessionId) ? null : req.SessionId, harness, req.Note);
                     if (!outcomeResult.Ok)
                         return Results.UnprocessableEntity(new { ok = false, error = outcomeResult.Error });
                     return Results.Accepted(null, new
@@ -710,7 +745,7 @@ public static class ApiEndpoints
                     return Results.UnprocessableEntity(new { ok = false,
                         error = $"no /plan command moves {from.Code()} to {target.Code()}" });
                 var routedId = await fleet.RoutePlanCommandAsync(claim, projection.Slug, command,
-                    req.Note, by, by, req.Harness, req.SessionId);
+                    req.Note, by, by, harness, req.SessionId);
                 return Results.Accepted(null, new
                 {
                     ok = true, routed = true, workerId = projection.WorkerId, commandId = routedId,
@@ -723,7 +758,7 @@ public static class ApiEndpoints
             {
                 var blockOutcome = await svc.SetBlockedAsync(plan, req.Blocked.Value,
                     req.BlockedReason ?? req.Note, req.WaitingOn, req.By ?? "andy",
-                    req.SessionId, req.Harness, req.Note);
+                    req.SessionId, harness, req.Note);
                 return blockOutcome.Ok
                     ? Results.Ok(new
                     {
@@ -740,7 +775,7 @@ public static class ApiEndpoints
             catch (ArgumentException) { return Results.BadRequest(new { error = $"unknown status '{req.Status}'" }); }
             var factsForTransition = OutcomeFactsOf(req);
             var outcome = await svc.ApplyManualTransitionAsync(plan, to, req.By ?? "andy", req.SessionId,
-                command: null, note: req.Note, harness: req.Harness,
+                command: null, note: req.Note, harness: harness,
                 outcome: factsForTransition.HasAny ? factsForTransition : null);
             return outcome.Ok
                 ? Results.Ok(new
@@ -760,8 +795,13 @@ public static class ApiEndpoints
         // command queues downward instead — the spoke's engine owns the files, the hub is the
         // lens. Same vocabulary, same attribution, applied where the files live.
         app.MapPost("/plans/{id}/commands", async (string id, PlanCommandRequest req, IPlanStore store,
-            IRepositoryStore repos, PlanService svc, IWorkerStore workers, CommandQueueService queue) =>
+            IRepositoryStore repos, PlanService svc, IWorkerStore workers, CommandQueueService queue,
+            Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
         {
+            // Server-resolved harness (report-evidence): cookie -> human, bearer -> identity
+            // harness/username, loopback -> local (or the session provider when a session is
+            // named). Carried in routed payloads so the spoke applies the hub-resolved value.
+            var harness = CallerHarness.FromPrincipal(accessor.HttpContext?.GetPrincipal());
             var plan = await store.GetAsync(id);
             // Lens routing (part 4): a spoke-projected plan is not in the hub store — resolve
             // it through the projection and route the command to the owning spoke, with the
@@ -780,7 +820,8 @@ public static class ApiEndpoints
                     {
                         prompt = spokePrompt, repoName = spokeRepoName, slug = projection.Slug, actor = req.By ?? "andy",
                         actorType = req.By == "openclaw" ? "openclaw" : "andy",
-                        note = string.IsNullOrWhiteSpace(req.Note) ? null : req.Note
+                        note = string.IsNullOrWhiteSpace(req.Note) ? null : req.Note,
+                        harness
                     }, Dtos.Json));
                 return Results.Accepted(null, new { ok = true, routed = true,
                     workerId = projection.WorkerId, commandId });
@@ -803,14 +844,15 @@ public static class ApiEndpoints
                         new
                         {
                             prompt, repoName, slug = plan.Slug, actor = req.By ?? "andy", actorType,
-                            note = string.IsNullOrWhiteSpace(req.Note) ? null : req.Note
+                            note = string.IsNullOrWhiteSpace(req.Note) ? null : req.Note,
+                            harness
                         },
                         Dtos.Json));
                 return Results.Accepted(null, new { ok = true, routed = true, workerId = ownerId, commandId });
             }
             var actor = req.By == "openclaw"
-                ? new Infrastructure.Services.TransitionActor("openclaw", "ui")
-                : Infrastructure.Services.TransitionActor.Human("ui");
+                ? new Infrastructure.Services.TransitionActor("openclaw", "ui", harness)
+                : Infrastructure.Services.TransitionActor.Human("ui", harness);
             var outcome = await svc.ApplyCommandAsync(plan, parsed, actor, note: req.Note);
             return outcome.Ok
                 ? Results.Ok(new { ok = true, status = outcome.Plan!.Status, blocked = outcome.Plan.IsBlockedBool, warnings = outcome.Warnings })
@@ -901,31 +943,29 @@ public static class ApiEndpoints
     public record UpdateContentRequest(string? Markdown);
     public record PatchPlanRequest(long? Priority, string? SessionId);
     public record PatchStatusRequest(string? Status, string? SessionId, string? By, string? Note, bool? Blocked,
-        string? BlockedReason = null, string? WaitingOn = null, string? Harness = null,
+        string? BlockedReason = null, string? WaitingOn = null,
         string? VerifiedBy = null, DateTimeOffset? VerifiedAt = null, string? LandedSha = null,
         string? DeployedSha = null, string? DeployRunId = null, DateTimeOffset? DoneAt = null);
     public record MetadataRequest(string? Title = null, string? Summary = null, string? UserImpact = null,
         string? Origin = null, string? WaitingOn = null, IReadOnlyList<string>? DependsOn = null,
         IReadOnlyList<string>? Supersedes = null, IReadOnlyList<string>? SupersededBy = null,
-        string? SessionId = null, string? By = null, string? Harness = null, string? Note = null);
+        string? SessionId = null, string? By = null, string? Note = null);
     public record OutcomeRequest(string? Status = null, string? VerifiedBy = null,
         DateTimeOffset? VerifiedAt = null, string? LandedSha = null, string? DeployedSha = null,
         string? DeployRunId = null, DateTimeOffset? DoneAt = null, string? SessionId = null,
-        string? By = null, string? Harness = null, string? Note = null);
+        string? By = null, string? Note = null);
     public record CloseArchivedRequest(string? ArchivedPath, string? SessionId, string? By, string? Note,
-        string? Harness = null, string? VerifiedBy = null, DateTimeOffset? VerifiedAt = null,
+        string? VerifiedBy = null, DateTimeOffset? VerifiedAt = null,
         string? LandedSha = null, string? DeployedSha = null, string? DeployRunId = null,
         DateTimeOffset? DoneAt = null);
-    public record RestorePlanRequest(string? Status, string? SessionId, string? By, string? Note,
-        string? Harness = null);
+    public record RestorePlanRequest(string? Status, string? SessionId, string? By, string? Note);
     public record RetireDuplicateRequest(string? CanonicalPlanId, string? SessionId, string? By, string? Note);
     public record PlanCommandRequest(string? Command, string? Note, string? By);
     public record MessageRequest(string Body, string? By);
     public record ClaimPlanRequest(string? Holder, string? SessionId, string? Worktree, string? Branch,
-        string? Note, string? By, string? Harness = null);
-    public record ReleasePlanRequest(string? SessionId, string? Note, string? By, string? Harness = null);
-    public record WriteScopeRequest(IReadOnlyList<string>? WriteScope, string? SessionId, string? By,
-        string? Harness = null);
+        string? Note, string? By);
+    public record ReleasePlanRequest(string? SessionId, string? Note, string? By);
+    public record WriteScopeRequest(IReadOnlyList<string>? WriteScope, string? SessionId, string? By);
 
     public record DependencyRequest(string? RequiresPlanId);
 
@@ -940,6 +980,8 @@ public static class ApiEndpoints
         blocked = p.IsBlocked, blockedReason = p.BlockedReason, waitingOn = p.WaitingOn,
         landedSha = p.LandedSha, deployedSha = p.DeployedSha, deployRunId = p.DeployRunId,
         verifiedBy = p.VerifiedBy, verifiedAt = p.VerifiedAt, doneAt = p.DoneAt,
+        factsBackfilled = p.FactsBackfilled,
+        evidenceGaps = GapsJson(p.EvidenceGaps), hasEvidenceGap = p.HasEvidenceGap,
         dependsOn = LinksOf(p.DependsOn), unblocks = LinksOf(p.Unblocks),
         supersedes = LinksOf(p.Supersedes), supersededBy = LinksOf(p.SupersededBy),
         session = p.SessionExternalId, implementedBy = p.ImplementedBySessionId,
@@ -966,7 +1008,31 @@ public static class ApiEndpoints
         Title: string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title!, Summary: p.Summary ?? "",
         UserImpact: p.UserImpact ?? "", Origin: p.Origin ?? "", WaitingOn: p.WaitingOn,
         LandedSha: p.LandedSha, DeployedSha: p.DeployedSha, DeployRunId: p.DeployRunId,
-        VerifiedBy: p.VerifiedBy, VerifiedAt: p.Verified, DoneAt: p.Done);
+        VerifiedBy: p.VerifiedBy, VerifiedAt: p.Verified, DoneAt: p.Done,
+        FactsBackfilled: p.FactsBackfilledBool);
+
+    private static IReadOnlyList<object> GapsJson(IReadOnlyList<PlanEvidenceGapView>? gaps) =>
+        (gaps ?? Array.Empty<PlanEvidenceGapView>()).Select(g => (object)new
+        {
+            kind = g.Kind, reason = g.Reason, detail = g.Detail, recordedAt = g.RecordedAt,
+            recordedBy = g.RecordedBy, actorHarness = g.ActorHarness
+        }).ToList();
+
+    private static IReadOnlyList<object> ProjectedGaps(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return Array.Empty<object>();
+        try
+        {
+            var views = JsonSerializer.Deserialize<List<PlanEvidenceGapView>>(json, Dtos.Json);
+            return GapsJson(views);
+        }
+        catch (JsonException ex)
+        {
+            Serilog.Log.Warning(ex,
+                "overview: projected evidence_gaps JSON is unreadable; showing no gaps for that plan");
+            return Array.Empty<object>();
+        }
+    }
 
     private static PlanOutcomeFacts OutcomeFactsOf(PatchStatusRequest req) => new()
     {

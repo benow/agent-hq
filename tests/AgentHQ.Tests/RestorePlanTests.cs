@@ -102,7 +102,7 @@ public class RestorePlanTests(RestorePlanFixture app) : IClassFixture<RestorePla
         Assert.Equal("verified", row.GetProperty("toStatus").GetString());
         Assert.Equal("restore-actor", row.GetProperty("actorType").GetString());
         Assert.Equal("restore-sess", row.GetProperty("actorSessionId").GetString());
-        Assert.Equal("dsh", row.GetProperty("actorHarness").GetString());
+        Assert.Equal("local", row.GetProperty("actorHarness").GetString()); // client-supplied harness ignored
         Assert.Equal("code landed in 8d8efe593; proof passed", row.GetProperty("note").GetString());
 
         var evt = (await app.EventsSinceAsync(seq))
@@ -114,7 +114,7 @@ public class RestorePlanTests(RestorePlanFixture app) : IClassFixture<RestorePla
         Assert.Equal("verified", p.GetProperty("toStatus").GetString());
         Assert.Equal("restore-actor", p.GetProperty("actorType").GetString());
         Assert.Equal("restore-sess", p.GetProperty("actorSessionId").GetString());
-        Assert.Equal("dsh", p.GetProperty("actorHarness").GetString());
+        Assert.Equal("local", p.GetProperty("actorHarness").GetString());
         Assert.Equal("code landed in 8d8efe593; proof passed", p.GetProperty("note").GetString());
 
         // The restored verified row closes through the normal lifecycle, not restore.
@@ -218,7 +218,7 @@ public class RestorePlanTests(RestorePlanFixture app) : IClassFixture<RestorePla
         Assert.Equal("mcp-actor", row.GetProperty("actorType").GetString());
         Assert.Equal("mcp-sess", row.GetProperty("actorSessionId").GetString());
         Assert.Equal("landed + verified proof", row.GetProperty("note").GetString());
-        Assert.Equal("dsh", row.GetProperty("actorHarness").GetString());
+        Assert.Equal("local", row.GetProperty("actorHarness").GetString()); // client-supplied harness ignored
 
         // Restore is not reusable as a general transition once the row is active again.
         using var again = Json(await client.CallToolAsync("restore_plan", new Dictionary<string, object?>
@@ -323,7 +323,7 @@ public class RestorePlanTests(RestorePlanFixture app) : IClassFixture<RestorePla
             Assert.Equal("landed 8d8efe593; proof passed", p.GetProperty("note").GetString());
             Assert.Equal("spoke-restore-actor", p.GetProperty("actorType").GetString());
             Assert.Equal("spoke-restore-sess", p.GetProperty("sessionId").GetString());
-            Assert.Equal("dsh", p.GetProperty("harness").GetString());
+            Assert.Equal("local", p.GetProperty("harness").GetString()); // server-resolved loopback harness
         }
 
         // A disallowed target on the abandoned projection is refused before any command queues.

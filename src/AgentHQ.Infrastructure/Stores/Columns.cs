@@ -31,7 +31,7 @@ internal static class Columns
         title AS Title, summary AS Summary, user_impact AS UserImpact, origin AS Origin,
         waiting_on AS WaitingOn, landed_sha AS LandedSha, deployed_sha AS DeployedSha,
         deploy_run_id AS DeployRunId, verified_by AS VerifiedBy, verified_at AS VerifiedAt,
-        done_at AS DoneAt
+        done_at AS DoneAt, facts_backfilled AS FactsBackfilled
         """;
 
     public const string History = """
@@ -73,7 +73,8 @@ internal static class Columns
             .Select(p => prefix + p));
 
     public const string Identity = """
-        id AS Id, username AS Username, role AS Role, password_hash AS PasswordHash, created_at AS CreatedAt
+        id AS Id, username AS Username, role AS Role, password_hash AS PasswordHash,
+        harness AS Harness, created_at AS CreatedAt
         """;
 
     public const string AuthToken = """
@@ -108,8 +109,15 @@ internal static class Columns
         title AS Title, summary AS Summary, user_impact AS UserImpact, origin AS Origin,
         waiting_on AS WaitingOn, landed_sha AS LandedSha, deployed_sha AS DeployedSha,
         deploy_run_id AS DeployRunId, verified_by AS VerifiedBy, verified_at AS VerifiedAt,
-        done_at AS DoneAt, depends_on AS DependsOn, unblocks AS Unblocks,
-        supersedes AS Supersedes, superseded_by AS SupersededBy
+        done_at AS DoneAt, facts_backfilled AS FactsBackfilled,
+        depends_on AS DependsOn, unblocks AS Unblocks,
+        supersedes AS Supersedes, superseded_by AS SupersededBy,
+        evidence_gaps AS EvidenceGaps
+        """;
+
+    public const string EvidenceGap = """
+        plan_id AS PlanId, kind AS Kind, reason AS Reason, detail AS Detail,
+        recorded_at AS RecordedAt, recorded_by AS RecordedBy, actor_harness AS ActorHarness
         """;
 
     public const string WorkerHistory = """

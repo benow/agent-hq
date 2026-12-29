@@ -38,10 +38,18 @@ public sealed class AuthMiddleware
         var method = ctx.Request.Method;
 
         // Loopback is the trusted perimeter: no credentials, full access (hook, local curl,
-        // test host). A null remote is the in-process test server — same trust.
+        // test host). A null remote is the in-process test server — same trust. A token
+        // presented on loopback still resolves its identity so a local client stamps its
+        // identity harness (cookie -> human, bearer -> identity harness/username) instead of
+        // the loopback default 'local'; an invalid token falls back to the loopback admin
+        // (never a 401 on the trusted perimeter) and is logged at Debug.
         if (remote is null || System.Net.IPAddress.IsLoopback(remote))
         {
-            ctx.Items[AgentHqPrincipalExtensions.ItemsKey] = AgentHqPrincipal.LoopbackAdmin;
+            var loopbackIdentity = await ResolveTokenAsync(ctx, path, source, denyOnFailure: false);
+            ctx.Items[AgentHqPrincipalExtensions.ItemsKey] =
+                loopbackIdentity is null
+                    ? AgentHqPrincipal.LoopbackAdmin
+                    : loopbackIdentity with { FromLoopback = true };
             await _next(ctx);
             return;
         }
@@ -66,7 +74,7 @@ public sealed class AuthMiddleware
                 await _next(ctx);
                 return;
             }
-            var edgePrincipal = await ResolveTokenAsync(ctx, path, source);
+            var edgePrincipal = await ResolveTokenAsync(ctx, path, source, denyOnFailure: true);
             if (edgePrincipal is null)
             {
                 ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -147,25 +155,39 @@ public sealed class AuthMiddleware
     }
 
     /// <summary>Bearer header first, then the browser cookie. Returns null when neither
-    /// carries a token that resolves to an unrevoked identity.</summary>
-    private async Task<AgentHqPrincipal?> ResolveTokenAsync(HttpContext ctx, string path, string? source)
+    /// carries a token that resolves to an unrevoked identity. The credential kind decides
+    /// the server-resolved actor harness: cookie -> human, bearer -> identity harness or
+    /// username (report-evidence).</summary>
+    private async Task<AgentHqPrincipal?> ResolveTokenAsync(HttpContext ctx, string path, string? source,
+        bool denyOnFailure = true)
     {
         string? raw = null;
+        var kind = CredentialKinds.Bearer;
         var auth = ctx.Request.Headers.Authorization.ToString();
         if (auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
             raw = auth["Bearer ".Length..].Trim();
         if (string.IsNullOrEmpty(raw))
+        {
             raw = ctx.Request.Cookies[CookieName];
+            kind = CredentialKinds.Cookie;
+        }
         if (string.IsNullOrEmpty(raw)) return null;
 
         var resolved = await _identities.AuthenticateAsync(raw);
         if (resolved is null)
         {
-            await _identities.DenyAsync("unknown or revoked token", path, source);
+            if (denyOnFailure)
+                await _identities.DenyAsync("unknown or revoked token", path, source);
+            else
+                Log.Debug("[auth] loopback request presented an unknown/revoked token; using loopback admin");
             return null;
         }
-        return new AgentHqPrincipal(resolved.Value.Identity.Username, resolved.Value.Identity.Role,
-            resolved.Value.Token.Id, FromLoopback: false);
+        var identity = resolved.Value.Identity;
+        var harness = kind == CredentialKinds.Cookie
+            ? AgentHQ.Core.Plans.PlanHarness.Human
+            : AgentHQ.Core.Plans.PlanHarness.FromIdentity(identity.Harness, identity.Username);
+        return new AgentHqPrincipal(identity.Username, identity.Role, resolved.Value.Token.Id,
+            FromLoopback: false, kind, harness);
     }
 
     private static async Task WriteErrorAsync(HttpContext ctx, string error)

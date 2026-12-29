@@ -2,6 +2,7 @@ using System.Text.Json;
 using AgentHQ.Client;
 using AgentHQ.Core.Events;
 using AgentHQ.Infrastructure.Events;
+using AgentHQ.Infrastructure.Services;
 using AgentHQ.Infrastructure.Stores;
 using AgentHQ.Models;
 
@@ -26,6 +27,13 @@ public sealed class SpokeSnapshotBuilder(IPlanStore plans, ISessionStore session
     {
         var repoRows = await repos.ListAsync();
         var planRows = await plans.ListAsync();
+        var gapsByPlan = (await plans.EvidenceGapsAsync())
+            .GroupBy(g => g.PlanId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key,
+                g => JsonSerializer.Serialize(g.Select(r => new PlanEvidenceGapView(
+                    r.Kind, r.Reason, r.Detail, r.Recorded, r.RecordedBy, r.ActorHarness)).ToList(),
+                    Dtos.Json),
+                StringComparer.Ordinal);
         var planElements = new List<SnapshotPlan>();
         foreach (var p in planRows)
         {
@@ -43,11 +51,12 @@ public sealed class SpokeSnapshotBuilder(IPlanStore plans, ISessionStore session
                 Summary = p.Summary, UserImpact = p.UserImpact, Origin = p.Origin,
                 WaitingOn = p.WaitingOn, LandedSha = p.LandedSha, DeployedSha = p.DeployedSha,
                 DeployRunId = p.DeployRunId, VerifiedBy = p.VerifiedBy, VerifiedAt = p.VerifiedAt,
-                DoneAt = p.DoneAt,
+                DoneAt = p.DoneAt, FactsBackfilled = p.FactsBackfilled,
                 DependsOn = SerializeLinks(await plans.DependenciesAsync(p.Id)),
                 Unblocks = SerializeLinks(await plans.DependentsAsync(p.Id)),
                 Supersedes = SerializeLinks(await plans.SupersessionsAsync(p.Id)),
-                SupersededBy = SerializeLinks(await plans.SupersededByAsync(p.Id))
+                SupersededBy = SerializeLinks(await plans.SupersededByAsync(p.Id)),
+                EvidenceGaps = gapsByPlan.GetValueOrDefault(p.Id)
             };
             planElements.Add(new SnapshotPlan(
                 JsonSerializer.SerializeToElement(w, Dtos.Json), readFile(p.FilePath) ?? ""));

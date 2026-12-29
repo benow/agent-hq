@@ -54,7 +54,7 @@ The connection carries no per-client state; if it drops, reconnect with the last
 | `plan.bulk_status_changed` | Bulk/reconcile/archive-sweep status corrections (ledger reconcile, `close_archived_plan`) — housekeeping, never a fake `plan.status_changed` | same shape as `plan.status_changed` plus `bulk: true` |
 | `plan.metadata_changed` | An explicit metadata write (`set_plan_metadata`, `PATCH /plans/{id}/metadata`) | `planId`, `slug`, `changed`, `title`, `summary`, `userImpact`, `origin`, `waitingOn`, `actor`, `actorHarness`, `note`, `warnings` |
 | `plan.superseded` | A supersession relation was recorded (`supersedes` / `supersededBy`) — housekeeping | `planId` (the superseded plan), `slug`, `supersededBy {id, slug}`, `actor`, `actorHarness`, `note`, `bulk: true` |
-| `plan.outcome_recorded` | Done-state facts recorded without a status move | `planId`, `slug`, `status`, `landedSha`, `deployedSha`, `deployRunId`, `verifiedBy`, `verifiedAt`, `doneAt`, `actor`, `actorHarness`, `note` |
+| `plan.outcome_recorded` | Done-state facts recorded without a status move | `planId`, `slug`, `status`, `landedSha`, `deployedSha`, `deployRunId`, `verifiedBy`, `verifiedAt`, `doneAt`, `actor`, `actorHarness`, `note`, `backfill` (true when recorded on an already-done plan), `factsBackfilled` |
 | `plan.file_changed` | A registration was re-pointed at another plan file (manual re-point, archive move, or `reconcile-plans`) | `planId`, `slug`, `from`, `to`, `actor` (`"reconcile"` for reconcile re-points) |
 | `plan.reconciled` | `reconcile-plans --apply` changed a plan's priority from `docs/outstanding-work` | `planId`, `slug`, `repositoryId`, `priority`, `previousPriority`, `matchedOutstanding`, `reason` |
 | `plan.blocked` | The blocked flag is set | `seq`, `at`, `type`, `planId`, `slug`, `fromStatus`, `toStatus`, `actor`, `actorType`, `actorSessionId`, `actorHarness`, `note`, `reason`, `status`, `blockedReason`, `waitingOn` |
@@ -69,8 +69,8 @@ The connection carries no per-client state; if it drops, reconnect with the last
 | `build.problem` | A build-system problem opened or repeated | `fingerprint`, `title`, `detail` |
 
 The ledger reconciliation CLI is a fourth actor type: `reconcile` appears as `actorType` (and
-as `actor` when there is no session) on `plan.bulk_status_changed` / `plan.file_changed`
-events it emits, with `command = "/plan abandon"` for duplicate and stale-row abandons and
+as `actor` when there is no session) with `actorHarness: "local"` on `plan.bulk_status_changed` /
+`plan.file_changed` events it emits, with `command = "/plan abandon"` for duplicate and stale-row abandons and
 `command = "reconcile"` for mark-done corrections; `plan.reconciled` carries the priority
 change reason, for example `"outstanding-work P1=200: epg/matcher-p3-p5"` or
 `"no open outstanding-work match"`. See [Ledger reconciliation](plan-lifecycle.md#ledger-reconciliation).
@@ -80,11 +80,17 @@ change reason, for example `"outstanding-work P1=200: epg/matcher-p3-p5"` or
 Every event payload is enriched at append with `seq`, `at` and `type` (the same values as the
 event row / SSE frame), so an event extracted from the stream is self-describing. Status
 transition, blocked/unblocked, metadata, outcome and claim/release events carry
-`actorHarness` — an explicit value passed by the write tool (`dsh`, `cursor`, `glm`, `grok`, …)
-or `unknown` when omitted; the hub never guesses it from a session UUID. Notes are stored as
-one line (whitespace collapsed). Bulk/reconcile/archive and supersession work uses the distinct
+`actorHarness`, resolved server-side from the authenticated caller: cookie session → `human`,
+bearer token → the identity's harness else its username, loopback hook-feed session → the
+mirrored session's provider (`zcode`), loopback with no session → `local`. A client-supplied
+`harness` is ignored; new writes never store `unknown` (it survives only on legacy rows), and
+the hub never guesses a harness from a session UUID. Notes are stored as one line (whitespace
+collapsed). Bulk/reconcile/archive and supersession work uses the distinct
 housekeeping event types above (`plan.bulk_status_changed`, `plan.superseded`, `plan.reconciled`);
-`get_daily_digest` marks those items `housekeeping: true`. The activity feed's `describe()`
+`get_daily_digest` marks those items `housekeeping: true`. The digest item also carries
+`factsBackfilled`, `evidenceGaps`/`hasEvidenceGap`, and `transition.backfill` (true only for
+`plan.outcome_recorded` on an already-done plan); `plan_evidence_gaps` rows are recorded at the
+done transition and read from the plan/digest queries, not appended as events. The activity feed's `describe()`
 renders them with a `[housekeeping]` prefix.
 
 Two distinctions are easy to miss:

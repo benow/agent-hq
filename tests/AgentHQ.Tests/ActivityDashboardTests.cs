@@ -413,6 +413,8 @@ public class ActivityDashboardTests(DashboardApp app) : IClassFixture<DashboardA
 {
     private const string PlanMd = """
         # Plan
+        User impact: dashboard test impact
+        Origin: dashboard test
 
         ## Goal
         dashboard test

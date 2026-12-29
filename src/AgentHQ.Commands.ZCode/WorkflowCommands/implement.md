@@ -1,4 +1,4 @@
-<!-- agent-hq v4 -->
+<!-- agent-hq v5 -->
 ---
 name: plan:implement
 description: Implement the plan — all code work in its worktree, self-verify, claim completion with evidence

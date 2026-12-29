@@ -428,6 +428,10 @@ public static class AgentHqHost
         var plans = app.Services.GetRequiredService<PlanService>();
         var sessionStore = app.Services.GetRequiredService<ISessionStore>();
         plans.UseSessions(sessionStore.GetAsync);
+        // report-evidence: done-time evidence-gap detection consults linked write-ups so a plan
+        // with recorded completion evidence never gets a writeup-missing gap.
+        var writeupLookup = app.Services.GetRequiredService<FeatureWriteupService>();
+        plans.UseWriteupLinkLookup(async planId => (await writeupLookup.ListByPlanAsync(planId)).Count > 0);
         var repos = app.Services.GetRequiredService<IRepositoryStore>();
         var hub = app.Services.GetRequiredService<SseHub>();
         var events = app.Services.GetRequiredService<IEventStore>();

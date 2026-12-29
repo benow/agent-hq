@@ -35,14 +35,24 @@ principals; revisited if exposure widens beyond the external MCP point.
 
 Loopback requests carry full trust regardless of identities.
 
+**Actor harness (server-side).** Every write resolves its `actorHarness` from the caller, never
+from a request field: cookie session → `human`; bearer token → the identity's `harness` if set,
+else its username; loopback hook-feed session → the mirrored session's provider (`zcode`);
+loopback with no session → `local`. A `harness` property sent in a REST/MCP request is ignored
+(accepted for backward compatibility); new writes never store `unknown`, which survives only on
+legacy rows. An identity's harness is read on each request, so changing it takes effect for
+existing tokens.
+
 ### `POST /auth/login`
 
 ```json
 {"username": "linda", "password": "…", "grant": "token"}
 ```
 
-- `grant: "token"` (default) → `{"ok":true,"token":"…","identity":{"username","role"}}` — for
-  API/MCP clients, spokes and CI. Send as `Authorization: Bearer <token>`.
+- `grant: "token"` (default) → `{"ok":true,"token":"…","identity":{"username","role","harness","resolvedHarness"}}` — for
+  API/MCP clients, spokes and CI. Send as `Authorization: Bearer <token>`. `harness` is the
+  identity's configured harness (empty when unset); `resolvedHarness` is what the server will
+  stamp on writes (`harness` else the username).
 - `grant: "cookie"` → `Set-Cookie: agent_hq_token=…; HttpOnly; SameSite=Lax` and no token in the
   body — for the browser; the EventSource SSE reconnect keeps working, and there are no
   query-string tokens (they leak into logs).
@@ -58,9 +68,13 @@ Revokes the presented credential (cookie or bearer). `422` on loopback (no token
 
 ### Identity management (admin only)
 
-- `GET /auth/identities` — list.
-- `POST /auth/identities` `{"username","password","role"}` → `201`; `422` on a taken username or
-  an unknown role.
+- `GET /auth/identities` — list; each row carries `harness` (`""` when unset).
+- `POST /auth/identities` `{"username","password","role","harness"}` → `201`; `422` on a taken
+  username, an unknown role, or an invalid harness (trimmed/lowercased, ≤ 40 chars; `""` or
+  `"unknown"` clears it to unset).
+- `PATCH /auth/identities/{username}` `{"harness": "dsh"}` — set/clear the identity's harness
+  (`""` clears; `404` unknown identity; `422` missing/invalid harness); returns
+  `{ok, id, username, role, harness}` and audits `harness_updated`.
 - `DELETE /auth/identities/{username}` — deletes the identity and its tokens (audit rows kept).
 - `POST /auth/identities/{username}/revoke-tokens` — revoke every live token of one identity.
 - `POST /auth/tokens/{id}/revoke` — revoke one token (`404` unknown).
@@ -107,7 +121,8 @@ worker-agent integration; the service is healthy in all three cases. Health also
 ### `GET /overview`
 
 One-call operational picture: `repositories`, `plans` grouped by status (rows carry `title`,
-`summary`, `userImpact`, `origin`, `waitingOn`, `blockedReason`, done-state facts), `blocked`
+`summary`, `userImpact`, `origin`, `waitingOn`, `blockedReason`, done-state facts,
+`factsBackfilled`, `evidenceGaps`/`hasEvidenceGap`), `blocked`
 (with `blockedReason`/`waitingOn`), a `waitingOn` count summary (`andy`/`agent`/`external`),
 `verificationQueue`, `recentSessions`, `lastEventSeq`. `recentSessions` is the
 sessions registry: hub and spoke sessions merged into one recency-ordered list capped at
@@ -236,7 +251,8 @@ Hub-local plans and spoke plan projections are merged into one list (spoke rows 
 `worker` and their `repositoryId` is the spoke's repository id). Rows: `id`, `slug`, `name`,
 `title`, `summary`, `userImpact`, `origin`, `waitingOn`, `description`, `status`, `priority`,
 `blocked`, `blockedReason`, done-state facts (`landedSha`, `deployedSha`, `deployRunId`,
-`verifiedBy`, `verifiedAt`, `doneAt`), relationships (`dependsOn`, `unblocks`, `supersedes`,
+`verifiedBy`, `verifiedAt`, `doneAt`, `factsBackfilled`), `evidenceGaps`/`hasEvidenceGap`,
+relationships (`dependsOn`, `unblocks`, `supersedes`,
 `supersededBy` as `{id, slug, status}`), `session`, `implementedBy`,
 `progress {checkedCount, total}`, `version`, `updated`, `repositoryId`, `worker`.
 Ordered by priority desc, then last update desc.
@@ -244,7 +260,9 @@ Ordered by priority desc, then last update desc.
 ### `GET /plans/{id}`
 
 Metadata (including `description`, `title`, `summary`, `userImpact`, `origin`, `waitingOn`,
-blocked fields, done-state facts and relationship lists, with `dependencies` kept as a
+blocked fields, done-state facts and `factsBackfilled`, evidence gaps
+(`evidenceGaps`: `{kind, reason, detail, recordedAt, recordedBy, actorHarness}` and
+`hasEvidenceGap`), and relationship lists, with `dependencies` kept as a
 compatibility alias of `dependsOn` — both carry the same `{id, slug, status}` list) plus
 `history` — one row per transition: `fromStatus`, `toStatus`, `actorType`, `actorSessionId`,
 `actorHarness`, `command`, `gitHead`, `note`, `separationOfDutiesWarning`, `at` — and
@@ -293,12 +311,15 @@ including `verified` is refused, so a verified plan closes through `update_plan_
 (`landedSha`, `deployedSha`, `deployRunId`, `verifiedBy`, `verifiedAt`, `doneAt`) are
 persisted on the `done` transition with the same semantics as `PATCH /plans/{id}/status` /
 `POST /plans/{id}/outcome`: omitted is not inferred, `doneAt` defaults to now on entering
-done; optional `harness` records the actor harness (omitted = `unknown`). `archivedPath` may be
+done. Entering `done` requires non-empty `userImpact` and `origin` in the **archived** file's
+header (or via `set_plan_metadata`); `422` otherwise, naming the missing field(s), and nothing is
+re-pointed. The actor harness is resolved server-side (a request `harness` is ignored, accepted
+for backward compatibility). `archivedPath` may be
 empty (discover `done/<basename>`, then a unique `archive/` match), repository-relative, or
 plans-relative. `422` when the live file is still present, the row is active work or
 abandoned, the archive copy is missing or ambiguous, or another plan already holds the
 target path. A spoke-projected plan returns `202` with `{routed: true, workerId, commandId}`
-(the facts and harness ride the routed close command). This is the same service as MCP
+(the facts and the hub-resolved harness ride the routed close command). This is the same service as MCP
 `close_archived_plan`. `PATCH /plans/{id}/status` still cannot jump `submitted → done`.
 
 ### `POST /plans/{id}/restore`
@@ -313,11 +334,12 @@ can be restored, and only to `refining`, `in_review`, `implementing`, `implement
 `verifying`, `fixing`, `verified` or `deferred` — `done` and `submitted` are refused (a
 verified plan closes through the normal `done` path; a restore never erases progress).
 `by` is the actor (the authenticated identity or `"andy"` on the browser path) and `note` is
-the required reason; `sessionId` and `harness` are optional. The move is recorded as history
+the required reason; `sessionId` is optional and the actor harness is resolved server-side
+(a request `harness` is ignored). The move is recorded as history
 and a `plan.status_changed` event with command `restore_plan`, not as a `/plan` transition.
 `422` for a non-abandoned row, a disallowed target, or a missing reason; `400` for an unknown
 status. A spoke-projected plan returns `202` with `{routed: true, workerId, commandId}`
-(the target, actor, reason and harness ride the routed restore command) and applies on the
+(the target, actor, reason and hub-resolved harness ride the routed restore command) and applies on the
 next projection refresh. This is the same service as MCP `restore_plan`.
 
 ### `POST /plans/{id}/retire-duplicate`
@@ -362,7 +384,11 @@ Records supplied done-state facts; a non-empty `status` applies the manual trans
 (same state machine). `status` omitted/empty records facts on an already verified/done plan.
 Facts are never inferred (except `doneAt`, which defaults to now when a plan enters `done` or a
 done plan has none); done facts apply only to `done`; leaving a terminal status clears the
-terminal-only facts. Spoke-projected plans route to the owning spoke.
+terminal-only facts. Entering `done` runs the done gate (`userImpact` + `origin` required;
+`422` naming missing fields) and records evidence gaps; facts supplied with the transition are
+native, while facts recorded on an already-done plan are a backfill (`backfill: true` on the
+event, `factsBackfilled` on the plan). The actor harness is resolved server-side. Spoke-projected
+plans route to the owning spoke.
 
 ### `PATCH /plans/{id}/status`
 
@@ -374,10 +400,13 @@ Two distinct uses on one route:
 ```
 
 Manual lifecycle transition. Enforces the same state machine as `/plan` commands; the history row
-records the equivalent command (for example `PATCH:/verify`) and the explicit `harness`
-(omitted = `unknown`). Optional outcome facts (`verifiedBy`/`verifiedAt` on `verified`;
+records the equivalent command (for example `PATCH:/verify`) and the server-resolved actor
+harness (cookie → `human`, bearer → identity harness/username, loopback → `local`; a request
+`harness` is ignored). Optional outcome facts (`verifiedBy`/`verifiedAt` on `verified`;
 `doneAt`/`landedSha`/`deployedSha`/`deployRunId` on `done`) are recorded only when supplied
-(`doneAt` defaults to now on entering `done`). `422` if the move is illegal.
+(`doneAt` defaults to now on entering `done`). Entering `done` requires non-empty `userImpact`
+and `origin` (`422` naming the missing field(s)) and records evidence gaps. `422` if the move is
+illegal.
 
 ```json
 {"blocked": true, "blockedReason": "waiting on credentials", "waitingOn": "andy",
@@ -529,8 +558,10 @@ one plan for its Evidence tab. `PATCH /api/feature-writeups/{id}/link` (same aut
 `feature_writeup_link`) links an existing write-up and/or sets `howToView` — empty/omitted `planId`
 keeps an existing link, `howToView=""` clears it, unknown plan `422`, missing id `404`. The MCP
 `get_daily_digest` report items carry the plan's linked write-ups inline (id, title, `howToView`,
-absolute `videoUrl` and `summaryUrl` built from `FeatureWriteupOptions.PublicOrigin` for published write-ups, null for unpublished step-by-step evidence); the REST
-write-up views keep their relative `videoUrl`. Full contract: [Feature summary](feature-summary.md).
+absolute `videoUrl` and `summaryUrl` built from `FeatureWriteupOptions.PublicOrigin` for published write-ups, null for unpublished step-by-step evidence), plus `factsBackfilled`,
+`evidenceGaps`/`hasEvidenceGap`, `transition.backfill`, and a top-level flattened `evidenceGaps`
+query list; the REST write-up views keep their relative `videoUrl`. Full contract:
+[Feature summary](feature-summary.md).
 
 ## Web UI
 

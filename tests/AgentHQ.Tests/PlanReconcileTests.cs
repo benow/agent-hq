@@ -840,7 +840,7 @@ public class PlanReconcileIntegrationTests
     {
         using var git = new ReconcileGitRepo();
         git.Write("docs/plans/dup.md", "# Dup\n");
-        git.Write("docs/plans/done/moved-plan.md", "# Moved plan\n\n## Steps\n- [x] one\n");
+        git.Write("docs/plans/done/moved-plan.md", "# Moved plan\nUser impact: moved work lands\nOrigin: reconcile test\n\n## Steps\n- [x] one\n");
         git.Write("docs/plans/done/epg-matcher-p3-p5.md", "# Epg\n");
         git.Write("docs/plans/done/to-move-target.md", "# To move\n");
         git.Write("docs/outstanding-work/epg/matcher-p3-p5.md",
@@ -1002,7 +1002,7 @@ public class PlanReconcileIntegrationTests
     {
         using var git = new ReconcileGitRepo();
         git.Write("docs/plans/live.md", "# Live\n");
-        git.Write("docs/plans/done/target.md", "# Target\n");
+        git.Write("docs/plans/done/target.md", "# Target\nUser impact: target work lands\nOrigin: reconcile test\n");
         git.Commit("init");
         git.SetOriginMain();
 
@@ -1081,7 +1081,7 @@ public class PlanReconcileIntegrationTests
     {
         using var git = new ReconcileGitRepo();
         git.Write("docs/plans/live.md", "# Live\n");
-        git.Write("docs/plans/done/moved-plan.md", "# Moved\n");
+        git.Write("docs/plans/done/moved-plan.md", "# Moved\nUser impact: moved work lands\nOrigin: reconcile test\n");
         git.Write("docs/outstanding-work/moved-plan.md",
             "---\nstatus: open\npriority: P0\nslug: moved-plan\n---\n");
         git.Commit("init");
@@ -1120,7 +1120,7 @@ public class PlanReconcileIntegrationTests
     {
         using var gitA = new ReconcileGitRepo();
         gitA.Write("docs/plans/alpha.md", "# Alpha\n");
-        gitA.Write("docs/plans/done/moved.md", "# Moved\n");
+        gitA.Write("docs/plans/done/moved.md", "# Moved\nUser impact: moved work lands\nOrigin: reconcile test\n");
         gitA.Write("docs/outstanding-work/moved.md",
             "---\nstatus: open\npriority: P2\nslug: moved\n---\n");
         gitA.Commit("init");
@@ -1216,7 +1216,7 @@ public class PlanReconcileIntegrationTests
         // still emits the moved row's mark-done + re-point, and the re-point refuses
         // deterministically (root or not) because the target is still owned by a non-abandoned row.
         using var gitC = new ReconcileGitRepo();
-        gitC.Write("docs/plans/done/chmod.md", "# Chmod\n");
+        gitC.Write("docs/plans/done/chmod.md", "# Chmod\nUser impact: chmod work lands\nOrigin: reconcile test\n");
         gitC.Commit("init");
         gitC.SetOriginMain();
         var repoC = await store.RegisterAsync(gitC.Root);

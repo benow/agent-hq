@@ -76,14 +76,17 @@ confident-wrongness risk the report exists to avoid.
   `ok:false` / 422-style error naming the missing field(s); a plan already done is never
   re-gated by facts-only outcome calls.
 - **Server-side harness (ask 2):** harness is a property of the authenticated caller, not
-  a request field. Add `harness` to `auth_identities` (SQLite + PG), admin-set at identity
+  a request field. Add `harness` to `identities` (SQLite + PG), admin-set at identity
   creation and adjustable with an admin endpoint; login/list expose it. Resolution
   server-side: cookie session → `human`; bearer token → identity harness, else the
   identity username (so new events are never `unknown`); loopback hook-feed session →
-  mirrored session provider (`zcode`); loopback with no session → `local`. The resolved
-  value rides routed spoke commands as a server-generated payload. Client-supplied
-  `harness` is removed from the documented MCP/REST contract (ignored if sent for
-  backward compatibility); stored legacy `unknown` rows are untouched.
+  mirrored session provider (`zcode`); loopback with no session → `local`. Loopback requests
+  presenting a valid bearer/cookie resolve that identity's harness too. The resolved value
+  rides routed spoke commands as a server-generated payload; the spoke re-resolves locally
+  when it applies a command. Client-supplied `harness` is removed from the documented
+  MCP/REST contract (the MCP optional `harness` stays as a deprecated, ignored argument for
+  SDK compatibility; REST request records dropped the property); stored legacy `unknown` rows
+  are untouched.
 - **Write-up refs (ask 3):** already in the digest; add/pin tests and carry it through the
   new fields (evidence gaps, backfill) without regressing it.
 - **Native done facts + backfill flag (ask 4):** keep facts on the transition that enters
@@ -94,26 +97,34 @@ confident-wrongness risk the report exists to avoid.
   backfilled facts.
 - **Evidence gaps (ask 5):** a first-class `plan_evidence_gaps` table (both dialects) with
   `plan_id`, `kind`, `reason`, `detail`, `recorded_at`, `recorded_by`, `actor_harness`.
-  At done time the hub deterministically detects: a Status Log `FEATURE_WRITEUP: sent skip
+  Detection scans only the `## Status Log` section (falling back to the whole document when
+  absent); the latest skip token wins; a `published` / `sent link=` evidence token or a linked
+  write-up suppresses gaps. At done time the hub deterministically detects: a Status Log `FEATURE_WRITEUP: sent skip
   reason=capture-unreachable` (or `skip reason=capture-unreachable`) → gap
   `writeup-capture-unreachable`; no linked write-up and no deliberate skip
   (`not-user-visible`, `tools-missing`) → gap `writeup-missing`. Detection is idempotent.
   Gaps are exposed on plan reads (`evidenceGaps`, `hasEvidenceGap`) and on
-  `get_daily_digest` items plus a top-level flattened `evidenceGaps` query result.
+  `get_daily_digest` items plus a top-level flattened `evidenceGaps` query result. Leaving
+  `done` clears those rows (reopened plans re-detect on their next done) and deleting a plan
+  deletes its gaps. The watcher's adoption of a file under `done/` (`AdoptUnregisteredFileAsync`
+  / `AdoptPlans`) is a projection bootstrap and is explicitly exempt from the gate and gap
+  detection. Replication beyond the plan's explicit list: `worker_plans` gains
+  `facts_backfilled` and `evidence_gaps` (JSON) so projected reads/overview show the same
+  evidence as the hub; `SpokeSnapshotBuilder` and both worker stores carry them.
 
 ## Steps
 
-- [ ] Add the Core done-readiness rule (userImpact + origin, engineering-only value) and the write-up evidence-gap parser for the Status Log tokens.
-- [ ] Add SQLite and PostgreSQL migrations for identity `harness`, `plans.facts_backfilled`, and `plan_evidence_gaps` (next numbers; never edit applied migrations).
-- [ ] Wire server-side harness resolution through auth (identity harness + admin setter, principal), REST/MCP boundaries, hook feed, and routed spoke commands; drop client-supplied harness authority.
-- [ ] Enforce the done gate on all transition-into-done paths, including reconcile, with document metadata applied first.
-- [ ] Record native done facts and flag post-done outcome facts as backfill on plan, event and digest.
-- [ ] Detect and store evidence gaps at done time; expose them on read_plan/list_plans/overview/digest.
-- [ ] Keep write-up refs in digest and extend digest items with evidenceGaps/backfill; update the MCP description.
-- [ ] Update `/plan:done` (and verify/pass) templates + docs so facts are passed natively and `capture-unreachable` is recorded as data.
-- [ ] Update feature docs and feature `AGENTS.md` files (api, mcp, events, plan-lifecycle, plan-workflow, auth surface).
-- [ ] Add unit/host tests for each gate, harness source, backfill flag, evidence gap and digest query; cover both dialects where store SQL differs; keep the E2E simulation green.
-- [ ] Full `scripts/test.sh` green, `node --check src/AgentHQ.Api/wwwroot/app.js`, and a clean rebuild check.
+- [x] Add the Core done-readiness rule (userImpact + origin, engineering-only value) and the write-up evidence-gap parser for the Status Log tokens.
+- [x] Add SQLite and PostgreSQL migrations for identity `harness`, `plans.facts_backfilled`, and `plan_evidence_gaps` (next numbers; never edit applied migrations).
+- [x] Wire server-side harness resolution through auth (identity harness + admin setter, principal), REST/MCP boundaries, hook feed, and routed spoke commands; drop client-supplied harness authority.
+- [x] Enforce the done gate on all transition-into-done paths, including reconcile, with document metadata applied first.
+- [x] Record native done facts and flag post-done outcome facts as backfill on plan, event and digest.
+- [x] Detect and store evidence gaps at done time; expose them on read_plan/list_plans/overview/digest.
+- [x] Keep write-up refs in digest and extend digest items with evidenceGaps/backfill; update the MCP description.
+- [x] Update `/plan:done` (and verify/pass) templates + docs so facts are passed natively and `capture-unreachable` is recorded as data.
+- [x] Update feature docs and feature `AGENTS.md` files (api, mcp, events, plan-lifecycle, plan-workflow, auth surface).
+- [x] Add unit/host tests for each gate, harness source, backfill flag, evidence gap and digest query; cover both dialects where store SQL differs; keep the E2E simulation green.
+- [x] Full `scripts/test.sh` green, `node --check src/AgentHQ.Api/wwwroot/app.js`, and a clean rebuild check.
 
 ## Verification Criteria
 
@@ -135,3 +146,19 @@ src/AgentHQ.Commands.ZCode; bump the command template version if the templates c
 - 2026-12-29 — registered by lead (`report-evidence`), high priority, depends on
   plan-report-metadata (done). Worktree `report-evidence`, branch `zcode/report-evidence`,
   based on `89491b1` (rebased onto origin/main before implementation).
+- 2026-12-29 — implemented on branch `zcode/report-evidence` (worktree
+  `/home/andy/.zcode/worktrees/agent-hq/report-evidence`, based on `e025d53`):
+  done gate on command/manual/close-archived/reconcile (archived file header applied,
+  unreadable/missing file falls back to stored metadata with a warning; adoption exempt);
+  server-resolved `actorHarness` (identities.harness migration, admin create/list/PATCH,
+  `CallerHarness` at every REST/MCP write boundary, hook-feed provider, loopback bearer,
+  routed payloads, client harness ignored; legacy `unknown` untouched); native done facts vs
+  `backfill`/`factsBackfilled`; first-class `plan_evidence_gaps` on SQLite + PG with
+  deterministic Status Log detection, idempotent upsert, delete/reopen clearing, hub/spoke
+  projection, `read_plan`/`list_plans`/`get_overview`/`get_daily_digest` item + top-level
+  `evidenceGaps`; digest write-up refs pinned; templates bumped to v5 (installer + workflow
+  sync versions); feature docs + AGENTS updated. New tests: `ReportEvidenceTests.cs` (18)
+  and `PostgresHubTests.ReportEvidence_RoundTrips_On_Postgres`; existing fixtures updated for
+  the required metadata and server harness. Verification: full `scripts/test.sh` —
+  543 passed, 4 skipped (live smoke), 0 failed; `dotnet build AgentHQ.slnx` clean;
+  `node --check src/AgentHQ.Api/wwwroot/app.js` ok. No push/merge/deploy/status changes.

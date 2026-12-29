@@ -7,7 +7,7 @@ namespace AgentHQ.Infrastructure.Services;
 public sealed record DailyDigestTransition(
     string Type, string? FromStatus, string? ToStatus, DateTimeOffset At, long Seq,
     string Actor, string? ActorType, string ActorHarness, string? Note, string? Command,
-    bool Housekeeping);
+    bool Housekeeping, bool Backfill = false);
 
 public sealed record DailyDigestWriteup(
     string Id, string Title, string? HowToView, string? VideoUrl, string? SummaryUrl,
@@ -16,8 +16,13 @@ public sealed record DailyDigestWriteup(
 public sealed record DailyDigestItem(PlanView? Plan, string PlanId, string Slug,
     DailyDigestTransition Transition, IReadOnlyList<DailyDigestWriteup> Writeups);
 
+/// <summary>One evidence gap in the digest's flattened query list (report-evidence): the
+/// plan it belongs to plus the gap itself.</summary>
+public sealed record DailyDigestEvidenceGap(string PlanId, string Slug, PlanEvidenceGapView Gap);
+
 public sealed record DailyDigestResult(DateTimeOffset Since, DateTimeOffset Until,
-    IReadOnlyList<DailyDigestItem> Items);
+    IReadOnlyList<DailyDigestItem> Items,
+    IReadOnlyList<DailyDigestEvidenceGap> EvidenceGaps);
 
 /// <summary>
 /// Read-only report feed (plan-report-metadata R7): the plans that changed status in the
@@ -64,7 +69,8 @@ public sealed class DailyDigestService
         var events = await _events.ReadRangeAsync(since.ToUnixTimeMilliseconds(),
             until.ToUnixTimeMilliseconds(), DigestTypes);
         if (events.Count == 0)
-            return new DailyDigestResult(since, until, Array.Empty<DailyDigestItem>());
+            return new DailyDigestResult(since, until, Array.Empty<DailyDigestItem>(),
+                Array.Empty<DailyDigestEvidenceGap>());
 
         var plans = (await _fleet.ListPlansAsync())
             .GroupBy(p => p.Id, StringComparer.Ordinal)
@@ -100,7 +106,8 @@ public sealed class DailyDigestService
                 Str(p, "actorHarness") ?? "unknown",
                 Str(p, "note") ?? Str(p, "reason"),
                 Str(p, "command"),
-                housekeeping);
+                housekeeping,
+                bool.TryParse(Str(p, "backfill"), out var backfill) && backfill);
             items.Add(new DailyDigestItem(plan, planId ?? plan?.Id ?? "", slug, transition,
                 Array.Empty<DailyDigestWriteup>()));
         }
@@ -127,10 +134,22 @@ public sealed class DailyDigestService
             .ThenBy(i => i.Slug, StringComparer.Ordinal)
             .ThenBy(i => i.Transition.Seq)
             .ToList();
-        _log.Debug("daily digest since={Since:O} until={Until:O} events={Events} items={Items} plansWithWriteups={PlansWithWriteups}",
+        // Flattened evidence-gap query list: every gap on a plan that changed status in the
+        // window, deduplicated by plan+kind (a plan with several transitions repeats items but
+        // its gaps are one query answer). Deterministic order: slug, then kind.
+        var evidenceGaps = ordered
+            .Where(i => i.Plan?.EvidenceGaps is { Count: > 0 })
+            .SelectMany(i => i.Plan!.EvidenceGaps!
+                .Select(g => new DailyDigestEvidenceGap(i.PlanId, i.Slug, g)))
+            .GroupBy(g => g.PlanId + "\u0000" + g.Gap.Kind, StringComparer.Ordinal)
+            .Select(g => g.First())
+            .OrderBy(g => g.Slug, StringComparer.Ordinal)
+            .ThenBy(g => g.Gap.Kind, StringComparer.Ordinal)
+            .ToList();
+        _log.Debug("daily digest since={Since:O} until={Until:O} events={Events} items={Items} plansWithWriteups={PlansWithWriteups} evidenceGaps={Gaps}",
             since, until, events.Count, ordered.Count,
-            writeupsByPlan.Count(kv => kv.Value.Count > 0));
-        return new DailyDigestResult(since, until, ordered);
+            writeupsByPlan.Count(kv => kv.Value.Count > 0), evidenceGaps.Count);
+        return new DailyDigestResult(since, until, ordered, evidenceGaps);
     }
 
     private DailyDigestWriteup ToDigestWriteup(FeatureWriteupView view) => new(

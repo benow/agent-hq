@@ -1,6 +1,7 @@
 using AgentHQ.Api.Auth;
 using AgentHQ.Core.Auth;
 using AgentHQ.Infrastructure.Services;
+using AgentHQ.Models;
 
 namespace AgentHQ.Api.Endpoints;
 
@@ -47,9 +48,25 @@ public static class AuthEndpoints
                     SameSite = SameSiteMode.Lax,
                     Path = "/"
                 });
-                return Results.Ok(new { ok = true, identity = new { identity.Username, identity.Role } });
+                return Results.Ok(new
+                {
+                    ok = true,
+                    identity = new
+                    {
+                        identity.Username, identity.Role, harness = identity.Harness ?? "",
+                        resolvedHarness = AgentHQ.Core.Plans.PlanHarness.FromIdentity(identity.Harness, identity.Username)
+                    }
+                });
             }
-            return Results.Ok(new { ok = true, token, identity = new { identity.Username, identity.Role } });
+            return Results.Ok(new
+            {
+                ok = true, token,
+                identity = new
+                {
+                    identity.Username, identity.Role, harness = identity.Harness ?? "",
+                    resolvedHarness = AgentHQ.Core.Plans.PlanHarness.FromIdentity(identity.Harness, identity.Username)
+                }
+            });
         });
 
         // Revoke the presented credential (cookie or bearer). Loopback has no token — refused
@@ -69,7 +86,10 @@ public static class AuthEndpoints
         app.MapGet("/auth/identities", async (IdentityService identities) =>
         {
             var rows = await identities.ListIdentitiesAsync();
-            return Results.Json(rows.Select(i => new { i.Id, i.Username, i.Role, created = i.Created }));
+            return Results.Json(rows.Select(i => new
+            {
+                i.Id, i.Username, i.Role, harness = i.Harness ?? "", created = i.Created
+            }));
         });
 
         app.MapPost("/auth/identities", async (CreateIdentityRequest req, IdentityService identities,
@@ -83,12 +103,48 @@ public static class AuthEndpoints
             if (await identities.ListIdentitiesAsync() is var list && list.Any(i =>
                     i.Username.Equals(req.Username.Trim(), StringComparison.Ordinal)))
                 return Results.UnprocessableEntity(new { ok = false, error = $"username '{req.Username.Trim()}' is taken" });
-            var row = await identities.CreateIdentityAsync(req.Username.Trim(), req.Password, role);
+            string? harness = null;
+            try { harness = AgentHQ.Core.Plans.PlanHarness.NormalizeIdentity(req.Harness); }
+            catch (ArgumentException ex)
+            {
+                return Results.UnprocessableEntity(new { ok = false, error = ex.Message });
+            }
+            var row = await identities.CreateIdentityAsync(req.Username.Trim(), req.Password, role, harness);
             // Identity binding (part 3): a worker identity owns exactly one worker record from
             // the moment it exists — pairing uses the same path.
             if (role == AuthRoles.Worker)
                 await workers.EnsureForIdentityAsync(row.Id);
-            return Results.Created($"/auth/identities/{row.Username}", new { row.Id, row.Username, row.Role });
+            return Results.Created($"/auth/identities/{row.Username}", new
+            {
+                row.Id, row.Username, row.Role, harness = row.Harness ?? ""
+            });
+        });
+
+        // Admin update of an identity's server-resolved actor harness (report-evidence):
+        // PATCH with {harness} sets it (empty/null clears it, so bearer calls resolve to the
+        // username). Existing bearer tokens pick the new value up on the next request because
+        // the harness is read from the identity row, not embedded in the token.
+        app.MapPatch("/auth/identities/{username}", async (string username, UpdateIdentityRequest req,
+            IdentityService identities) =>
+        {
+            var existing = (await identities.ListIdentitiesAsync())
+                .FirstOrDefault(i => i.Username == username);
+            if (existing is null)
+                return Results.NotFound(new { ok = false, error = "not_found", detail = $"no identity '{username}'" });
+            if (req.Harness is null)
+                return Results.UnprocessableEntity(new { ok = false, error = "harness is required (pass \"\" to clear it)" });
+            IdentityRow? updated;
+            try { updated = await identities.SetIdentityHarnessAsync(username, req.Harness); }
+            catch (ArgumentException ex)
+            {
+                return Results.UnprocessableEntity(new { ok = false, error = ex.Message });
+            }
+            return updated is null
+                ? Results.NotFound(new { ok = false, error = "not_found", detail = $"no identity '{username}'" })
+                : Results.Ok(new
+                {
+                    ok = true, updated.Id, updated.Username, updated.Role, harness = updated.Harness ?? ""
+                });
         });
 
         app.MapDelete("/auth/identities/{username}", async (string username, IdentityService identities) =>
@@ -124,5 +180,6 @@ public static class AuthEndpoints
     // so these handlers need no second check.
 
     public record LoginRequest(string? Username, string? Password, string? Grant);
-    public record CreateIdentityRequest(string? Username, string? Password, string? Role);
+    public record CreateIdentityRequest(string? Username, string? Password, string? Role, string? Harness = null);
+    public record UpdateIdentityRequest(string? Harness);
 }

@@ -25,7 +25,8 @@ public sealed class IdentityStore : IIdentityStore
             "SELECT " + Columns.Identity + " FROM identities WHERE id = @id", new { id });
     }
 
-    public async Task<IdentityRow> CreateAsync(string username, string role, string passwordHash)
+    public async Task<IdentityRow> CreateAsync(string username, string role, string passwordHash,
+        string? harness = null)
     {
         var row = new IdentityRow
         {
@@ -33,16 +34,29 @@ public sealed class IdentityStore : IIdentityStore
             Username = username,
             Role = role,
             PasswordHash = passwordHash,
+            Harness = harness,
             CreatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         };
         await using var conn = _db.Open();
         await conn.ExecuteAsync(
             """
-            INSERT INTO identities (id, username, role, password_hash, created_at)
-            VALUES (@Id, @Username, @Role, @PasswordHash, @CreatedAt)
+            INSERT INTO identities (id, username, role, password_hash, harness, created_at)
+            VALUES (@Id, @Username, @Role, @PasswordHash, @Harness, @CreatedAt)
             """,
-            new { row.Id, row.Username, row.Role, row.PasswordHash, row.CreatedAt });
+            new { row.Id, row.Username, row.Role, row.PasswordHash, row.Harness, row.CreatedAt });
         return row;
+    }
+
+    public async Task<IdentityRow?> SetHarnessAsync(string username, string? harness)
+    {
+        await using var conn = _db.Open();
+        var written = await conn.ExecuteAsync(
+            "UPDATE identities SET harness = @harness WHERE username = @username",
+            new { username, harness });
+        if (written == 0) return null;
+        return await conn.QuerySingleOrDefaultAsync<IdentityRow>(
+            "SELECT " + Columns.Identity + " FROM identities WHERE username = @username",
+            new { username });
     }
 
     public async Task<IReadOnlyList<IdentityRow>> ListAsync()

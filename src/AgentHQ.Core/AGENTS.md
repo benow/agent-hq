@@ -166,7 +166,27 @@ have the store call the model.
   `## Dependencies` bullet list declares the dependency set (first token per bullet, or a
   comma list). A `Declares*` flag distinguishes "document did not declare" (leave stored value)
   from "declared and cleared". Explicit metadata writes use `PlanMetadataValidation` (length
-  refusal, never truncation); `waitingOn` is `andy|agent|external`; harness defaults to `unknown`.
+  refusal, never truncation); `waitingOn` is `andy|agent|external`.
+
+## Report evidence rules (report-evidence)
+
+- **`PlanDoneGate.Validate(userImpact, origin)`** is the pure done-gate rule: both non-empty,
+  else a refusal naming the missing field(s); engineering-only is the explicit userImpact
+  `No user impact — engineering only` (`PlanDoneGate.EngineeringOnlyUserImpact`), origin is
+  always required. `PlanService` applies it on every transition into `done` (command, manual,
+  close-archived, reconcile) after applying document-declared metadata.
+- **`PlanHarness`**: `Normalize(null)` still returns `unknown` (pinned unit test; legacy wire
+  compatibility), but write paths use `NormalizeOrDefault` (omitted → `local`), identities use
+  `NormalizeIdentity` (empty/`unknown` → null), and `FromIdentity(harness, username)` resolves
+  bearer/cookie harness (harness else lowercased username, never `unknown`). The server resolves
+  the harness at every boundary — Core never reads auth.
+- **`PlanEvidenceGapDetector.Detect(markdown, hasLinkedWriteup)`** is deterministic and literal:
+  scans the `## Status Log` section (falls back to the whole document when absent) for lines
+  containing `FEATURE_WRITEUP:`; `skip reason=capture-unreachable` → gap
+  `writeup-capture-unreachable`; no linked write-up and no deliberate skip
+  (`not-user-visible`, `tools-missing`) → gap `writeup-missing`; latest skip wins; a
+  `published` / `sent link=` evidence token or a linked write-up suppresses gaps. Kinds and
+  details are constants in `PlanEvidenceGapKinds`/detector.
 - Merge contract: a document parse updates only declared fields, so an explicit metadata write
   to an undeclared field is never reverted. `userImpact` has no derived fallback; `summary` may
   fall back to the terse description extraction.

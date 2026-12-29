@@ -180,6 +180,8 @@ public class AgentHQApp : IAsyncLifetime
 
     public static string PlanMarkdown(string goal = "Do the thing") => $"""
         # Plan
+        User impact: Test fixture impact for {goal}
+        Origin: test fixture
 
         ## Goal
         {goal}

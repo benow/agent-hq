@@ -61,6 +61,7 @@ public sealed class HookFeedService(
                 return Results.UnprocessableEntity(new { ok = false, error = "unknown session" });
             }
             await sync.MirrorAsync(detail.Info);
+            mirrorRow = await sessions.GetAsync(req.SessionId);
         }
 
         // 3. match /plan command
@@ -71,8 +72,14 @@ public sealed class HookFeedService(
             return Results.Ok(new { ok = true, matched = false });
         }
 
-        // 4-5. resolve the <file> argument and apply the command with full attribution
-        var outcome = await planService.ApplyCommandByFileAsync(repo, command, TransitionActor.Session(req.SessionId));
+        // 4-5. resolve the <file> argument and apply the command with full attribution. The
+        // actor harness is server-side (report-evidence): a loopback hook session is attributed
+        // to the mirrored session's provider (zcode), never a client-supplied value.
+        var harness = !string.IsNullOrWhiteSpace(mirrorRow?.Provider)
+            ? mirrorRow.Provider
+            : provider.Id;
+        var outcome = await planService.ApplyCommandByFileAsync(repo, command,
+            TransitionActor.Session(req.SessionId, harness));
         if (outcome.ResolveError is not null)
         {
             await RejectAsync(raw!, outcome.ResolveError, req.SessionId);

@@ -46,7 +46,22 @@ public interface IPlanStore
     /// untouched; leaving verified/done clears the terminal-only facts in SetStatusAsync.</summary>
     Task<PlanRow?> SetOutcomeAsync(string id, string? verifiedBy, long? verifiedAtMs,
         string? landedSha, string? deployedSha, string? deployRunId, long? doneAtMs);
+    /// <summary>Marks whether the plan's done-state facts were backfilled after done
+    /// (report-evidence). A native done transition resets it to false; a post-done outcome
+    /// call sets it true.</summary>
+    Task SetFactsBackfilledAsync(string id, bool backfilled);
     Task SetStatusAsync(string id, string status);
+
+    /// <summary>Records deterministic evidence gaps detected at done time (report-evidence).
+    /// Idempotent per (plan_id, kind): an existing row is left unchanged.</summary>
+    Task RecordEvidenceGapsAsync(string planId, IReadOnlyList<PlanEvidenceGapInfo> gaps,
+        string? recordedBy, string actorHarness);
+    /// <summary>Clears a plan's evidence gaps: a reopened plan (leaving done) drops the
+    /// previous done state's gaps, and a fresh done transition re-detects them.</summary>
+    Task ClearEvidenceGapsAsync(string planId);
+    /// <summary>Evidence gaps for one plan, or for every plan when planId is null. Ordered
+    /// deterministically by plan id then kind.</summary>
+    Task<IReadOnlyList<PlanEvidenceGapRow>> EvidenceGapsAsync(string? planId = null);
     /// <summary>
     /// Takes the implement claim (agent-hq-collision-guards R1), first writer wins: the
     /// write lands only when there is no live claim, the claim is already this holder's

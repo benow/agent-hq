@@ -55,6 +55,23 @@ Bump `Installer.CommandVersion` **and** the markers in the changed templates tog
 still have to be left alone because the user edited them are reported as warnings and the installer
 exits `2` (not an error — a deliberate, visible partial install).
 
+## Report evidence in the templates (v5)
+
+- Every `Commands/*.md` and `WorkflowCommands/*.md` marker is `<!-- agent-hq v5 -->`;
+  `Installer.CommandVersion` and `WorkflowSync.CommandVersion` are `"5"`. Tests assert every
+  marker starts with the configured version, so bump all files together.
+- `done.md` and `WorkflowCommands/done.md` require non-empty `User impact:` and `Origin:` in the
+  header before close (engineering-only uses `No user impact — engineering only`); the hub
+  refuses otherwise and the template says to fix the header and retry.
+- Native done facts (`landedSha`/`deployedSha`/`deployRunId`/`verifiedBy`/`verifiedAt`/`doneAt`)
+  are passed on the transition that enters `done` (`update_plan_status`,
+  `record_plan_outcome(status: "done")`, `close_archived_plan`). A later
+  `record_plan_outcome` on an already-done plan is the flagged backfill exception.
+- `verify.md`/`pass.md` pass `verifiedBy`/`verifiedAt` in the transition entering `verified`
+  where known; the bare hook-fed `/plan pass` carries none. Write-up tokens stay as documented
+  (`FEATURE_WRITEUP: published id=… link=…` / `sent link=…` / `skip reason=…`); the hub records
+  `capture-unreachable` and missing write-ups as evidence gaps at done time.
+
 ## The installer
 
 1. Copies `Commands/*.md` from `AppContext.BaseDirectory/Commands` to `~/.zcode/commands/plan/`

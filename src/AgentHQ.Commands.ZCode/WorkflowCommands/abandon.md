@@ -1,4 +1,4 @@
-<!-- agent-hq v4 -->
+<!-- agent-hq v5 -->
 ---
 name: plan:abandon
 description: Abandon a plan — remove its worktree and branch, archive the plan, keep the record

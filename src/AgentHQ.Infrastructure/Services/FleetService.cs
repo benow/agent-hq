@@ -34,13 +34,26 @@ public sealed record PlanView(
     DateTimeOffset? DoneAt = null,
     IReadOnlyList<PlanDependencyView>? DependsOn = null, IReadOnlyList<PlanDependencyView>? Unblocks = null,
     IReadOnlyList<PlanDependencyView>? Supersedes = null,
-    IReadOnlyList<PlanDependencyView>? SupersededBy = null);
+    IReadOnlyList<PlanDependencyView>? SupersededBy = null,
+    bool FactsBackfilled = false,
+    IReadOnlyList<PlanEvidenceGapView>? EvidenceGaps = null)
+{
+    /// <summary>True when the plan has at least one first-class evidence gap (report-evidence).</summary>
+    public bool HasEvidenceGap => EvidenceGaps is { Count: > 0 };
+}
 
 /// <summary>One overlapping pair from this plan's declared write scope: the other plan and the
 /// paths both declared. Advisory — never blocks a transition or a claim.</summary>
 public sealed record PlanClash(string PlanId, string Slug, IReadOnlyList<string> Paths);
 
 public sealed record PlanDependencyView(string Id, string Slug, string Status);
+
+/// <summary>A first-class evidence gap as surfaced on plan reads and the digest
+/// (report-evidence): deterministic detection at done time (write-up capture unreachable or
+/// missing).</summary>
+public sealed record PlanEvidenceGapView(
+    string Kind, string Reason, string? Detail, DateTimeOffset RecordedAt,
+    string? RecordedBy, string ActorHarness);
 
 public sealed record PlanHistoryView(
     string? FromStatus, string ToStatus, string ActorType, string? ActorSessionId,
@@ -179,6 +192,7 @@ public sealed class FleetService
             all.Add(ToView(p, workers.GetValueOrDefault(p.WorkerId, "")));
         }
         all = (await AttachRelationsAsync(all)).ToList();
+        all = (await AttachEvidenceGapsAsync(all)).ToList();
         IReadOnlyList<PlanView> enriched = AttachClashes(all, nowAt);
 
         // Filters apply to the enriched views. The ready queue excludes plans a live claim
@@ -264,12 +278,14 @@ public sealed class FleetService
             var deps = (await _plans.DependenciesAsync(id))
                 .Select(d => new PlanDependencyView(d.Id, d.Slug, d.Status)).ToList();
             var view = ToView(hubRow);
+            var gaps = (await _plans.EvidenceGapsAsync(id)).Select(ToEvidenceGapView).ToList();
             view = view with
             {
                 DependsOn = deps,
                 Unblocks = (await _plans.DependentsAsync(id)).Select(ToLink).ToList(),
                 Supersedes = (await _plans.SupersessionsAsync(id)).Select(ToLink).ToList(),
                 SupersededBy = (await _plans.SupersededByAsync(id)).Select(ToLink).ToList(),
+                EvidenceGaps = gaps.Count == 0 ? null : gaps,
                 Clashes = await ClashesForPlanAsync(view)
             };
             return new PlanDetailView(view,
@@ -1013,6 +1029,39 @@ public sealed class FleetService
 
     private static PlanDependencyView ToLink(PlanRow p) => new(p.Id, p.Slug, p.Status);
 
+    /// <summary>Attaches first-class evidence gaps to hub-local views; spoke projections carry
+    /// their gaps in the snapshot (worker_plans.evidence_gaps).</summary>
+    private async Task<IReadOnlyList<PlanView>> AttachEvidenceGapsAsync(IReadOnlyList<PlanView> views)
+    {
+        var gapRows = await _plans.EvidenceGapsAsync();
+        var byPlan = gapRows.GroupBy(g => g.PlanId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<PlanEvidenceGapView>)g.Select(ToEvidenceGapView).ToList(),
+                StringComparer.Ordinal);
+        if (byPlan.Count == 0) return views;
+        return views.Select(v => v.Worker is null && byPlan.TryGetValue(v.Id, out var gaps)
+            ? v with { EvidenceGaps = gaps }
+            : v).ToList();
+    }
+
+    private static PlanEvidenceGapView ToEvidenceGapView(PlanEvidenceGapRow r) => new(
+        r.Kind, r.Reason, r.Detail, r.Recorded, r.RecordedBy, r.ActorHarness);
+
+    private static IReadOnlyList<PlanEvidenceGapView>? ParseEvidenceGaps(string? json, string planId)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<List<PlanEvidenceGapView>>(json, Dtos.Json);
+            return parsed is { Count: > 0 } ? parsed : null;
+        }
+        catch (JsonException ex)
+        {
+            Serilog.Log.Warning(ex,
+                "projected evidence_gaps JSON is unreadable for plan {PlanId}; showing no gaps", planId);
+            return null;
+        }
+    }
+
     private static IReadOnlyList<PlanDependencyView> ParseLinks(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return Array.Empty<PlanDependencyView>();
@@ -1036,7 +1085,8 @@ public sealed class FleetService
         Title: string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title!, Summary: p.Summary ?? "",
         UserImpact: p.UserImpact ?? "", Origin: p.Origin ?? "", WaitingOn: p.WaitingOn,
         LandedSha: p.LandedSha, DeployedSha: p.DeployedSha, DeployRunId: p.DeployRunId,
-        VerifiedBy: p.VerifiedBy, VerifiedAt: p.Verified, DoneAt: p.Done);
+        VerifiedBy: p.VerifiedBy, VerifiedAt: p.Verified, DoneAt: p.Done,
+        FactsBackfilled: p.FactsBackfilledBool);
 
     private static PlanView ToView(WorkerPlanRow p, string worker) => new(
         p.Id, p.Slug, p.Name, p.RepositoryId, p.FilePath, p.Status, p.Priority, p.IsBlocked != 0,
@@ -1056,7 +1106,9 @@ public sealed class FleetService
         VerifiedAt: p.VerifiedAt is { } va ? DateTimeOffset.FromUnixTimeMilliseconds(va) : null,
         DoneAt: p.DoneAt is { } da ? DateTimeOffset.FromUnixTimeMilliseconds(da) : null,
         DependsOn: ParseLinks(p.DependsOn), Unblocks: ParseLinks(p.Unblocks),
-        Supersedes: ParseLinks(p.Supersedes), SupersededBy: ParseLinks(p.SupersededBy));
+        Supersedes: ParseLinks(p.Supersedes), SupersededBy: ParseLinks(p.SupersededBy),
+        FactsBackfilled: p.FactsBackfilled != 0,
+        EvidenceGaps: ParseEvidenceGaps(p.EvidenceGaps, p.Id));
 
     /// <summary>An undeclared (null/empty) scope stays null so the wire shape is unchanged
     /// for plans that never declared one — an empty JSON array would read as a declaration.</summary>

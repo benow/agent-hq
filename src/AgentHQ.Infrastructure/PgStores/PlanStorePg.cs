@@ -142,6 +142,7 @@ public sealed class PlanStorePg(AgentHqPgDb db) : IPlanStore
         await conn.ExecuteAsync("DELETE FROM plan_blocks WHERE plan_id = @id", new { id }, tx);
         await conn.ExecuteAsync("DELETE FROM plan_supersessions WHERE plan_id = @id OR supersedes_plan_id = @id",
             new { id }, tx);
+        await conn.ExecuteAsync("DELETE FROM plan_evidence_gaps WHERE plan_id = @id", new { id }, tx);
         await conn.ExecuteAsync("DELETE FROM plans WHERE id = @id", new { id }, tx);
         await tx.CommitAsync();
     }
@@ -275,9 +276,56 @@ public sealed class PlanStorePg(AgentHqPgDb db) : IPlanStore
                   deployed_sha = CASE WHEN @status = 'done' THEN deployed_sha ELSE NULL END,
                   deploy_run_id = CASE WHEN @status = 'done' THEN deploy_run_id ELSE NULL END,
                   done_at = CASE WHEN @status = 'done' THEN done_at ELSE NULL END,
+                  facts_backfilled = CASE WHEN @status = 'done' THEN facts_backfilled ELSE 0 END,
                   updated_at = @now
               WHERE id = @id",
             new { id, status, now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+    }
+
+    public async Task SetFactsBackfilledAsync(string id, bool backfilled)
+    {
+        await using var conn = await db.OpenAsync();
+        await conn.ExecuteAsync(
+            "UPDATE plans SET facts_backfilled = @backfilled WHERE id = @id",
+            new { id, backfilled = backfilled ? 1 : 0 });
+    }
+
+    public async Task RecordEvidenceGapsAsync(string planId, IReadOnlyList<PlanEvidenceGapInfo> gaps,
+        string? recordedBy, string actorHarness)
+    {
+        if (gaps.Count == 0) return;
+        await using var conn = await db.OpenAsync();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        foreach (var gap in gaps)
+        {
+            await conn.ExecuteAsync(
+                """
+                INSERT INTO plan_evidence_gaps
+                    (plan_id, kind, reason, detail, recorded_at, recorded_by, actor_harness)
+                VALUES (@planId, @kind, @reason, @detail, @recordedAt, @recordedBy, @actorHarness)
+                ON CONFLICT (plan_id, kind) DO NOTHING
+                """,
+                new
+                {
+                    planId, kind = gap.Kind, reason = gap.Reason, detail = gap.Detail,
+                    recordedAt = now, recordedBy, actorHarness
+                });
+        }
+    }
+
+    public async Task ClearEvidenceGapsAsync(string planId)
+    {
+        await using var conn = await db.OpenAsync();
+        await conn.ExecuteAsync("DELETE FROM plan_evidence_gaps WHERE plan_id = @planId", new { planId });
+    }
+
+    public async Task<IReadOnlyList<PlanEvidenceGapRow>> EvidenceGapsAsync(string? planId = null)
+    {
+        await using var conn = await db.OpenAsync();
+        var sql = "SELECT " + Columns.EvidenceGap + " FROM plan_evidence_gaps";
+        if (planId is not null) sql += " WHERE plan_id = @planId";
+        sql += " ORDER BY plan_id, kind";
+        return (await conn.QueryAsync<PlanEvidenceGapRow>(sql, new { planId })).ToList();
     }
 
     /// <summary>Mirror of the SQLite claim (first writer wins via the conditional UPDATE;

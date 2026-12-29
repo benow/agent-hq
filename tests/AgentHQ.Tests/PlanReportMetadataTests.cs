@@ -266,7 +266,7 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
 
         var history = after.GetProperty("history").EnumerateArray().ToList();
         var metaRow = history.Single(h => h.GetProperty("command").GetString() == "metadata");
-        Assert.Equal("dsh", metaRow.GetProperty("actorHarness").GetString());
+        Assert.Equal("local", metaRow.GetProperty("actorHarness").GetString()); // client-supplied harness ignored
         Assert.Equal("authored metadata", metaRow.GetProperty("note").GetString());
 
         // Validation: over-long summary and invalid waitingOn refused; unresolved slug warned.
@@ -443,7 +443,7 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
         Assert.Equal("external", after.GetProperty("waitingOn").GetString());
         var history = after.GetProperty("history").EnumerateArray().ToList();
         Assert.Contains(history, h => h.GetProperty("command").GetString() == "block"
-            && h.GetProperty("actorHarness").GetString() == "glm");
+            && h.GetProperty("actorHarness").GetString() == "local");
 
         // Unblocking clears reason and waitingOn (documented behaviour).
         var unblocked = await app.Client.PatchAsJsonAsync($"/plans/{id}/status",
@@ -573,10 +573,10 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
         Assert.Equal("submitted", p.GetProperty("fromStatus").GetString());
         Assert.Equal("refining", p.GetProperty("toStatus").GetString());
         Assert.Equal("ses-shape", p.GetProperty("actor").GetString());
-        Assert.Equal("dsh", p.GetProperty("actorHarness").GetString());
+        Assert.Equal("local", p.GetProperty("actorHarness").GetString()); // client-supplied harness ignored
         Assert.Equal("line one line two", p.GetProperty("note").GetString());
 
-        // Omitted harness => clearly-defined unknown on history and event.
+        // Omitted harness on a loopback call => local on history and event (never unknown).
         using var first = JsonDocument.Parse(McpText(await client.CallToolAsync("update_plan_status",
             new Dictionary<string, object?>
             {
@@ -585,7 +585,7 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
             })));
         Assert.True(first.RootElement.GetProperty("ok").GetBoolean(), first.RootElement.ToString());
         var hist = (await app.GetPlanAsync(id)).GetProperty("history").EnumerateArray().ToList();
-        Assert.Equal("unknown", hist.Last().GetProperty("actorHarness").GetString());
+        Assert.Equal("local", hist.Last().GetProperty("actorHarness").GetString());
 
         // Blocked/unblocked events carry the same envelope + harness + one-line note.
         var blockSeq = await app.LastSeqAsync();
@@ -600,7 +600,7 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
         Assert.Equal(id, bp.GetProperty("planId").GetString());
         Assert.Equal("in_review", bp.GetProperty("fromStatus").GetString());
         Assert.Equal("in_review", bp.GetProperty("toStatus").GetString());
-        Assert.Equal("cursor", bp.GetProperty("actorHarness").GetString());
+        Assert.Equal("local", bp.GetProperty("actorHarness").GetString());
         Assert.Equal("blocked note", bp.GetProperty("note").GetString());
 
         // Claim tool accepts optional harness; event and history record it explicitly.
@@ -613,10 +613,10 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
             })));
         Assert.True(claimResult.RootElement.GetProperty("ok").GetBoolean(), claimResult.RootElement.ToString());
         var claimedEvt = (await app.EventsSinceAsync(claimSeq)).Single(e => e.Type == EventTypes.PlanClaimed);
-        Assert.Equal("grok", claimedEvt.Payload.GetProperty("actorHarness").GetString());
+        Assert.Equal("local", claimedEvt.Payload.GetProperty("actorHarness").GetString());
         var claimHistory = (await app.GetPlanAsync(id)).GetProperty("history").EnumerateArray()
             .Last(h => h.GetProperty("command").GetString() == "claim");
-        Assert.Equal("grok", claimHistory.GetProperty("actorHarness").GetString());
+        Assert.Equal("local", claimHistory.GetProperty("actorHarness").GetString());
 
         // Supersede housekeeping emits plan.superseded (not a fake status change).
         var successor = await SubmitAsync(repoId, "successor plan", AgentHQApp.PlanMarkdown());
@@ -756,7 +756,7 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
         Assert.Contains(hkItems, i => i.GetProperty("transition").GetProperty("type").GetString() == EventTypes.PlanSuperseded
             && i.GetProperty("planId").GetString() == bId
             && i.GetProperty("housekeeping").GetBoolean());
-        Assert.Equal("dsh", hkItems.First(i => i.GetProperty("transition").GetProperty("type").GetString() == EventTypes.PlanSuperseded)
+        Assert.Equal("local", hkItems.First(i => i.GetProperty("transition").GetProperty("type").GetString() == EventTypes.PlanSuperseded)
             .GetProperty("transition").GetProperty("actorHarness").GetString());
         Assert.Equal(slugA, hkItems.First(i => i.GetProperty("planId").GetString() == bId)
             .GetProperty("supersededBy").EnumerateArray().Single().GetProperty("slug").GetString());
@@ -809,7 +809,7 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
         Assert.True(payload.RootElement.GetProperty("metadata").GetBoolean());
         Assert.Equal("routed-meta-plan", payload.RootElement.GetProperty("slug").GetString());
         Assert.Equal("Routed summary", payload.RootElement.GetProperty("patch").GetProperty("summary").GetString());
-        Assert.Equal("dsh", payload.RootElement.GetProperty("harness").GetString());
+        Assert.Equal("dsh", payload.RootElement.GetProperty("harness").GetString()); // direct service call passes the resolved harness
 
         // D1: scalar validation runs on the hub BEFORE routing — an over-long scalar or an
         // invalid waitingOn is refused synchronously and queues nothing for the spoke.
@@ -847,7 +847,7 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
         using var outcomePayload = JsonDocument.Parse(outcomeCmd!.Payload);
         Assert.True(outcomePayload.RootElement.GetProperty("outcome").GetBoolean());
         Assert.Equal("linda", outcomePayload.RootElement.GetProperty("facts").GetProperty("verifiedBy").GetString());
-        Assert.Equal("dsh", outcomePayload.RootElement.GetProperty("harness").GetString());
+        Assert.Equal("dsh", outcomePayload.RootElement.GetProperty("harness").GetString()); // direct service call passes the resolved harness
         _ = id; _ = slug; _ = repoName;
     }
 
@@ -909,7 +909,8 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
         var seq = await app.LastSeqAsync();
         var text = await File.ReadAllTextAsync(path);
         var edited = text.Replace("# Plan", "# Watcher Metadata Title")
-            .Replace("## Goal", "Summary: Parsed by the watcher.\nUser impact: Watcher impact.\nWaiting on: agent\n\n## Goal");
+            .Replace("User impact: Test fixture impact for Do the thing",
+                "Summary: Parsed by the watcher.\nUser impact: Watcher impact.\nWaiting on: agent");
         await File.WriteAllTextAsync(path, edited);
         await app.WaitForEventAsync(EventTypes.PlanUpdated, seq);
         var detail = await app.GetPlanAsync(id);
@@ -1007,7 +1008,7 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
         Assert.Equal(doneAt.ToUnixTimeMilliseconds(),
             detail.GetProperty("doneAt").GetDateTimeOffset().ToUnixTimeMilliseconds());
         var hist = detail.GetProperty("history").EnumerateArray().Last();
-        Assert.Equal("dsh", hist.GetProperty("actorHarness").GetString());
+        Assert.Equal("local", hist.GetProperty("actorHarness").GetString());
         Assert.Equal("landed and live", hist.GetProperty("note").GetString());
 
         // Facts-only outcome on an already-done plan merges supplied fields.
@@ -1077,7 +1078,7 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
             restDetail.GetProperty("doneAt").GetDateTimeOffset().ToUnixTimeMilliseconds());
         var closeHist = restDetail.GetProperty("history").EnumerateArray()
             .Last(h => h.GetProperty("command").GetString() == "close_archived_plan");
-        Assert.Equal("dsh", closeHist.GetProperty("actorHarness").GetString());
+        Assert.Equal("local", closeHist.GetProperty("actorHarness").GetString());
 
         // MCP close: facts supplied are persisted; the event is bulk housekeeping.
         var mcpId = await PlantArchivedAsync("mcp close facts");
@@ -1101,7 +1102,7 @@ public class PlanReportMetadataTests(ReportMetadataApp app) : IClassFixture<Repo
         Assert.Equal(mcpDoneAt.ToUnixTimeMilliseconds(),
             mcpDetail.GetProperty("doneAt").GetDateTimeOffset().ToUnixTimeMilliseconds());
         var evt = (await app.EventsSinceAsync(seq)).Single(e => e.Type == EventTypes.PlanBulkStatusChanged);
-        Assert.Equal("cursor", evt.Payload.GetProperty("actorHarness").GetString());
+        Assert.Equal("local", evt.Payload.GetProperty("actorHarness").GetString());
         Assert.True(evt.Payload.GetProperty("bulk").GetBoolean());
 
         // MCP close with no facts: doneAt defaults to now; landed/deployed are not inferred.

@@ -1,4 +1,4 @@
-<!-- agent-hq v4 -->
+<!-- agent-hq v5 -->
 ---
 name: plan:done
 description: Finish a verified plan — audit completeness, archive it, merge the worktree branch, push once, clean up every trace
@@ -14,7 +14,14 @@ main and pushed, plan archived in `docs/plans/done/`.
 
 Typing `/plan:done <file>` already recorded `verified → done` — Agent HQ
 enforces that a plan can only be done from `verified`; if the hub rejected it,
-the plan was not verified yet: stop and run /plan:verify first.
+the plan was not verified yet: stop and run /plan:verify first. That hook-fed
+transition carries no done facts. The native way to record them is the same
+transition that enters done: on a still-`verified` plan call `update_plan_status`
+(`status: "done"` plus the facts), `record_plan_outcome` (`status: "done"`
+plus the facts), or `close_archived_plan` with the facts for an archived file.
+If the plan is already `done` without facts, a facts-only `record_plan_outcome`
+is the flagged backfill exception (`backfill: true`, plan `factsBackfilled:
+true`) — use it only when the native transition was missed.
 
 ## 1. Identify the plan
 - Path-or-name: `/` or `.md` in `$ARGUMENTS` → path, name = basename minus
@@ -81,15 +88,23 @@ re-deriving; spot-check FAIL-adjacent and Deferred items yourself.
 - Never mark gaps complete without evidence; never bury a gap in prose.
 
 ## 4.1 Refresh report metadata and record done facts
-- Refresh the plan header's `Summary:` and `User impact:` lines to describe the
-  finished work in one sentence / 1–2 sentences (≤240 / ≤400 chars); add
-  `Origin:` and any relationship lines if still missing. Commit them on main.
-- Record the done-state facts Agent HQ cannot infer: pass `verifiedBy` /
+- Refresh the plan header's `Summary:`, `User impact:` and `Origin:` lines to
+  describe the finished work in one sentence / 1–2 sentences (≤240 / ≤400
+  chars); add any relationship lines if still missing. Commit them on main.
+  The done gate refuses a done transition with an empty `User impact:` or
+  `Origin:` — engineering-only work sets `User impact: No user impact —
+  engineering only`; origin is always required.
+- Record the done-state facts Agent HQ cannot infer (`verifiedBy` /
   `verifiedAt` / `doneAt` and, where known, `landedSha` (merged),
-  `deployedSha` and `deployRunId` (live) through
-  `record_plan_outcome` / `update_plan_status` (or
-  `POST /plans/{id}/outcome`). The report distinguishes merged (landedSha)
-  from live (deployedSha/deployRunId); never invent a value.
+  `deployedSha` and `deployRunId` (live)) in the transition that enters done:
+  from `verified`, `update_plan_status` with `status: "done"` plus the facts,
+  or `record_plan_outcome` with `status: "done"` plus the facts (or
+  `close_archived_plan` with the facts for an archived file). The report
+  distinguishes merged (landedSha) from live (deployedSha/deployRunId); never
+  invent a value. If the hook-fed `/plan:done` already moved the plan to
+  `done`, a later facts-only `record_plan_outcome` is recorded as a flagged
+  backfill (`backfill: true`, plan `factsBackfilled: true`) — the exception,
+  not the default.
 
 ## 5. Archive the plan on main
 - `git mv docs/plans/<name>.md docs/plans/done/<name>.md` (create `done/`

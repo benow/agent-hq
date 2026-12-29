@@ -26,6 +26,30 @@ State-only commands: `sendback`, `block`, `unblock`, `defer`, `reactivate`, `imp
 `pass`, `fail`. They are orthogonal to the worktree mechanics and are used as-is in both flows
 (the workflow templates name the moments that call for them).
 
+## Report evidence at verify and done
+
+- **Done gate.** Entering `done` requires non-empty `User impact:` and `Origin:` in the plan
+  header; engineering-only work sets `User impact: No user impact — engineering only` (`Origin:`
+  stays required). The `/plan:done` (and `/plan:verify`) templates tell the agent to refresh
+  these header lines before closing; if the hub refuses, fix the header and re-run. The gate
+  applies to the archived copy's header for `close_archived_plan` and to command / manual /
+  reconcile transitions alike.
+- **Native done facts.** Pass `landedSha` / `deployedSha` / `deployRunId` / `verifiedBy` /
+  `verifiedAt` / `doneAt` on the transition that enters `done` (`update_plan_status`,
+  `record_plan_outcome(status: "done")`, `close_archived_plan`, or the `/plan:done` close
+  script). The bare hook-fed `/plan done` carries no facts, so facts recorded afterwards with
+  `record_plan_outcome` on the already-done plan are the flagged backfill exception
+  (`backfill: true` on the event/digest, `factsBackfilled` on the plan). Pass `verifiedBy` /
+  `verifiedAt` in the transition entering `verified` where known (`/plan:verify` and
+  `/plan:pass` templates say so); the bare hook-fed `/plan pass` carries none.
+- **Write-up evidence gaps.** The Status Log's `FEATURE_WRITEUP:` tokens are data at done time:
+  `FEATURE_WRITEUP: skip reason=capture-unreachable` records a `writeup-capture-unreachable`
+  gap; no linked write-up and no deliberate skip (`not-user-visible`, `tools-missing`) records
+  `writeup-missing`. The gap rows are exposed on `read_plan`/`list_plans`/`get_overview` and in
+  `get_daily_digest` items plus a top-level flattened `evidenceGaps` list. A deliberate skip, a
+  linked write-up, or a `published`/`sent link=` token produces no gap. The template version
+  marker is `<!-- agent-hq v5 -->` for both the state and workflow command packs.
+
 ## Rules of the unified flow
 
 - **One identifier everywhere.** The plan name is the worktree name, the branch `zcode/<name>`,

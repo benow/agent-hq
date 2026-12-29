@@ -98,8 +98,12 @@ public sealed class PlanRow
     public string? VerifiedBy { get; set; }
     public long? VerifiedAt { get; set; }
     public long? DoneAt { get; set; }
+    /// <summary>1 when the done-state facts were recorded by a post-done outcome call
+    /// (report-evidence backfill), 0 when they were supplied on the transition entering done.</summary>
+    public long FactsBackfilled { get; set; }
 
     public bool IsBlockedBool => IsBlocked != 0;
+    public bool FactsBackfilledBool => FactsBackfilled != 0;
     public DateTimeOffset Created => DateTimeOffset.FromUnixTimeMilliseconds(CreatedAt);
     public DateTimeOffset Updated => DateTimeOffset.FromUnixTimeMilliseconds(UpdatedAt);
     public DateTimeOffset? Finished => FinishedAt is { } v
@@ -231,6 +235,9 @@ public sealed class IdentityRow
     public string Username { get; set; } = "";
     public string Role { get; set; } = "";
     public string PasswordHash { get; set; } = "";
+    /// <summary>Admin-set actor harness for this identity (report-evidence); null/empty means
+    /// the bearer resolver falls back to the username. Never stored as "unknown".</summary>
+    public string? Harness { get; set; }
     public long CreatedAt { get; set; }
 
     public DateTimeOffset Created => DateTimeOffset.FromUnixTimeMilliseconds(CreatedAt);
@@ -334,11 +341,30 @@ public sealed class WorkerPlanRow
     public string? VerifiedBy { get; set; }
     public long? VerifiedAt { get; set; }
     public long? DoneAt { get; set; }
+    public long FactsBackfilled { get; set; }
     public string? DependsOn { get; set; }
     public string? Unblocks { get; set; }
     public string? Supersedes { get; set; }
     public string? SupersededBy { get; set; }
+    /// <summary>JSON array of projected evidence gaps ({kind, reason, detail, recordedAt,
+    /// recordedBy, actorHarness}) for spoke-owned plans (report-evidence).</summary>
+    public string? EvidenceGaps { get; set; }
     public string Markdown { get; set; } = "";
+}
+
+/// <summary>One first-class evidence gap row (report-evidence): deterministic detection at
+/// done time (write-up capture unreachable or missing). Unique per (plan_id, kind).</summary>
+public sealed class PlanEvidenceGapRow
+{
+    public string PlanId { get; set; } = "";
+    public string Kind { get; set; } = "";
+    public string Reason { get; set; } = "";
+    public string? Detail { get; set; }
+    public long RecordedAt { get; set; }
+    public string? RecordedBy { get; set; }
+    public string ActorHarness { get; set; } = "unknown";
+
+    public DateTimeOffset Recorded => DateTimeOffset.FromUnixTimeMilliseconds(RecordedAt);
 }
 
 public sealed class WorkerHistoryRow

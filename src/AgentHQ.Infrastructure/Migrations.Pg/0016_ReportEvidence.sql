@@ -1,0 +1,20 @@
+-- 0016_ReportEvidence.sql (PostgreSQL) — twin of Migrations/0018_ReportEvidence.sql.
+-- identity harness, plans.facts_backfilled, worker_plans projection of facts_backfilled +
+-- evidence_gaps, and the first-class plan_evidence_gaps table. BIGINT epoch-ms columns.
+ALTER TABLE identities ADD COLUMN harness TEXT;
+ALTER TABLE plans ADD COLUMN facts_backfilled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE worker_plans ADD COLUMN facts_backfilled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE worker_plans ADD COLUMN evidence_gaps TEXT;
+
+CREATE TABLE IF NOT EXISTS plan_evidence_gaps (
+  plan_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  detail TEXT,
+  recorded_at BIGINT NOT NULL,
+  recorded_by TEXT,
+  actor_harness TEXT NOT NULL DEFAULT 'unknown',
+  PRIMARY KEY (plan_id, kind)
+);
+
+CREATE INDEX IF NOT EXISTS plan_evidence_gaps_plan_idx ON plan_evidence_gaps(plan_id);

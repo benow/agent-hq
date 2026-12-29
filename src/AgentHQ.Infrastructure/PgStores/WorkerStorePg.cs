@@ -213,15 +213,15 @@ public sealed class WorkerStorePg : IWorkerStore
                 content_hash, checked, total, version, created_at, updated_at, finished_at, markdown,
                 claimed_by, claimed_at, claim_worktree, claim_branch, write_scope,
                 title, summary, user_impact, origin, waiting_on, landed_sha, deployed_sha,
-                deploy_run_id, verified_by, verified_at, done_at,
-                depends_on, unblocks, supersedes, superseded_by)
+                deploy_run_id, verified_by, verified_at, done_at, facts_backfilled,
+                depends_on, unblocks, supersedes, superseded_by, evidence_gaps)
                 VALUES (@WorkerId, @Id, @Slug, @Name, @Description, @RepositoryId, @FilePath, @Status, @Priority,
                 @IsBlocked, @BlockedReason, @SessionExternalId, @ImplementedBySessionId, @ContentHash,
                 @Checked, @Total, @Version, @CreatedAt, @UpdatedAt, @FinishedAt, @Markdown,
                 @ClaimedBy, @ClaimedAt, @ClaimWorktree, @ClaimBranch, @WriteScope,
                 @Title, @Summary, @UserImpact, @Origin, @WaitingOn, @LandedSha, @DeployedSha,
-                @DeployRunId, @VerifiedBy, @VerifiedAt, @DoneAt,
-                @DependsOn, @Unblocks, @Supersedes, @SupersededBy)
+                @DeployRunId, @VerifiedBy, @VerifiedAt, @DoneAt, @FactsBackfilled,
+                @DependsOn, @Unblocks, @Supersedes, @SupersededBy, @EvidenceGaps)
                 """, p, tx);
 
         await conn.ExecuteAsync("DELETE FROM worker_history WHERE worker_id = @workerId", new { workerId }, tx);

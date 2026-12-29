@@ -14,11 +14,16 @@ public static class PlanMetadataLimits
     public const int OriginMax = 240;
 }
 
-/// <summary>Explicit actor harness on write tools (plan-report-metadata R6). Never guessed
-/// from a session id; omitted means <see cref="Unknown"/>.</summary>
+/// <summary>Actor harness vocabulary (plan-report-metadata R6, report-evidence). The harness
+/// is resolved server-side from the authenticated caller (cookie -> <see cref="Human"/>,
+/// bearer -> the identity harness or username, loopback session -> its provider, loopback
+/// with no session -> <see cref="Local"/>). <see cref="Unknown"/> survives only on legacy
+/// stored rows; new writes never store it. An explicit client harness is ignored.</summary>
 public static class PlanHarness
 {
     public const string Unknown = "unknown";
+    public const string Human = "human";
+    public const string Local = "local";
     public const int MaxLength = 40;
 
     public static string Normalize(string? raw)
@@ -28,6 +33,64 @@ public static class PlanHarness
         if (text.Length > MaxLength)
             throw new ArgumentException($"harness must be at most {MaxLength} characters (got {text.Length})", nameof(raw));
         return text;
+    }
+
+    /// <summary>Write-path default (report-evidence): an omitted harness resolves to
+    /// <see cref="Local"/> rather than <see cref="Unknown"/>, so no new transition is ever
+    /// attributed to "unknown".</summary>
+    public static string NormalizeOrDefault(string? raw)
+    {
+        var text = (raw ?? "").Trim();
+        return text.Length == 0 ? Local : Normalize(text);
+    }
+
+    /// <summary>An identity's harness as stored by the admin surface: trimmed lowercase,
+    /// empty (or the legacy "unknown") means "not set" (null) so the bearer resolver falls
+    /// back to the identity username.</summary>
+    public static string? NormalizeIdentity(string? raw)
+    {
+        var text = (raw ?? "").Trim().ToLowerInvariant();
+        if (text.Length == 0) return null;
+        if (text.Length > MaxLength)
+            throw new ArgumentException($"harness must be at most {MaxLength} characters (got {text.Length})", nameof(raw));
+        return text == Unknown ? null : text;
+    }
+
+    /// <summary>Bearer/cookie resolution for an authenticated identity: the stored identity
+    /// harness when usable, else the identity username; <see cref="Local"/> when neither is
+    /// available. Never yields <see cref="Unknown"/>.</summary>
+    public static string FromIdentity(string? harness, string? username)
+    {
+        var h = (harness ?? "").Trim().ToLowerInvariant();
+        if (h.Length > 0 && h != Unknown)
+            return h.Length > MaxLength ? h[..MaxLength] : h;
+        var u = (username ?? "").Trim().ToLowerInvariant();
+        if (u.Length == 0) return Local;
+        return u.Length > MaxLength ? u[..MaxLength] : u;
+    }
+}
+
+/// <summary>Done gate (report-evidence): a plan may enter <c>done</c> only when its report
+/// metadata declares a non-empty user impact and origin. Engineering-only work is explicit:
+/// the userImpact value <see cref="EngineeringOnlyUserImpact"/>; origin is always required
+/// (provenance is never "no origin"). Pure rule; PlanService applies it to every path into
+/// done after applying the plan document's declared metadata.</summary>
+public static class PlanDoneGate
+{
+    public const string EngineeringOnlyUserImpact = "No user impact — engineering only";
+
+    /// <summary>Returns null when the plan is ready for done, else a clear refusal naming the
+    /// missing field(s) and the explicit engineering-only value.</summary>
+    public static string? Validate(string? userImpact, string? origin)
+    {
+        var missing = new List<string>();
+        if (string.IsNullOrWhiteSpace(userImpact)) missing.Add("userImpact");
+        if (string.IsNullOrWhiteSpace(origin)) missing.Add("origin");
+        if (missing.Count == 0) return null;
+        return "done refused: missing required report metadata: " + string.Join(", ", missing) + ". " +
+               "Declare the missing header line(s) (User impact: / Origin:) in the plan file or set them with " +
+               "set_plan_metadata before marking done. For engineering-only work set userImpact to " +
+               $"\"{EngineeringOnlyUserImpact}\"; origin is always required.";
     }
 }
 

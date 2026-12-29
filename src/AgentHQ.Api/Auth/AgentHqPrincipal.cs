@@ -1,14 +1,33 @@
 using AgentHQ.Core.Auth;
+using AgentHQ.Core.Plans;
 
 namespace AgentHQ.Api.Auth;
 
-/// <summary>The resolved caller on one request. Loopback requests carry the synthetic
-/// loopback admin (the trusted perimeter: the ZCode hook, local curl, the test host);
-/// everything else carries a database identity. Kept in <c>HttpContext.Items</c> —
-/// never a static.</summary>
-public sealed record AgentHqPrincipal(string Username, string Role, string? TokenId, bool FromLoopback)
+/// <summary>How the caller presented itself on this request. The credential kind decides the
+/// server-resolved actor harness (report-evidence): a cookie session is a person
+/// (<c>human</c>), a bearer token stamps the identity's harness (else its username), and
+/// loopback with no credential is <c>local</c> unless the caller names a session (its
+/// provider).</summary>
+public static class CredentialKinds
 {
-    public static readonly AgentHqPrincipal LoopbackAdmin = new("loopback", AuthRoles.Admin, null, true);
+    public const string Loopback = "loopback";
+    public const string Bearer = "bearer";
+    public const string Cookie = "cookie";
+}
+
+/// <summary>The resolved caller on one request. Loopback requests carry the synthetic
+/// loopback admin (the trusted perimeter: the ZCode hook, local curl, the test host) unless
+/// they presented a valid bearer/cookie, in which case the identity is resolved so a local
+/// client still stamps its identity harness. Everything else carries a database identity.
+/// <see cref="Harness"/> is the server-resolved actor harness for this caller. Kept in
+/// <c>HttpContext.Items</c> — never a static.</summary>
+public sealed record AgentHqPrincipal(
+    string Username, string Role, string? TokenId, bool FromLoopback,
+    string CredentialKind = CredentialKinds.Loopback,
+    string Harness = PlanHarness.Local)
+{
+    public static readonly AgentHqPrincipal LoopbackAdmin =
+        new("loopback", AuthRoles.Admin, null, true, CredentialKinds.Loopback, PlanHarness.Local);
 
     public bool IsAdmin => Role == AuthRoles.Admin;
 

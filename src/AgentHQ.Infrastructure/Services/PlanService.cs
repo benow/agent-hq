@@ -16,14 +16,14 @@ public sealed record TransitionOutcome(
     PlanRow? Plan);
 
 /// <summary>Who is acting: actor_type (session / openclaw / andy / ui), the session id, and
-/// the explicit actor harness (dsh/cursor/glm/…; omitted = unknown, never guessed).</summary>
+/// the server-resolved actor harness (dsh/cursor/glm/…; resolved from the authenticated caller
+/// at the API boundary — never client-supplied; omitted defaults to <c>local</c> so new writes
+/// never store <c>unknown</c>).</summary>
 public sealed record TransitionActor(string Type, string? SessionId, string? Harness = null)
 {
-    public static TransitionActor Session(string sessionId) => new("session", sessionId);
-    public static TransitionActor Human(string sessionId = "ui") => new("andy", sessionId);
-    public string HarnessName => string.IsNullOrWhiteSpace(Harness)
-        ? Core.Plans.PlanHarness.Unknown
-        : Core.Plans.PlanHarness.Normalize(Harness);
+    public static TransitionActor Session(string sessionId, string? harness = null) => new("session", sessionId, harness);
+    public static TransitionActor Human(string sessionId = "ui", string? harness = null) => new("andy", sessionId, harness);
+    public string HarnessName => Core.Plans.PlanHarness.NormalizeOrDefault(Harness);
 }
 
 /// <summary>Result of resolving a &lt;file&gt; argument and applying a command.</summary>
@@ -42,6 +42,13 @@ public sealed class PlanService
     private readonly Serilog.ILogger _log;
     private readonly Dictionary<string, PlanDirWatcher> _watchers = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _pathGates = new(StringComparer.Ordinal);
+    private Func<string, Task<bool>>? _hasLinkedWriteup;
+
+    /// <summary>Wires the completion-evidence lookup used by done-time gaps (report-evidence):
+    /// a plan with a linked write-up never gets a <c>writeup-missing</c> gap. The hub wires
+    /// FeatureWriteupService; a spoke uses its own store (the Status Log tokens cover the
+    /// rest).</summary>
+    public void UseWriteupLinkLookup(Func<string, Task<bool>> lookup) => _hasLinkedWriteup = lookup;
 
     /// <summary>How long a plan claim stays live before another session may take it over or
     /// release it (collision-guards R1; AGENTHQ_CLAIM_TTL_MINUTES, default 30).</summary>
@@ -643,7 +650,7 @@ public sealed class PlanService
     public async Task<TransitionOutcome> ClaimPlanAsync(PlanRow plan, string holder,
         string? worktree, string? branch, string? note, string actorType, string? harness = null)
     {
-        var actorHarness = HarnessOrUnknown(harness);
+        var actorHarness = HarnessOrDefault(harness);
         if (string.IsNullOrWhiteSpace(holder))
             return Fail(plan, "claim requires a session or agent id (the holder of record)");
         var now = DateTimeOffset.UtcNow;
@@ -703,7 +710,7 @@ public sealed class PlanService
     public async Task<TransitionOutcome> ReleasePlanAsync(PlanRow plan, string? sessionId,
         string? note, string actorType, string? harness = null)
     {
-        var actorHarness = HarnessOrUnknown(harness);
+        var actorHarness = HarnessOrDefault(harness);
         var now = DateTimeOffset.UtcNow;
         var current = await _plans.GetAsync(plan.Id) ?? plan;
         if (string.IsNullOrWhiteSpace(current.ClaimedBy))
@@ -765,7 +772,7 @@ public sealed class PlanService
     public async Task<TransitionOutcome> SetWriteScopeAsync(PlanRow plan,
         IEnumerable<string>? writeScope, string? sessionId, string actorType, string? harness = null)
     {
-        var actorHarness = HarnessOrUnknown(harness);
+        var actorHarness = HarnessOrDefault(harness);
         var (scope, errors) = WriteScope.Validate(writeScope);
         if (errors.Count > 0)
             return Fail(plan, "writeScope refused: " + string.Join("; ", errors));
@@ -833,7 +840,7 @@ public sealed class PlanService
     private async Task<TransitionOutcome?> ClaimForWorkAsync(PlanRow plan, string? actorSessionId,
         string actorType, string? harness = null)
     {
-        var actorHarness = HarnessOrUnknown(harness);
+        var actorHarness = HarnessOrDefault(harness);
         var holder = string.IsNullOrWhiteSpace(actorSessionId) ? actorType : actorSessionId!;
         var now = DateTimeOffset.UtcNow;
         var current = await _plans.GetAsync(plan.Id) ?? plan;
@@ -946,7 +953,7 @@ public sealed class PlanService
         PlanOutcomeFacts? outcome = null, string? harness = null)
     {
         string? actorHarness;
-        try { actorHarness = HarnessOrUnknown(harness); }
+        try { actorHarness = HarnessOrDefault(harness); }
         catch (ArgumentException ex) { return Fail(plan, ex.Message); }
         PlanOutcomeFacts? normalizedOutcome = null;
         if (outcome is { HasAny: true })
@@ -1006,6 +1013,14 @@ public sealed class PlanService
                 "retire that duplicate holder with retire_duplicate_holder, then retry close_archived_plan");
 
         var alreadyThere = string.Equals(registered, target, StringComparison.Ordinal);
+        if (status != PlanStatus.Done)
+        {
+            // The archived copy's header is the authored metadata; apply it before the gate so
+            // a freshly edited header counts, and refuse before re-pointing or writing status.
+            (plan, var gateError) = await PrepareDoneAsync(plan, target);
+            if (gateError is not null) return Fail(plan, gateError);
+        }
+
         if (status == PlanStatus.Done && alreadyThere)
         {
             _log.Information("close_archived_plan: {Slug} already done at {Path}", plan.Slug, target);
@@ -1278,6 +1293,8 @@ public sealed class PlanService
 
         if (markDone)
         {
+            (updated, var gateError) = await PrepareDoneAsync(updated);
+            if (gateError is not null) return Fail(updated, gateError);
             var fromStatus = PlanStatusCodes.FromCode(updated.Status);
             await RecordTransitionAsync(updated, fromStatus, PlanStatus.Done, "reconcile", null,
                 "reconcile", null, note, sodWarning: false, viaShortcut: false,
@@ -1396,7 +1413,7 @@ public sealed class PlanService
         string actorHarness;
         try
         {
-            actorHarness = HarnessOrUnknown(harness);
+            actorHarness = HarnessOrDefault(harness);
             if (patch.HasTitle) patch.Title = PlanMetadataValidation.ValidateTitle(patch.Title);
             if (patch.HasSummary) patch.Summary = PlanMetadataValidation.ValidateSummary(patch.Summary);
             if (patch.HasUserImpact) patch.UserImpact = PlanMetadataValidation.ValidateUserImpact(patch.UserImpact);
@@ -1569,7 +1586,7 @@ public sealed class PlanService
         string actorHarness;
         try
         {
-            actorHarness = HarnessOrUnknown(harness);
+            actorHarness = HarnessOrDefault(harness);
             facts = NormalizeOutcome(facts);
         }
         catch (ArgumentException ex)
@@ -1579,11 +1596,16 @@ public sealed class PlanService
         var error = ValidateOutcomeForStatus(facts, plan.Status);
         if (error is not null) return Fail(plan, error);
 
+        // Post-done facts are the flagged exception path (report-evidence): recording facts on
+        // an already-done plan is a backfill, marked on the event and on the plan. Facts passed
+        // with the transition entering done (or on a verified plan) are native.
+        var backfill = plan.Status == "done" && facts.HasAny;
         if (plan.Status == "done" && facts.DoneAt is null && plan.DoneAt is null)
             facts.DoneAt = DateTimeOffset.UtcNow; // doneAt defaults to now when a done plan has none
         var ms = OutcomeToMs(facts, plan.Status);
         await _plans.SetOutcomeAsync(plan.Id, ms.VerifiedBy, ms.VerifiedAt, ms.LandedSha,
             ms.DeployedSha, ms.DeployRunId, ms.DoneAt);
+        if (backfill) await _plans.SetFactsBackfilledAsync(plan.Id, true);
         var updated = (await _plans.GetAsync(plan.Id))!;
         var actor = actorSessionId ?? actorType;
         var cleanNote = OneLine(note);
@@ -1605,11 +1627,13 @@ public sealed class PlanService
             actor, actorType, actorSessionId, actorHarness, note = cleanNote,
             verifiedBy = updated.VerifiedBy, verifiedAt = updated.VerifiedAt,
             landedSha = updated.LandedSha, deployedSha = updated.DeployedSha,
-            deployRunId = updated.DeployRunId, doneAt = updated.DoneAt
+            deployRunId = updated.DeployRunId, doneAt = updated.DoneAt,
+            backfill = backfill ? true : (bool?)null,
+            factsBackfilled = updated.FactsBackfilledBool ? true : (bool?)null
         });
-        _log.Information("plan outcome recorded {Slug} status={Status} verifiedBy={VerifiedBy} landed={Landed} deployed={Deployed} by {Actor} harness={Harness}",
+        _log.Information("plan outcome recorded {Slug} status={Status} verifiedBy={VerifiedBy} landed={Landed} deployed={Deployed} backfill={Backfill} by {Actor} harness={Harness}",
             plan.Slug, updated.Status, updated.VerifiedBy, updated.LandedSha, updated.DeployedSha,
-            actor, actorHarness);
+            backfill, actor, actorHarness);
         return new TransitionOutcome(true, null, Array.Empty<string>(), updated);
     }
 
@@ -1905,6 +1929,15 @@ public sealed class PlanService
         string? gitHead = null;
         PlanStatus target = PlanStateMachine.Target(from, sub);
 
+        // Done gate (report-evidence): every transition into done requires non-empty
+        // userImpact and origin, evaluated after applying the plan file's declared metadata
+        // so a freshly edited header counts even before the watcher observes it.
+        if (target == PlanStatus.Done)
+        {
+            (plan, var gateError) = await PrepareDoneAsync(plan);
+            if (gateError is not null) return Fail(plan, gateError);
+        }
+
         // Short-cut entry: verify on implementing/fixing first records → implemented,
         // attributed to the verifying session.
         if (PlanStateMachine.IsShortCutEntry(sub, from))
@@ -1988,7 +2021,7 @@ public sealed class PlanService
         string? harness = null, string? waitingOn = null, PlanOutcomeFacts? outcome = null)
     {
         string actorHarness;
-        try { actorHarness = HarnessOrUnknown(harness); }
+        try { actorHarness = HarnessOrDefault(harness); }
         catch (ArgumentException ex) { return Fail(plan, ex.Message); }
         if (blocked is not null)
             return await ApplyBlockAsync(plan, blocked.Value, note,
@@ -2009,6 +2042,11 @@ public sealed class PlanService
                 return Fail(plan, "outcome facts only apply when entering verified or done");
             var outcomeError = ValidateOutcomeForStatus(normalizedOutcome, target.Code());
             if (outcomeError is not null) return Fail(plan, outcomeError);
+        }
+        if (target == PlanStatus.Done)
+        {
+            (plan, var gateError) = await PrepareDoneAsync(plan);
+            if (gateError is not null) return Fail(plan, gateError);
         }
 
         var repo = (await _repositories.GetAsync(plan.RepositoryId))!;
@@ -2066,7 +2104,7 @@ public sealed class PlanService
         string actorType, string? actorSessionId, string? note, string? harness = null)
     {
         string actorHarness;
-        try { actorHarness = HarnessOrUnknown(harness); }
+        try { actorHarness = HarnessOrDefault(harness); }
         catch (ArgumentException ex) { return Fail(plan, ex.Message); }
         if (string.IsNullOrWhiteSpace(actorType))
             return Fail(plan, "restore_plan requires an actor");
@@ -2157,16 +2195,77 @@ public sealed class PlanService
     private static TransitionOutcome Fail(PlanRow plan, string error) =>
         new(false, error, Array.Empty<string>(), plan);
 
+    /// <summary>Reports-evidence done preparation: applies the plan document's declared
+    /// metadata (header User impact:/Origin:, so a freshly edited header counts before the
+    /// watcher runs) and runs the done gate. Returns the refreshed row and null error when
+    /// ready; a refusal names the missing field(s) and writes nothing but the document
+    /// metadata. When the file cannot be read the stored metadata is used (logged warning).</summary>
+    private async Task<(PlanRow Plan, string? Error)> PrepareDoneAsync(PlanRow plan, string? markdownPath = null)
+    {
+        var updated = plan;
+        var path = markdownPath ?? plan.FilePath;
+        try
+        {
+            if (File.Exists(path))
+            {
+                var markdown = await File.ReadAllTextAsync(path);
+                (updated, _) = await PlanDocumentMetadataService.ApplyDocumentAsync(
+                    _plans, plan, markdown, fillFallbacks: false, _log);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log.Warning(ex, "done gate could not read plan file {File} for slug={Slug}; using stored metadata",
+                path, plan.Slug);
+        }
+        return (updated, PlanDoneGate.Validate(updated.UserImpact, updated.Origin));
+    }
+
+    /// <summary>Deterministic evidence-gap detection at done time (report-evidence): reads the
+    /// plan file's Status Log write-up tokens and the linked-write-up lookup, then records one
+    /// idempotent row per gap kind.</summary>
+    private async Task RecordDoneEvidenceGapsAsync(PlanRow plan, string actorType,
+        string? actorSessionId, string actorHarness)
+    {
+        string? markdown = null;
+        try
+        {
+            if (File.Exists(plan.FilePath))
+                markdown = await File.ReadAllTextAsync(plan.FilePath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log.Warning(ex, "evidence-gap detection could not read plan file {File} for slug={Slug}; using no Status Log tokens",
+                plan.FilePath, plan.Slug);
+        }
+        var hasLinked = _hasLinkedWriteup is not null && await _hasLinkedWriteup(plan.Id);
+        var gaps = PlanEvidenceGapDetector.Detect(markdown, hasLinked);
+        if (gaps.Count == 0) return;
+        await _plans.RecordEvidenceGapsAsync(plan.Id, gaps, actorSessionId ?? actorType, actorHarness);
+        _log.Information("plan {Slug} recorded evidence gaps at done: {Gaps}",
+            plan.Slug, string.Join(", ", gaps.Select(g => g.Kind)));
+    }
+
     internal async Task RecordTransitionAsync(PlanRow plan, PlanStatus from, PlanStatus to,
         string actorType, string? actorSessionId, string? command, string? gitHead,
         string? note, bool sodWarning, bool viaShortcut = false, string? harness = null,
         string? eventType = null, bool bulk = false, PlanOutcomeFacts? outcome = null)
     {
         string actorHarness;
-        try { actorHarness = HarnessOrUnknown(harness); }
-        catch (ArgumentException) { actorHarness = PlanHarness.Unknown; }
+        try { actorHarness = HarnessOrDefault(harness); }
+        catch (ArgumentException) { actorHarness = PlanHarness.Local; }
+        if (to == PlanStatus.Done)
+        {
+            // Defense in depth: every path into done runs PrepareDoneAsync first; a path that
+            // skips the gate must never write done rather than silently store invalid metadata.
+            var gateError = PlanDoneGate.Validate(plan.UserImpact, plan.Origin);
+            if (gateError is not null)
+                throw new InvalidOperationException($"done gate bypassed: {gateError}");
+        }
         var cleanNote = OneLine(note);
         await _plans.SetStatusAsync(plan.Id, to.Code());
+        if (to == PlanStatus.Done)
+            await _plans.SetFactsBackfilledAsync(plan.Id, false); // native done transition, not a backfill
         if (to is PlanStatus.Verified or PlanStatus.Done)
         {
             var normalized = outcome is { HasAny: true } ? NormalizeOutcome(outcome) : new PlanOutcomeFacts();
@@ -2178,6 +2277,18 @@ public sealed class PlanService
                 await _plans.SetOutcomeAsync(plan.Id, ms.VerifiedBy, ms.VerifiedAt, ms.LandedSha,
                     ms.DeployedSha, ms.DeployRunId, ms.DoneAt);
             }
+        }
+        if (to == PlanStatus.Done)
+        {
+            // Fresh done transition (including a reopened plan's second done): re-detect gaps
+            // rather than carrying stale rows from an earlier done state.
+            await _plans.ClearEvidenceGapsAsync(plan.Id);
+            await RecordDoneEvidenceGapsAsync(plan, actorType, actorSessionId, actorHarness);
+        }
+        else if (from == PlanStatus.Done)
+        {
+            // Reopened: gaps describe the current done state, so leaving done clears them.
+            await _plans.ClearEvidenceGapsAsync(plan.Id);
         }
         await _plans.AddHistoryAsync(new HistoryRow
         {
@@ -2210,7 +2321,7 @@ public sealed class PlanService
             plan.Slug, from.Code(), to.Code(), actorSessionId ?? actorType, command, actorHarness, bulk);
     }
 
-    private static string HarnessOrUnknown(string? raw) => PlanHarness.Normalize(raw);
+    private static string HarnessOrDefault(string? raw) => PlanHarness.NormalizeOrDefault(raw);
 
     private static string? OneLine(string? note)
     {

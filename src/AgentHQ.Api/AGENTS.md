@@ -54,6 +54,18 @@ Behaviour is documented in [docs/features/api.md](../../docs/features/api.md),
   `ReaderMcpFilters` omits writes from `tools/list` and refuses `tools/call`.
 - **MCP tools read the caller via `IHttpContextAccessor`** for attribution (`UpdatePlanStatus`
   records the authenticated username as the actor; loopback keeps `openclaw`).
+- **Actor harness is server-side (`Auth/CallerHarness.cs`).** `AgentHqPrincipal` carries
+  `CredentialKind` + `Harness`: cookie → `human`, bearer → identity harness else username,
+  loopback with a named known session → mirrored session provider (`zcode`), loopback no session
+  → `local`. Loopback requests that present a valid bearer/cookie resolve that identity (still
+  full-trust `FromLoopback=true`); an invalid loopback token falls back to the admin principal.
+  Every write endpoint/MCP tool resolves the harness via `CallerHarness` and ignores any
+  client-supplied `harness` (the MCP tools keep a deprecated `JsonElement? harness = null` for
+  SDK compatibility; REST request records dropped the property). Routed spoke payloads carry the
+  hub-resolved harness; the spoke re-resolves locally when it applies. Identity admin:
+  `POST /auth/identities` accepts `harness`, `PATCH /auth/identities/{username}` sets/clears it,
+  login/list expose `harness` + `resolvedHarness`; the harness is read per request, not baked
+  into tokens.
 - **`GET /dashboard` and MCP `get_dashboard` share `DashboardService.BuildAsync`** and must be
   passed the same inputs (including `IBuildStore` for build-step session liveness — the build
   rows are what make Cursor/DSH/external sessions live without a registry row). A new snapshot
@@ -146,6 +158,12 @@ is diagnosed. A new failure mode added here must record one too.
   optional `JsonElement?` (`writeScope` accepts a JSON array or comma/newline string) so existing
   clients that omit both keep working; rows carry `claimedBy`/`claimedAt`/`claimWorktree`/
   `claimBranch`/`writeScope`/`clashes` on list/read/dashboard payloads.
+- **Done gate / evidence gaps / backfill** (report-evidence): write paths resolve the actor
+  harness server-side and drop client authority; `read_plan`/`list_plans`/`/plans`/`/overview`
+  expose `factsBackfilled`, `evidenceGaps`, `hasEvidenceGap`; `get_daily_digest` items add
+  `factsBackfilled`, `evidenceGaps`/`hasEvidenceGap`, `transition.backfill`, and the result adds
+  a top-level flattened `evidenceGaps`. `PlanDoneGate` refusals surface as `422` /
+  `{ok:false,error}` naming missing `userImpact`/`origin`.
 - **`JsonElement` payloads must be serialized to text** in tool results (see `GetEvents`), or the
   SDK renders `{"ValueKind": …}`.
 - **MCP results are camelCase on the wire whatever you author** — the SDK serializer applies the
@@ -199,10 +217,12 @@ The Agent HQ MCP tools are self-describing; orient with `get_overview`.
   `""`/`[]` = clear), `set_plan_blocked` (`blockedReason` preferred, `reason` accepted as an
   alias), `record_plan_outcome`, and read-only `get_daily_digest` (in
   `ReaderMcpCatalog.ReadTools`; `since < until`, max 31 days). New write tools are in
-  `RefusedTools`. Optional `harness` (`JsonElement?`) on the write tools records explicit
-  actor harness (`unknown` when omitted). `close_archived_plan` accepts optional outcome facts
+  `RefusedTools`. Optional `harness` (`JsonElement?`) on the write tools is deprecated and
+  ignored — the harness is resolved server-side (see `CallerHarness`). `close_archived_plan`
+  accepts optional outcome facts
   (`verifiedBy`/`verifiedAt`/`landedSha`/`deployedSha`/`deployRunId`/`doneAt`) + `harness`,
-  persisted on the done transition; `doneAt` defaults to now on entering done.
+  persisted on the done transition; `doneAt` defaults to now on entering done. Entering done
+  requires `userImpact` + `origin` (archived file header counts); gaps are recorded at done.
 - REST: `PATCH /plans/{id}/metadata`, `POST /plans/{id}/outcome`, `POST /plans/{id}/close-archived`
   and `PATCH /plans/{id}/status` gained blockedReason/waitingOn/harness/outcome facts; all route
   spoke-projected plans to the owning spoke via FleetService (facts/harness ride the routed
