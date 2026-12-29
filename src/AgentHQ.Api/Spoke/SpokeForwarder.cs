@@ -382,6 +382,7 @@ public sealed class SpokeForwarder
         bool Meta = false, long? Priority = null, string? SessionId = null,
         bool CloseArchived = false, string? ArchivedPath = null, string? Note = null,
         bool RetireDuplicate = false, string? CanonicalSlug = null,
+        bool Restore = false, string? RestoreStatus = null,
         bool Claim = false, string? Holder = null, string? Worktree = null, string? Branch = null,
         bool Release = false, bool SetWriteScope = false,
         string? Harness = null, bool Metadata = false, PlanMetadataPatch? Patch = null,
@@ -439,6 +440,21 @@ public sealed class SpokeForwarder
                             throw new InvalidOperationException(outcome.Error ?? "retire_duplicate_holder refused");
                         _log.Information("spoke: routed retire_duplicate_holder removed {Slug}; file kept at {File}",
                             payload.Slug, outcome.Plan?.FilePath);
+                    }
+                    else if (payload.Restore)
+                    {
+                        var target = PlanStatusCodes.FromCode(
+                            payload.RestoreStatus ?? throw new InvalidOperationException("restore payload without a target status"));
+                        var outcome = await _plans.RestoreAbandonedBySlugAsync(repo.Id,
+                            payload.Slug ?? throw new InvalidOperationException("restore payload without a slug"),
+                            target, payload.ActorType,
+                            string.IsNullOrWhiteSpace(payload.SessionId) ? payload.Actor : payload.SessionId,
+                            string.IsNullOrWhiteSpace(payload.Note) ? null : payload.Note,
+                            payload.Harness);
+                        if (!outcome.Ok)
+                            throw new InvalidOperationException(outcome.Error ?? "restore_plan refused");
+                        _log.Information("spoke: routed restore_plan revived {Slug} to {Status}",
+                            payload.Slug, outcome.Plan?.Status);
                     }
                     else if (payload.Metadata)
                     {

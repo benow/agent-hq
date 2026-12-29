@@ -301,6 +301,25 @@ target path. A spoke-projected plan returns `202` with `{routed: true, workerId,
 (the facts and harness ride the routed close command). This is the same service as MCP
 `close_archived_plan`. `PATCH /plans/{id}/status` still cannot jump `submitted → done`.
 
+### `POST /plans/{id}/restore`
+
+```json
+{"status": "verified", "sessionId": "ses_…", "by": "openclaw",
+ "note": "code landed in 8d8efe593; proof passed", "harness": "dsh"}
+```
+
+The audited repair for an accidentally abandoned plan. Only a row currently in `abandoned`
+can be restored, and only to `refining`, `in_review`, `implementing`, `implemented`,
+`verifying`, `fixing`, `verified` or `deferred` — `done` and `submitted` are refused (a
+verified plan closes through the normal `done` path; a restore never erases progress).
+`by` is the actor (the authenticated identity or `"andy"` on the browser path) and `note` is
+the required reason; `sessionId` and `harness` are optional. The move is recorded as history
+and a `plan.status_changed` event with command `restore_plan`, not as a `/plan` transition.
+`422` for a non-abandoned row, a disallowed target, or a missing reason; `400` for an unknown
+status. A spoke-projected plan returns `202` with `{routed: true, workerId, commandId}`
+(the target, actor, reason and harness ride the routed restore command) and applies on the
+next projection refresh. This is the same service as MCP `restore_plan`.
+
 ### `POST /plans/{id}/retire-duplicate`
 
 ```json

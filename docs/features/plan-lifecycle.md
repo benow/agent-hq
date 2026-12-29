@@ -203,6 +203,7 @@ never parses prose into decisions.
 | `PATCH /plans/{id}/status`, MCP `update_plan_status` | The project-manager agent, or recovery | `openclaw` (or the session you name) |
 | `POST /plans/{id}/close-archived`, MCP `close_archived_plan` | Closing a plan whose file is already archived | `openclaw` (or the session you name) |
 | `POST /plans/{id}/retire-duplicate`, MCP `retire_duplicate_holder` | Deleting a watcher duplicate (`{slug}-N`) on an archive path, or on a live path the canonical row still owns | `openclaw` (or the session you name) |
+| `POST /plans/{id}/restore`, MCP `restore_plan` | The audited repair path for an accidentally abandoned row (only to the allowlisted lifecycle targets; actor + reason recorded) | `openclaw` (or the session you name) |
 | `reconcile-plans --apply` — the ledger reconciliation CLI | An operator repairing drift between the ledger and `origin/main` | `reconcile` (no session) |
 
 The first three run through the same service and enforce the same state machine. A browser
@@ -225,6 +226,15 @@ If a watcher-created duplicate (`{slug}-2`) already holds the archive path, clos
 close can finish the canonical row. The same tool retires a live-path `{slug}-N` holder
 when the canonical row still owns that path; the canonical status is left unchanged.
 Retire is not a lifecycle move.
+
+`restore_plan` is the only way back from an accidental abandon. It is not a state-machine
+edge (`/plan` commands, `update_plan_status` and the browser action table still cannot leave
+`abandoned`) and it refuses `done` and `submitted`; the target must be one of `refining`,
+`in_review`, `implementing`, `implemented`, `verifying`, `fixing`, `verified` or `deferred`.
+The caller must supply an actor and a non-empty reason, and the row records history/event
+command `restore_plan` with the from/to status, actor, harness and reason. `verified` is the
+truthful restore for a plan whose code already landed and whose proof already passed; closure
+still runs through the normal done path. Spoke-owned plans are routed to the owning spoke.
 
 `reconcile-plans --apply` records abandons through the normal command route
 (`command = "/plan abandon"`) and its own mark-done/re-point corrections with

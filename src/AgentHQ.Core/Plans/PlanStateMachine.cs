@@ -58,6 +58,29 @@ public static class PlanStateMachine
         [(PlanStatus.Done, "abandon")] = PlanStatus.Abandoned,
     };
 
+    /// <summary>
+    /// Explicit target allowlist for <c>restore_plan</c> (the audited repair path for an
+    /// accidentally abandoned row). Restore is not a lifecycle edge: only an <c>abandoned</c>
+    /// row may use it, and only to one of these states. <c>submitted</c> is excluded (a
+    /// restore must not erase progress), <c>abandoned</c> is the source, and <c>done</c> is
+    /// excluded so closure still runs through the normal done/close path. <c>verified</c> is
+    /// allowed for work whose code already landed and whose proof already passed; the
+    /// caller's mandatory reason is recorded in history.
+    /// </summary>
+    public static readonly IReadOnlySet<PlanStatus> RestorableTargets = new HashSet<PlanStatus>
+    {
+        PlanStatus.Refining,
+        PlanStatus.InReview,
+        PlanStatus.Implementing,
+        PlanStatus.Implemented,
+        PlanStatus.Verifying,
+        PlanStatus.Fixing,
+        PlanStatus.Verified,
+        PlanStatus.Deferred,
+    };
+
+    public static bool IsRestorableTarget(PlanStatus target) => RestorableTargets.Contains(target);
+
     /// <summary>Commands that start or continue development work (session linking applies).</summary>
     public static bool IsWorkCommand(string command) => command is "start" or "implement";
 

@@ -297,6 +297,50 @@ public class SpokeForwarderTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Routed_restore_revives_abandoned_plan_with_audit()
+    {
+        // restore_plan routed from the hub: the spoke — the owner of the row and file — applies
+        // the allowlisted revive with the caller's actor and mandatory reason, and the audit
+        // history row + event carry command restore_plan.
+        var repo = await _repos.RegisterAsync(Path.Combine(_dir, "repo-restore"), "local", null);
+        var planPath = Path.Combine(_dir, "repo-restore", "docs", "plans", "routed-restore.md");
+        Directory.CreateDirectory(Path.GetDirectoryName(planPath)!);
+        await File.WriteAllTextAsync(planPath, "# routed restore");
+        await _plans.InsertAsync(new AgentHQ.Models.PlanRow
+        {
+            Id = "pl-routed-restore", Slug = "routed-restore", Name = "routed restore",
+            RepositoryId = repo.Id, FilePath = planPath, Status = "abandoned"
+        });
+        var store = new PlanStore(_db);
+        var planService = new PlanService(store, _repos, _events, Serilog.Log.Logger);
+        _hub.PendingCommands.Add(
+            "{\"commandId\":\"c-restore\",\"kind\":\"plan.command\",\"repo\":\"repo-restore\"," +
+            "\"actor\":\"restore-sess\",\"payload\":{\"restore\":true,\"restoreStatus\":\"verified\"," +
+            "\"repoName\":\"repo-restore\",\"slug\":\"routed-restore\"," +
+            "\"note\":\"landed 8d8efe593; proof passed\",\"actor\":\"restore-sess\"," +
+            "\"actorType\":\"openclaw\",\"sessionId\":\"restore-sess\",\"harness\":\"dsh\"}," +
+            "\"issuedAt\":\"2026-01-01T00:00:00Z\",\"leaseUntil\":null}");
+        StartForwarder(Options(), plans: planService);
+        await WaitForAsync(() => _hub.Results.Count >= 1, "the restore command result to reach the hub");
+        Assert.True(_hub.Results[0].ok, _hub.Results[0].error);
+        var row = await store.GetAsync("pl-routed-restore");
+        Assert.Equal("verified", row!.Status);
+        var audit = (await store.HistoryAsync("pl-routed-restore"))
+            .Single(h => h.Command == "restore_plan");
+        Assert.Equal("abandoned", audit.FromStatus);
+        Assert.Equal("verified", audit.ToStatus);
+        Assert.Equal("openclaw", audit.ActorType);
+        Assert.Equal("restore-sess", audit.ActorSessionId);
+        Assert.Equal("dsh", audit.ActorHarness);
+        Assert.Equal("landed 8d8efe593; proof passed", audit.Note);
+        var evt = (await _events.ReadSinceAsync(0)).Last(e => e.Type == "plan.status_changed");
+        Assert.Equal("restore_plan", evt.Payload.GetProperty("command").GetString());
+        Assert.Equal("abandoned", evt.Payload.GetProperty("fromStatus").GetString());
+        Assert.Equal("verified", evt.Payload.GetProperty("toStatus").GetString());
+        Assert.Equal("dsh", evt.Payload.GetProperty("actorHarness").GetString());
+    }
+
+    [Fact]
     public async Task Routed_submit_created_event_carries_warnings_and_resolves_known_dependency()
     {
         // D3: the spoke's plan.created event carries the metadata warnings it computed; a

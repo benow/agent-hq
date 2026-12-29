@@ -570,6 +570,47 @@ public static class AgentHqTools
         };
     }
 
+    [McpServerTool, Description("Restore an accidentally abandoned plan to a lifecycle state (audited repair path). Only a row currently in abandoned may be restored. The target must be one of refining, in_review, implementing, implemented, verifying, fixing, verified, deferred — never done (closure still runs through the normal done/close path) and never submitted. An actor and a non-empty reason are required; the move is recorded as a plan.status_changed event and history row with command restore_plan (actor, harness, note), and restore is not a /plan command edge. verified is for work whose code already landed and whose proof already passed. Hub-local plans apply immediately; spoke-projected plans are routed to the owning spoke and return routed=true. by identifies the actor (authenticated identity, else openclaw); sessionId is the acting session; note is the required reason; harness is optional (omitted = unknown).")]
+    public static async Task<object> RestorePlan(string planId, string status, string sessionId,
+        string by, string note, FleetService fleet,
+        Microsoft.AspNetCore.Http.IHttpContextAccessor accessor, JsonElement? harness = null)
+    {
+        var principal = accessor.HttpContext?.GetPrincipal();
+        by = string.IsNullOrWhiteSpace(by)
+            ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
+                ? name : "openclaw"
+            : by;
+        var cleanNote = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+        if (cleanNote is null)
+            return new { ok = false, error = "restore_plan requires a reason (note)" };
+        PlanStatus target;
+        try { target = PlanStatusCodes.FromCode((status ?? "").Trim()); }
+        catch (ArgumentException) { return new { ok = false, error = $"unknown status '{status}'" }; }
+        string? harnessText;
+        try
+        {
+            if (!TryParseNullableString(harness, out harnessText))
+                return new { ok = false, error = "harness must be a string" };
+            harnessText = PlanHarness.Normalize(harnessText);
+        }
+        catch (ArgumentException ex) { return new { ok = false, error = ex.Message }; }
+        var outcome = await fleet.RestoreAbandonedAsync(planId, target, by,
+            string.IsNullOrWhiteSpace(sessionId) ? null : sessionId, cleanNote, harnessText);
+        if (!outcome.Ok) return new { ok = false, error = outcome.Error };
+        if (outcome.Routed)
+            return new
+            {
+                ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                status = target.Code(),
+                note = "the owning spoke revives the row; it appears in read_plan after the next projection refresh"
+            };
+        return new
+        {
+            ok = true, status = outcome.Plan!.Status, slug = outcome.Plan.Slug,
+            file = outcome.Plan.FilePath, warnings = outcome.Warnings
+        };
+    }
+
     [McpServerTool, Description("Update plan metadata: priority (integer, higher = sooner; pass -9223372036854775808 to leave unchanged) and/or manually link the implementing session of record (pass \"\" to leave unchanged; fallback for missed hooks). Spoke-projected plans are routed to the owning spoke.")]
     public static async Task<object> UpdatePlan(string planId, long priority, string sessionId,
         IPlanStore store, FleetService fleet)

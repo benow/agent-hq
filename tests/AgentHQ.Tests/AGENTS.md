@@ -60,6 +60,7 @@ xUnit, one assembly. `dotnet test` is the gate for every change.
 | `ExchangeStateMachineTests.cs` | The Exchange state machine's transitions in isolation |
 | `McpClientTests.cs` | The MCP façade through a real SDK client |
 | `CloseArchivedPlanTests.cs` | Archived-plan close: re-point + mark done, live-file refusal, active-work refusal, lifecycle jump still illegal, idempotent second close |
+| `RestorePlanTests.cs` | Audited abandoned-plan restore: allowlisted targets, never done/submitted, actor+reason required, history/event audit, hub-local and spoke-routed restore, reader exclusion |
 | `DuplicatePlanHolderTests.cs` | Watcher does not adopt an archive copy or a second live holder of a registered slug; path read returns the canonical row; retire_duplicate_holder unblocks close_archived_plan and retires a live-path `{slug}-N` holder |
 | `E2eSimulationTests.cs` | The whole loop, every actor (see below) |
 | `WebUiContractTests.cs` | UI assets, no external requests, fields the UI reads, the command route, build panel/activity contract, description/evidence/What's-new shell contracts, multi-select status filter (source + Node-run pure helper assertions) |

@@ -2055,6 +2055,54 @@ public sealed class PlanService
             blocked, harness, waitingOn, outcome);
     }
 
+    /// <summary>
+    /// Audited repair path for an accidentally abandoned row: revives ONLY a row currently in
+    /// <c>abandoned</c> to an explicitly allowed lifecycle target. It is not a state-machine
+    /// edge — /plan commands, update_plan_status and the browser action table cannot reach
+    /// it — and it refuses done/submitted. Actor and a non-empty reason are required; the
+    /// move is recorded as history/event command <c>restore_plan</c>.
+    /// </summary>
+    public async Task<TransitionOutcome> RestoreAbandonedAsync(PlanRow plan, PlanStatus target,
+        string actorType, string? actorSessionId, string? note, string? harness = null)
+    {
+        string actorHarness;
+        try { actorHarness = HarnessOrUnknown(harness); }
+        catch (ArgumentException ex) { return Fail(plan, ex.Message); }
+        if (string.IsNullOrWhiteSpace(actorType))
+            return Fail(plan, "restore_plan requires an actor");
+        if (string.IsNullOrWhiteSpace(note))
+            return Fail(plan, "restore_plan requires a reason");
+        if (!PlanStatusCodes.AllCodes.Contains(plan.Status))
+            return Fail(plan, $"plan has unknown status '{plan.Status}'");
+        var from = PlanStatusCodes.FromCode(plan.Status);
+        if (from != PlanStatus.Abandoned)
+            return Fail(plan, $"plan is {plan.Status}; restore_plan only revives an abandoned plan");
+        if (!PlanStateMachine.IsRestorableTarget(target))
+            return Fail(plan, $"restore_plan cannot restore to '{target.Code()}'; allowed targets: " +
+                string.Join(", ", PlanStateMachine.RestorableTargets.Select(t => t.Code())));
+
+        var repo = await _repositories.GetAsync(plan.RepositoryId);
+        if (repo is null) return Fail(plan, $"repository {plan.RepositoryId} is not registered");
+        var gitHead = target is PlanStatus.Implementing or PlanStatus.Implemented or PlanStatus.Verified
+            ? GitHead(repo) : null;
+        await RecordTransitionAsync(plan, from, target, actorType, actorSessionId,
+            "restore_plan", gitHead, note, sodWarning: false, harness: actorHarness);
+        plan = (await _plans.GetAsync(plan.Id))!;
+        _log.Information("restore_plan revived {Slug} {From} → {To} by {Actor} reason={Reason}",
+            plan.Slug, from.Code(), target.Code(), actorSessionId ?? actorType, OneLine(note));
+        return new TransitionOutcome(true, null, Array.Empty<string>(), plan);
+    }
+
+    /// <summary>Spoke-side restore addressed by slug (the hub routes the agent-restore path down).</summary>
+    public async Task<TransitionOutcome> RestoreAbandonedBySlugAsync(string repositoryId,
+        string slug, PlanStatus target, string actorType, string? actorSessionId, string? note,
+        string? harness = null)
+    {
+        var plan = await _plans.GetBySlugAsync(repositoryId, slug)
+            ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
+        return await RestoreAbandonedAsync(plan, target, actorType, actorSessionId, note, harness);
+    }
+
     private async Task<TransitionOutcome> ApplyBlockAsync(PlanRow plan, bool block, string? reason,
         TransitionActor actor, string? waitingOnRaw = null, string? blockNote = null)
     {

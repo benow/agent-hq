@@ -480,6 +480,41 @@ public static class ApiEndpoints
             });
         });
 
+        // Audited abandoned-plan restore (the explicit repair path): only an abandoned row,
+        // only to the state-machine allowlist (never done/submitted), actor + reason recorded
+        // as command restore_plan. Same service as MCP restore_plan.
+        app.MapPost("/plans/{id}/restore", async (string id, RestorePlanRequest req,
+            FleetService fleet, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor) =>
+        {
+            var principal = accessor.HttpContext?.GetPrincipal();
+            var by = string.IsNullOrWhiteSpace(req.By)
+                ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name)
+                    ? name : "andy"
+                : req.By;
+            var note = string.IsNullOrWhiteSpace(req.Note) ? null : req.Note.Trim();
+            if (note is null)
+                return Results.UnprocessableEntity(new { ok = false, error = "restore_plan requires a reason (note)" });
+            PlanStatus target;
+            try { target = PlanStatusCodes.FromCode((req.Status ?? "").Trim()); }
+            catch (ArgumentException) { return Results.BadRequest(new { error = $"unknown status '{req.Status}'" }); }
+            var outcome = await fleet.RestoreAbandonedAsync(id, target, by!, req.SessionId, note, req.Harness);
+            if (!outcome.Ok)
+                return outcome.StatusCode == 404
+                    ? Results.NotFound(new { ok = false, error = "not_found", detail = outcome.Error })
+                    : Results.UnprocessableEntity(new { ok = false, error = outcome.Error });
+            if (outcome.Routed)
+                return Results.Accepted(null, new
+                {
+                    ok = true, routed = true, workerId = outcome.WorkerId,
+                    commandId = outcome.CommandId, status = target.Code()
+                });
+            return Results.Ok(new
+            {
+                ok = true, status = outcome.Plan!.Status, slug = outcome.Plan.Slug,
+                file = outcome.Plan.FilePath, warnings = outcome.Warnings
+            });
+        });
+
         // Implement-claim (collision-guards R1): first writer wins. A foreign live claim is
         // refused (422) naming the holder, claim time and release path; the holder's own
         // re-claim refreshes; a stale claim may be taken over. Spoke-projected plans route.
@@ -881,6 +916,8 @@ public static class ApiEndpoints
         string? Harness = null, string? VerifiedBy = null, DateTimeOffset? VerifiedAt = null,
         string? LandedSha = null, string? DeployedSha = null, string? DeployRunId = null,
         DateTimeOffset? DoneAt = null);
+    public record RestorePlanRequest(string? Status, string? SessionId, string? By, string? Note,
+        string? Harness = null);
     public record RetireDuplicateRequest(string? CanonicalPlanId, string? SessionId, string? By, string? Note);
     public record PlanCommandRequest(string? Command, string? Note, string? By);
     public record MessageRequest(string Body, string? By);

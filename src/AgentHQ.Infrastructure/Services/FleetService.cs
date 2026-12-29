@@ -402,6 +402,17 @@ public sealed class FleetService
                 slug = holderSlug, canonicalSlug, note, actor, actorType, sessionId
             }, Dtos.Json));
 
+    /// <summary>Enqueues an audited abandoned-plan restore to the spoke that owns the row.</summary>
+    public Task<string> RouteRestoreAbandonedAsync(SpokeRepoClaim claim, string slug,
+        string targetStatus, string? note, string actor, string actorType, string? sessionId,
+        string? harness = null) =>
+        _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
+            JsonSerializer.SerializeToElement(new
+            {
+                prompt = "", restore = true, restoreStatus = targetStatus, repoName = claim.RepoName,
+                slug, note, actor, actorType, sessionId, harness
+            }, Dtos.Json));
+
     /// <summary>Enqueues an implement claim to the spoke that owns the row (collision-guards
     /// R1): the spoke's row is the truth, and the claim's first-writer-wins rule runs there.</summary>
     public Task<string> RouteClaimAsync(SpokeRepoClaim claim, string slug, string holder,
@@ -634,6 +645,55 @@ public sealed class FleetService
 
         var commandId = await RouteRetireDuplicateAsync(claim, projection.Slug, canonicalSlug, note,
             actorType, actorType, null);
+        return new(true, 202, null, true, projection.WorkerId, commandId, null, []);
+    }
+
+    /// <summary>
+    /// Audited restore of an accidentally abandoned plan (the explicit repair path): hub-local
+    /// applies immediately; a spoke-owned row is validated against the projection and queued
+    /// to the owning spoke. Restore is NOT a lifecycle edge and never reaches done.
+    /// </summary>
+    public async Task<PlanMutationOutcome> RestoreAbandonedAsync(string planId, PlanStatus target,
+        string actorType, string? actorSessionId, string? note, string? harness = null)
+    {
+        var hub = await _plans.GetAsync(planId);
+        if (hub is not null)
+        {
+            var outcome = await _planService.RestoreAbandonedAsync(hub, target, actorType,
+                actorSessionId, note, harness);
+            return outcome.Ok
+                ? new(true, 200, null, false, null, null, outcome.Plan, outcome.Warnings)
+                : new(false, 422, outcome.Error, false, null, null, outcome.Plan, outcome.Warnings);
+        }
+
+        var projection = await GetProjectionAsync(planId);
+        if (projection is null)
+            return new(false, 404, "not found", false, null, null, null, []);
+        if (string.IsNullOrWhiteSpace(actorType))
+            return new(false, 422, "restore_plan requires an actor", false, null, null, null, []);
+        if (string.IsNullOrWhiteSpace(note))
+            return new(false, 422, "restore_plan requires a reason", false, null, null, null, []);
+        if (!PlanStatusCodes.AllCodes.Contains(projection.Status))
+            return new(false, 422, $"plan has unknown status '{projection.Status}'",
+                false, null, null, null, []);
+        var from = PlanStatusCodes.FromCode(projection.Status);
+        if (from != PlanStatus.Abandoned)
+            return new(false, 422,
+                $"plan is {projection.Status}; restore_plan only revives an abandoned plan",
+                false, null, null, null, []);
+        if (!PlanStateMachine.IsRestorableTarget(target))
+            return new(false, 422,
+                $"restore_plan cannot restore to '{target.Code()}'; allowed targets: " +
+                string.Join(", ", PlanStateMachine.RestorableTargets.Select(t => t.Code())),
+                false, null, null, null, []);
+
+        var claim = await FindClaimAsync(projection.WorkerId, projection.RepositoryId);
+        if (claim is null)
+            return new(false, 422,
+                $"repository for plan '{projection.Slug}' is not claimed by a spoke",
+                false, null, null, null, []);
+        var commandId = await RouteRestoreAbandonedAsync(claim, projection.Slug, target.Code(), note,
+            actorSessionId ?? actorType, actorType, actorSessionId, harness);
         return new(true, 202, null, true, projection.WorkerId, commandId, null, []);
     }
 
