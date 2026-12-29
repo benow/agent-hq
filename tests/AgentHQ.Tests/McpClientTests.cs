@@ -36,6 +36,7 @@ public class McpClientTests(AgentHQApp app) : IClassFixture<AgentHQApp>
                      "retire_duplicate_holder",
                      "list_lessons", "get_events", "get_guide",
                      "get_build_status", "list_build_problems", "get_fleet_health",
+                     "restore_plan",
                      "pause_build", "resume_build", "cancel_build",
                      "feature_writeup_record", "feature_writeup_publish", "feature_writeup_list_unseen",
                      "feature_writeup_link",
