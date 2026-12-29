@@ -43,6 +43,13 @@ loopback with no session → `local`. A `harness` property sent in a REST/MCP re
 legacy rows. An identity's harness is read on each request, so changing it takes effect for
 existing tokens.
 
+**Cookie = `human` is transport-based, not identity-bound.** A valid token presented in the
+`agent_hq_token` cookie resolves as `human` regardless of the identity's configured harness,
+while the same token sent as a bearer resolves as the identity's harness/username. The perimeter
+is the trusted LAN (plus the paired edge); use distinct identities/harnesses for attribution
+when a token may travel in both forms, and do not treat the cookie/bearer distinction as a
+security boundary.
+
 ### `POST /auth/login`
 
 ```json
@@ -55,7 +62,11 @@ existing tokens.
   stamp on writes (`harness` else the username).
 - `grant: "cookie"` → `Set-Cookie: agent_hq_token=…; HttpOnly; SameSite=Lax` and no token in the
   body — for the browser; the EventSource SSE reconnect keeps working, and there are no
-  query-string tokens (they leak into logs).
+  query-string tokens (they leak into logs). Its `identity` block carries `harness` (the
+  identity's stored value) and `resolvedHarness: "human"`, matching the write-time rule for a
+  cookie credential. Login accepts `identity.harness` + `resolvedHarness` on both grants: for a
+  token grant `resolvedHarness` is the identity harness else username (the token write rule);
+  for a cookie grant it is always `human`.
 
 Failures: `401 {"ok":false,"error":"bad_credentials"}`; after repeated failures from one source,
 `429 {"ok":false,"error":"rate_limited"}` (five failures in ten minutes arms a five-minute

@@ -54,7 +54,9 @@ public static class AuthEndpoints
                     identity = new
                     {
                         identity.Username, identity.Role, harness = identity.Harness ?? "",
-                        resolvedHarness = AgentHQ.Core.Plans.PlanHarness.FromIdentity(identity.Harness, identity.Username)
+                        // Cookie is transport-based: a browser cookie session always
+                        // resolves as human, whatever harness the identity row carries.
+                        resolvedHarness = AgentHQ.Core.Plans.PlanHarness.Human
                     }
                 });
             }

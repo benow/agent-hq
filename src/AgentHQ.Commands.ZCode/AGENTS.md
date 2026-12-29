@@ -44,7 +44,12 @@ Workflow templates additionally must:
   the header block carries `Worktree:` / `Branch:` / `Started:` only.
 - **End with the state command that records the phase** (space form), and say which transition
   typing the colon command already recorded at prompt time — both spellings parse to the same
-  transition (`PlanCommand` accepts `/plan:<verb>` and `/plan <verb>`).
+  transition (`PlanCommand` accepts `/plan:<verb>` and `/plan <verb>`), **except `/plan:done`**:
+  the colon form is a workflow prompt the hook ignores (`matched:false`, applies
+  `PlanCommand.Colon`), so HQ stays `verified` until the workflow closes done with a
+  facts-carrying call (`update_plan_status`/`record_plan_outcome` status `done` + facts), after
+  archive/merge/push. The space-form `/plan done` remains the explicit no-facts state command
+  (a later outcome is the flagged backfill).
 - **Register before state moves**: a brand-new plan must be registered (hub UI or
   `submit_plan`) before `/plan start` can record it; the hook rejects unregistered plans
   visibly (`hook.rejected`).
@@ -62,7 +67,9 @@ exits `2` (not an error — a deliberate, visible partial install).
   marker starts with the configured version, so bump all files together.
 - `done.md` and `WorkflowCommands/done.md` require non-empty `User impact:` and `Origin:` in the
   header before close (engineering-only uses `No user impact — engineering only`); the hub
-  refuses otherwise and the template says to fix the header and retry.
+  refuses otherwise and the template says to fix the header and retry. `WorkflowCommands/done.md`
+  says `/plan:done` does not move the hub (step 7.1 closes verified→done with facts);
+  `Commands/done.md` documents the space form as the explicit no-facts fallback.
 - Native done facts (`landedSha`/`deployedSha`/`deployRunId`/`verifiedBy`/`verifiedAt`/`doneAt`)
   are passed on the transition that enters `done` (`update_plan_status`,
   `record_plan_outcome(status: "done")`, `close_archived_plan`). A later

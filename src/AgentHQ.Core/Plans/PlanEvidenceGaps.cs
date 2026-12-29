@@ -45,10 +45,12 @@ public static partial class PlanEvidenceGapDetector
     [GeneratedRegex(@"skip\s+reason\s*=\s*([A-Za-z0-9_-]+)", RegexOptions.IgnoreCase)]
     private static partial Regex SkipReason();
 
-    [GeneratedRegex(@"published\b", RegexOptions.IgnoreCase)]
+    // Anchored to the token form after "FEATURE_WRITEUP:" so prose such as "not published"
+    // or "unpublished" in a skip line cannot suppress a capture-unreachable gap.
+    [GeneratedRegex(@"^\s*published\b", RegexOptions.IgnoreCase)]
     private static partial Regex PublishedToken();
 
-    [GeneratedRegex(@"sent\s+link\s*=", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^\s*sent\s+link\s*=", RegexOptions.IgnoreCase)]
     private static partial Regex SentLinkToken();
 
     public static IReadOnlyList<PlanEvidenceGapInfo> Detect(string? markdown, bool hasLinkedWriteup)

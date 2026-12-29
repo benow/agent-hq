@@ -83,8 +83,10 @@ signal of intent, and files are the natural, versioned home for evidence.
 3. It resolves the session: from its mirror, or directly from ZCode if the watcher has not seen
    it yet — a race should not lose a transition.
 4. It matches the prompt against `/plan <command> <file> [reason]` or its workflow twin
-   `/plan:<command> <file> [reason]` — the two spellings are one-to-one
-   ([plan workflow](plan-workflow.md)). Anything else is acknowledged and ignored.
+   `/plan:<command> <file> [reason]` — the two spellings are one-to-one (except
+   `/plan:done`: the colon form is a workflow prompt the hook ignores, so the hub stays
+   `verified` until the facts-carrying close; see [plan workflow](plan-workflow.md)). Anything
+   else is acknowledged and ignored.
 5. It resolves `<file>` against the repository (slug, repository-relative path, absolute path) and
    applies the command.
 6. A registered plan with a legal command transitions, with the session as actor and git `HEAD`

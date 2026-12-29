@@ -74,19 +74,27 @@ confident-wrongness risk the report exists to avoid.
   userImpact value `No user impact — engineering only` (documented constant and error
   hint); `origin` is still required (provenance is never "no origin"). Refusal is a clear
   `ok:false` / 422-style error naming the missing field(s); a plan already done is never
-  re-gated by facts-only outcome calls.
+  re-gated by facts-only outcome calls. Reconcile gates the destination markdown **before**
+  re-pointing/emitting `plan.file_changed`; when the registered live file is gone (the
+  verified → archive → done race before the watcher re-points) the gate and gap detection
+  resolve the archived copy under `done/`/`archive/`. A genuinely missing/unreadable file logs
+  a warning and skips gap classification (no false `writeup-missing`); refusal writes no
+  status/path but declared document metadata may be persisted.
 - **Server-side harness (ask 2):** harness is a property of the authenticated caller, not
   a request field. Add `harness` to `identities` (SQLite + PG), admin-set at identity
   creation and adjustable with an admin endpoint; login/list expose it. Resolution
   server-side: cookie session → `human`; bearer token → identity harness, else the
-  identity username (so new events are never `unknown`); loopback hook-feed session →
+  identity username (so new events are never `unknown`); `NormalizeOrDefault` maps an explicit
+  `unknown` to `local` (legacy stored rows untouched); loopback hook-feed session →
   mirrored session provider (`zcode`); loopback with no session → `local`. Loopback requests
   presenting a valid bearer/cookie resolve that identity's harness too. The resolved value
   rides routed spoke commands as a server-generated payload; the spoke re-resolves locally
   when it applies a command. Client-supplied `harness` is removed from the documented
   MCP/REST contract (the MCP optional `harness` stays as a deprecated, ignored argument for
   SDK compatibility; REST request records dropped the property); stored legacy `unknown` rows
-  are untouched.
+  are untouched. Cookie → `human` is transport-based (a valid token in the cookie resolves as
+  human; trusted LAN perimeter; use distinct identities/harnesses for attribution); the
+  login `grant=cookie` response reports `resolvedHarness: "human"` to match.
 - **Write-up refs (ask 3):** already in the digest; add/pin tests and carry it through the
   new fields (evidence gaps, backfill) without regressing it.
 - **Native done facts + backfill flag (ask 4):** keep facts on the transition that enters
@@ -94,12 +102,19 @@ confident-wrongness risk the report exists to avoid.
   later `record_plan_outcome` on an already-done plan as the flagged exception. Mark a
   post-done facts record as `backfill: true` on the event and expose it on the digest
   transition (and `factsBackfilled` on the plan) so the report can separate native from
-  backfilled facts.
+  backfilled facts. The colon-form workflow prompt `/plan:done <file>` is ignored by the hook
+  (`matched: false`, no state move): the workflow lands/archives/pushes while the hub stays
+  `verified`, then closes done with the facts in the transition entering done (step 7.1 of the
+  template). The space-form `/plan done <file>` remains the explicit no-facts state command (a
+  later facts-only outcome is the flagged backfill). The post-done `doneAt` default is counted
+  before setting `backfill`, so an empty outcome on a done plan with no `doneAt` is flagged.
 - **Evidence gaps (ask 5):** a first-class `plan_evidence_gaps` table (both dialects) with
   `plan_id`, `kind`, `reason`, `detail`, `recorded_at`, `recorded_by`, `actor_harness`.
   Detection scans only the `## Status Log` section (falling back to the whole document when
   absent); the latest skip token wins; a `published` / `sent link=` evidence token or a linked
-  write-up suppresses gaps. At done time the hub deterministically detects: a Status Log `FEATURE_WRITEUP: sent skip
+  write-up suppresses gaps; the evidence regexes are anchored to the token form so "not
+  published"/"unpublished" prose in a skip line cannot suppress a capture-unreachable gap.
+  At done time the hub deterministically detects: a Status Log `FEATURE_WRITEUP: sent skip
   reason=capture-unreachable` (or `skip reason=capture-unreachable`) → gap
   `writeup-capture-unreachable`; no linked write-up and no deliberate skip
   (`not-user-visible`, `tools-missing`) → gap `writeup-missing`. Detection is idempotent.
@@ -110,7 +125,9 @@ confident-wrongness risk the report exists to avoid.
   / `AdoptPlans`) is a projection bootstrap and is explicitly exempt from the gate and gap
   detection. Replication beyond the plan's explicit list: `worker_plans` gains
   `facts_backfilled` and `evidence_gaps` (JSON) so projected reads/overview show the same
-  evidence as the hub; `SpokeSnapshotBuilder` and both worker stores carry them.
+  evidence as the hub; `SpokeSnapshotBuilder` and both worker stores carry them (snapshot
+  direction: spoke → hub). `/overview`'s projected `hasEvidenceGap` is derived from the parsed
+  gap list, not the raw JSON string (`"[]"`/malformed → false).
 
 ## Steps
 
@@ -161,4 +178,26 @@ src/AgentHQ.Commands.ZCode; bump the command template version if the templates c
   and `PostgresHubTests.ReportEvidence_RoundTrips_On_Postgres`; existing fixtures updated for
   the required metadata and server harness. Verification: full `scripts/test.sh` —
   543 passed, 4 skipped (live smoke), 0 failed; `dotnet build AgentHQ.slnx` clean;
+  `node --check src/AgentHQ.Api/wwwroot/app.js` ok. No push/merge/deploy/status changes.
+- 2026-12-29 — pass-2 review fixes (second commit on `zcode/report-evidence`): M1 PG test is
+  `[SkippableFact]`; M2 reconcile mark-done with `newFilePath` gates the destination markdown
+  before re-point/`plan.file_changed` (probe test asserts refusal leaves status/path unchanged
+  and emits no file_changed); M3 colon `/plan:done` hook prompt is ignored (matched=false, no
+  state move) so the workflow stays `verified` until the facts-carrying close (`update_plan_status`
+  status done + facts, or `record_plan_outcome` status done + facts); space `/plan done` stays
+  the no-facts fallback; templates (`WorkflowCommands/done.md` step 7.1, `Commands/done.md`,
+  `Commands/verify.md`, `WorkflowCommands/verify.md`), `PlanCommand.Colon`, and the docs'
+  spelling-equivalence wording updated; M4 gate + gap detection resolve `done/<basename>` then
+  `archive/<basename>` when the live path is gone (verified→archive→done race tests) and skip
+  gap classification (warning) when genuinely missing; M5 cookie→human documented as
+  transport-based/trusted-perimeter and login `grant=cookie` `resolvedHarness` is `human`;
+  lows: `NormalizeOrDefault("unknown") → local`, anchored gap-evidence tokens, post-done empty
+  outcome default counts as backfill, `/overview` projected `hasEvidenceGap` from parsed gaps,
+  stale docs (reconcile event fields, file_changed has no harness, projection direction,
+  refusal/"nothing written" wording). Tests: ReportEvidence targeted 25 passed; related
+  PlanCommand/Reconcile/Installer/WorkflowSync/PlanWorkflow/PG 34 passed; full `scripts/test.sh`
+  runs hit only the known watcher timing flakes (RegistrationGapTests, MultiFilePlanTests) which
+  pass alone (8 and 14 and 9 passed); the three full runs were 548 passed / 4 skipped / 1 watcher
+  flake, 546 passed / 4 skipped / 3 watcher flakes, and 548 passed / 4 skipped / 1 watcher flake
+  (total 553 each; all flaked classes pass alone). `dotnet build AgentHQ.slnx` 0 errors;
   `node --check src/AgentHQ.Api/wwwroot/app.js` ok. No push/merge/deploy/status changes.

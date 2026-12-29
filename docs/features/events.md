@@ -56,7 +56,7 @@ The connection carries no per-client state; if it drops, reconnect with the last
 | `plan.superseded` | A supersession relation was recorded (`supersedes` / `supersededBy`) — housekeeping | `planId` (the superseded plan), `slug`, `supersededBy {id, slug}`, `actor`, `actorHarness`, `note`, `bulk: true` |
 | `plan.outcome_recorded` | Done-state facts recorded without a status move | `planId`, `slug`, `status`, `landedSha`, `deployedSha`, `deployRunId`, `verifiedBy`, `verifiedAt`, `doneAt`, `actor`, `actorHarness`, `note`, `backfill` (true when recorded on an already-done plan), `factsBackfilled` |
 | `plan.file_changed` | A registration was re-pointed at another plan file (manual re-point, archive move, or `reconcile-plans`) | `planId`, `slug`, `from`, `to`, `actor` (`"reconcile"` for reconcile re-points) |
-| `plan.reconciled` | `reconcile-plans --apply` changed a plan's priority from `docs/outstanding-work` | `planId`, `slug`, `repositoryId`, `priority`, `previousPriority`, `matchedOutstanding`, `reason` |
+| `plan.reconciled` | `reconcile-plans --apply` changed a plan's priority from `docs/outstanding-work` | `planId`, `slug`, `repositoryId`, `priority`, `previousPriority`, `matchedOutstanding`, `reason`, `actor`, `actorType`, `actorHarness` (`"reconcile"` / `"local"`) |
 | `plan.blocked` | The blocked flag is set | `seq`, `at`, `type`, `planId`, `slug`, `fromStatus`, `toStatus`, `actor`, `actorType`, `actorSessionId`, `actorHarness`, `note`, `reason`, `status`, `blockedReason`, `waitingOn` |
 | `plan.unblocked` | The blocked flag is cleared | same envelope; `note`/`reason` is the resolution; `blockedReason`/`waitingOn` cleared |
 | `plan.updated` | The plan **file** changed outside Agent HQ (an agent edited it) | `version`, `progress`, `reason: "external-edit"` |
@@ -69,8 +69,9 @@ The connection carries no per-client state; if it drops, reconnect with the last
 | `build.problem` | A build-system problem opened or repeated | `fingerprint`, `title`, `detail` |
 
 The ledger reconciliation CLI is a fourth actor type: `reconcile` appears as `actorType` (and
-as `actor` when there is no session) with `actorHarness: "local"` on `plan.bulk_status_changed` /
-`plan.file_changed` events it emits, with `command = "/plan abandon"` for duplicate and stale-row abandons and
+as `actor` when there is no session); `actorHarness: "local"` rides the `plan.bulk_status_changed`
+and `plan.reconciled` events it emits (the `plan.file_changed` event carries only the `actor`,
+not a harness), with `command = "/plan abandon"` for duplicate and stale-row abandons and
 `command = "reconcile"` for mark-done corrections; `plan.reconciled` carries the priority
 change reason, for example `"outstanding-work P1=200: epg/matcher-p3-p5"` or
 `"no open outstanding-work match"`. See [Ledger reconciliation](plan-lifecycle.md#ledger-reconciliation).

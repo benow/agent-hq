@@ -190,10 +190,13 @@ The gate runs in `PlanService` on **every** transition into `done` — `/plan do
 `close_archived_plan` / `POST /plans/{id}/close-archived`, and reconcile mark-done — after
 applying any metadata the plan document declares, so a freshly edited `User impact:` / `Origin:`
 header counts even before the watcher runs. Refusal is a `422`-style `ok:false` error naming the
-missing field(s); nothing is written. Engineering-only work is explicit:
+missing field(s); no status move is recorded (declared header metadata may be persisted).
+Engineering-only work is explicit:
 `User impact: No user impact — engineering only` (`PlanDoneGate.EngineeringOnlyUserImpact`);
 `origin` is always required. `close_archived_plan` evaluates the **archived** file's header; when
-the plan file is missing or unreadable the stored metadata is used and a warning is logged. A
+the plan file is missing the archived copy under `done/`/`archive/` is resolved (the documented
+verified → archive → done race before the watcher re-points), and when no copy is readable the
+stored metadata is used and a warning is logged. A
 plan already `done` is never re-gated by facts-only calls. The watcher's adoption of a file under
 `done/` (`AdoptUnregisteredFileAsync` / `AdoptPlans`) is a projection bootstrap, not a lifecycle
 transition, and is explicitly exempt from the gate and gap detection.
@@ -235,9 +238,9 @@ Detection is idempotent (`ON CONFLICT (plan_id, kind) DO NOTHING`), runs on ever
 transition (replacing prior rows), is cleared when a plan leaves `done` (reopened) and when the
 plan is deleted, and is exposed as `evidenceGaps` + `hasEvidenceGap` on `read_plan` / `GET
 /plans/{id}`, `list_plans`, and `get_overview`/`/overview`, and as per-item `evidenceGaps` +
-top-level flattened `evidenceGaps` in `get_daily_digest`. A hub-local plan's gaps are projected
-to spokes through the worker snapshot (`worker_plans.evidence_gaps` JSON and
-`worker_plans.facts_backfilled`), so projected reads and the overview show the same evidence.
+top-level flattened `evidenceGaps` in `get_daily_digest`. A spoke's gaps and `facts_backfilled`
+travel with its snapshot to the hub (`worker_plans.evidence_gaps` JSON and
+`worker_plans.facts_backfilled`), so hub projected reads and the overview show the same evidence.
 
 The narrative — what was actually done, which commits, which test output — is deliberately
 **not** in the database. It goes into the plan file's Status Log, which travels with the code in
@@ -264,8 +267,8 @@ history does not depend on where the action came from.
 `archive/`, for rows that are inactive before done (`submitted` / `refining` / `in_review` /
 `deferred`) or already `done` (re-point). It does **not** add a `submitted → done` edge to the
 state machine: `update_plan_status` still refuses that jump. Closing runs the done gate against
-the **archived** file's header and records the plan's evidence gaps; a refused close writes
-nothing (no re-point, no status). The close refuses a live
+the **archived** file's header and records the plan's evidence gaps; a refused close performs no
+re-point and writes no status (declared header metadata may be persisted). The close refuses a live
 (unarchived) file, abandoned rows, and active work — `implementing` / `implemented` /
 `verifying` / `fixing` **and `verified`**. A `verified` plan instead closes through the normal
 lifecycle after its file is archived: `update_plan_status` with status `done` (or
@@ -294,8 +297,10 @@ still runs through the normal done path. Spoke-owned plans are routed to the own
 `gitHead = null`; both are emitted as
 `plan.bulk_status_changed` (`bulk: true`), not `plan.status_changed` (see
 [Ledger reconciliation](#ledger-reconciliation)). Reconcile mark-done runs the same done gate
-(the header of the destination/archived file counts) and records evidence gaps; a refusal leaves
-the row unchanged. A duplicate-cluster abandon records the
+against the destination markdown before re-pointing (the destination/archived file's header
+counts) and records evidence gaps; a refusal leaves the status and registered file path
+unchanged (declared document metadata may be applied), emits no `plan.file_changed`, and writes
+no done transition. A duplicate-cluster abandon records the
 canonical row as the superseded successor (`supersededBy`, `plan.superseded` housekeeping);
 stale-no-file abandons have no identifiable successor and stay unlinked.
 
@@ -388,7 +393,13 @@ Every command also accepts the colon spelling of its
 [workflow twin](plan-workflow.md) (`/plan:start`, `/plan:review`, `/plan:implement`,
 `/plan:verify`, `/plan:done`, `/plan:abandon`): the two spellings are one-to-one and move the
 hub identically — the colon form carries the worktree workflow, the space form is the state
-interface. When a plan is closed it may be archived to `docs/plans/done/<slug>.md`; the plans
+interface — **with one exception**: the colon-form `/plan:done <file>` is a workflow prompt
+only; the hook feed ignores it (`matched: false`, no state move), the hub stays `verified` while
+the plan lands/archives, and the close is a facts-carrying `update_plan_status` /
+`record_plan_outcome` transition entering done (or `close_archived_plan` with facts for an
+already-archived inactive row). The space-form `/plan done <file>` remains the explicit
+no-facts state command (a later facts-only outcome is the flagged backfill). When a plan is
+closed it may be archived to `docs/plans/done/<slug>.md`; the plans
 watcher re-points the registration at the archived copy, so closed plans stay addressable by
 slug and by `done/<slug>.md`.
 

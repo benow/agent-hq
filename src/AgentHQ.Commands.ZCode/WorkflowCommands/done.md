@@ -12,16 +12,16 @@ may land as complete, or complete with acknowledged deferrals — never as a
 silent partial. It leaves zero leftovers: worktree gone, branch gone, code on
 main and pushed, plan archived in `docs/plans/done/`.
 
-Typing `/plan:done <file>` already recorded `verified → done` — Agent HQ
-enforces that a plan can only be done from `verified`; if the hub rejected it,
-the plan was not verified yet: stop and run /plan:verify first. That hook-fed
-transition carries no done facts. The native way to record them is the same
-transition that enters done: on a still-`verified` plan call `update_plan_status`
-(`status: "done"` plus the facts), `record_plan_outcome` (`status: "done"`
-plus the facts), or `close_archived_plan` with the facts for an archived file.
-If the plan is already `done` without facts, a facts-only `record_plan_outcome`
-is the flagged backfill exception (`backfill: true`, plan `factsBackfilled:
-true`) — use it only when the native transition was missed.
+Typing `/plan:done <file>` does **not** move the hub: the colon form is a
+workflow prompt and HQ stays `verified` until the facts-carrying close at
+step 7.1. If the plan is not `verified`, stop and run /plan:verify first. The
+close records the done facts in the same transition that enters done:
+`update_plan_status` (`status: "done"` plus the facts) or `record_plan_outcome`
+(`status: "done"` plus the facts); `close_archived_plan` with the facts is for
+an already-archived file. A bare space-form `/plan done <file>` enters done
+immediately with no facts, so facts added later are the flagged backfill
+exception (`backfill: true`, plan `factsBackfilled: true`) — use the space
+form only as an explicit fallback, and never as the normal workflow close.
 
 ## 1. Identify the plan
 - Path-or-name: `/` or `.md` in `$ARGUMENTS` → path, name = basename minus
@@ -96,13 +96,11 @@ re-deriving; spot-check FAIL-adjacent and Deferred items yourself.
   engineering only`; origin is always required.
 - Record the done-state facts Agent HQ cannot infer (`verifiedBy` /
   `verifiedAt` / `doneAt` and, where known, `landedSha` (merged),
-  `deployedSha` and `deployRunId` (live)) in the transition that enters done:
-  from `verified`, `update_plan_status` with `status: "done"` plus the facts,
-  or `record_plan_outcome` with `status: "done"` plus the facts (or
-  `close_archived_plan` with the facts for an archived file). The report
-  distinguishes merged (landedSha) from live (deployedSha/deployRunId); never
-  invent a value. If the hook-fed `/plan:done` already moved the plan to
-  `done`, a later facts-only `record_plan_outcome` is recorded as a flagged
+  `deployedSha` and `deployRunId` (live)) in the transition that enters done
+  at step 7.1, after the merge and push. The report distinguishes merged
+  (landedSha) from live (deployedSha/deployRunId); never invent a value. Do
+  not use the space-form `/plan done` now: it enters done with no facts, and
+  a facts-only `record_plan_outcome` afterwards is recorded as a flagged
   backfill (`backfill: true`, plan `factsBackfilled: true`) — the exception,
   not the default.
 
@@ -131,6 +129,18 @@ deliberately until the merge lands.
     stop, list the conflicted files with each side's intent, and work through
     them with the user interactively.
 - `git push origin main` — the ONE push: plan commits + merge together.
+
+## 7.1 Close the plan in Agent HQ with facts
+The plan is still `verified`: the colon prompt did not move it. Close it now in
+the transition that enters done, with the facts the hub cannot infer:
+`update_plan_status` with `status: "done"` plus `verifiedBy` / `verifiedAt` /
+`doneAt` and `landedSha` (the merge commit on main) and, where known,
+`deployedSha` / `deployRunId`; or `record_plan_outcome` with a `status` of
+`done` plus the same facts. The archived file's `User impact:` / `Origin:`
+header satisfies the done gate (refresh them in step 4.1 if missing, then edit
+the archived copy if it was already moved), and the hub records evidence gaps
+from the archived Status Log. If the hub refuses naming missing metadata, fix
+the header and retry. Do not fall back to the facts-less space form.
 
 ## 8. Clean up and verify zero leftovers
 - `git branch -d zcode/<name>` — must succeed as merged; if it refuses,

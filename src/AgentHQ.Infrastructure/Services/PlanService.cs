@@ -1258,6 +1258,7 @@ public sealed class PlanService
         var plansDir = Path.GetFullPath(Path.Combine(root, repo.PlansDir)).TrimEnd('/');
         var current = Path.GetFullPath(row.FilePath);
         var updated = row;
+        var gatePrepared = false;
 
         if (!string.IsNullOrWhiteSpace(newFilePath))
         {
@@ -1277,6 +1278,14 @@ public sealed class PlanService
                     && string.Equals(Path.GetFullPath(p.FilePath), target, StringComparison.Ordinal));
                 if (holder is not null)
                     return Fail(row, $"'{target}' is still registered to non-abandoned plan '{holder.Slug}' ({holder.Id})");
+                // The done gate reads the destination's metadata BEFORE the re-point: a refusal
+                // must leave the registration (and file_changed history) untouched.
+                if (markDone)
+                {
+                    (updated, var destinationGateError) = await PrepareDoneAsync(row, target);
+                    if (destinationGateError is not null) return Fail(updated, destinationGateError);
+                    gatePrepared = true;
+                }
                 var from = row.FilePath;
                 var markdown = await File.ReadAllTextAsync(target);
                 await _plans.RepointAsync(row.Id, target, PlanDirWatcher.ContentHash(markdown),
@@ -1293,8 +1302,11 @@ public sealed class PlanService
 
         if (markDone)
         {
-            (updated, var gateError) = await PrepareDoneAsync(updated);
-            if (gateError is not null) return Fail(updated, gateError);
+            if (!gatePrepared)
+            {
+                (updated, var gateError) = await PrepareDoneAsync(updated);
+                if (gateError is not null) return Fail(updated, gateError);
+            }
             var fromStatus = PlanStatusCodes.FromCode(updated.Status);
             await RecordTransitionAsync(updated, fromStatus, PlanStatus.Done, "reconcile", null,
                 "reconcile", null, note, sodWarning: false, viaShortcut: false,
@@ -1598,10 +1610,11 @@ public sealed class PlanService
 
         // Post-done facts are the flagged exception path (report-evidence): recording facts on
         // an already-done plan is a backfill, marked on the event and on the plan. Facts passed
-        // with the transition entering done (or on a verified plan) are native.
-        var backfill = plan.Status == "done" && facts.HasAny;
+        // with the transition entering done (or on a verified plan) are native. The doneAt
+        // default is itself a written fact, so it must be counted before deciding backfill.
         if (plan.Status == "done" && facts.DoneAt is null && plan.DoneAt is null)
             facts.DoneAt = DateTimeOffset.UtcNow; // doneAt defaults to now when a done plan has none
+        var backfill = plan.Status == "done" && facts.HasAny;
         var ms = OutcomeToMs(facts, plan.Status);
         await _plans.SetOutcomeAsync(plan.Id, ms.VerifiedBy, ms.VerifiedAt, ms.LandedSha,
             ms.DeployedSha, ms.DeployRunId, ms.DoneAt);
@@ -2195,48 +2208,87 @@ public sealed class PlanService
     private static TransitionOutcome Fail(PlanRow plan, string error) =>
         new(false, error, Array.Empty<string>(), plan);
 
+    /// <summary>Resolves the markdown the done gate and gap detection should read. An explicit
+    /// path wins; otherwise the registered file, or — when the registered live path is gone
+    /// because the file was moved into <c>done/</c>/<c>archive/</c> before the watcher re-pointed
+    /// — the archived copy (<c>done/&lt;basename&gt;</c> then <c>archive/&lt;basename&gt;</c> under
+    /// the repository's plans dir). Returns null when none is readable.</summary>
+    private async Task<string?> ResolvePlanMarkdownPathAsync(PlanRow plan, string? explicitPath = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitPath))
+            return File.Exists(explicitPath) ? explicitPath : null;
+        if (!string.IsNullOrWhiteSpace(plan.FilePath) && File.Exists(plan.FilePath))
+            return plan.FilePath;
+        if (string.IsNullOrWhiteSpace(plan.FilePath)) return null;
+        var repo = await _repositories.GetAsync(plan.RepositoryId);
+        if (repo is null) return null;
+        var basename = Path.GetFileName(plan.FilePath);
+        if (string.IsNullOrEmpty(basename)) return null;
+        var plansDir = Path.Combine(repo.RootPath, repo.PlansDir);
+        foreach (var sub in new[] { "done", "archive" })
+        {
+            var candidate = Path.Combine(plansDir, sub, basename);
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
     /// <summary>Reports-evidence done preparation: applies the plan document's declared
     /// metadata (header User impact:/Origin:, so a freshly edited header counts before the
     /// watcher runs) and runs the done gate. Returns the refreshed row and null error when
-    /// ready; a refusal names the missing field(s) and writes nothing but the document
-    /// metadata. When the file cannot be read the stored metadata is used (logged warning).</summary>
+    /// ready; a refusal names the missing field(s). Declared document metadata may already be
+    /// persisted; no status move is written. When the file cannot be resolved/read the stored
+    /// metadata is used (logged warning).</summary>
     private async Task<(PlanRow Plan, string? Error)> PrepareDoneAsync(PlanRow plan, string? markdownPath = null)
     {
         var updated = plan;
-        var path = markdownPath ?? plan.FilePath;
-        try
+        var path = await ResolvePlanMarkdownPathAsync(plan, markdownPath);
+        if (path is null)
         {
-            if (File.Exists(path))
+            _log.Warning("done gate could not find plan file {File} for slug={Slug} (no archived copy); using stored metadata",
+                plan.FilePath, plan.Slug);
+        }
+        else
+        {
+            try
             {
                 var markdown = await File.ReadAllTextAsync(path);
                 (updated, _) = await PlanDocumentMetadataService.ApplyDocumentAsync(
                     _plans, plan, markdown, fillFallbacks: false, _log);
             }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _log.Warning(ex, "done gate could not read plan file {File} for slug={Slug}; using stored metadata",
-                path, plan.Slug);
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _log.Warning(ex, "done gate could not read plan file {File} for slug={Slug}; using stored metadata",
+                    path, plan.Slug);
+            }
         }
         return (updated, PlanDoneGate.Validate(updated.UserImpact, updated.Origin));
     }
 
     /// <summary>Deterministic evidence-gap detection at done time (report-evidence): reads the
     /// plan file's Status Log write-up tokens and the linked-write-up lookup, then records one
-    /// idempotent row per gap kind.</summary>
+    /// idempotent row per gap kind. A genuinely missing/unreadable file skips classification
+    /// (logged warning) rather than recording a false writeup-missing gap.</summary>
     private async Task RecordDoneEvidenceGapsAsync(PlanRow plan, string actorType,
         string? actorSessionId, string actorHarness)
     {
-        string? markdown = null;
+        var path = await ResolvePlanMarkdownPathAsync(plan);
+        if (path is null)
+        {
+            _log.Warning("evidence-gap detection skipped for slug={Slug}: plan file {File} and archived copies are missing",
+                plan.Slug, plan.FilePath);
+            return;
+        }
+        string markdown;
         try
         {
-            if (File.Exists(plan.FilePath))
-                markdown = await File.ReadAllTextAsync(plan.FilePath);
+            markdown = await File.ReadAllTextAsync(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _log.Warning(ex, "evidence-gap detection could not read plan file {File} for slug={Slug}; using no Status Log tokens",
-                plan.FilePath, plan.Slug);
+            _log.Warning(ex, "evidence-gap detection skipped for slug={Slug}: could not read plan file {File}",
+                plan.Slug, path);
+            return;
         }
         var hasLinked = _hasLinkedWriteup is not null && await _hasLinkedWriteup(plan.Id);
         var gaps = PlanEvidenceGapDetector.Detect(markdown, hasLinked);

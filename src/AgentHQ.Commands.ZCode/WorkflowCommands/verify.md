@@ -80,9 +80,10 @@ sign-off) → PASS/FAIL/PENDING-user. Commit with an explicit pathspec.
   in the transition entering `verified` where known (`update_plan_status`
   with `status: "verified"` plus the facts, or `record_plan_outcome` with
   `status: "verified"` and the facts), then `/plan pass docs/plans/<name>.md`
-  records `verifying → verified`, then `/plan done docs/plans/<name>.md` to
-  land it — do NOT stop and ask "merge or not?" between the two. When the
-  done transition is next, pass the done facts with it (see /plan:done §4.1). `done` is
+  records `verifying → verified`, then `/plan:done docs/plans/<name>.md` to
+  land it — do NOT stop and ask "merge or not?" between the two. `/plan:done`
+  is a workflow prompt: HQ stays `verified` while the plan lands and is closed
+  done with facts in the transition entering done (see /plan:done §7.1). `done` is
   the operator's gate, and typing `verified` is not it: a verified plan that
   is left unmerged and unarchived is an unfinished job, and asking again
   after the operator already asked for it is a defect. `done` performs the

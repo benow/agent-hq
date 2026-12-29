@@ -65,7 +65,9 @@ Behaviour is documented in [docs/features/api.md](../../docs/features/api.md),
   hub-resolved harness; the spoke re-resolves locally when it applies. Identity admin:
   `POST /auth/identities` accepts `harness`, `PATCH /auth/identities/{username}` sets/clears it,
   login/list expose `harness` + `resolvedHarness`; the harness is read per request, not baked
-  into tokens.
+  into tokens. `resolvedHarness` on the login response follows the grant: token → identity
+  harness/username, cookie → `human` (cookie is transport-based). `/overview`'s projected
+  `hasEvidenceGap` comes from the parsed gap list, not the raw column string.
 - **`GET /dashboard` and MCP `get_dashboard` share `DashboardService.BuildAsync`** and must be
   passed the same inputs (including `IBuildStore` for build-step session liveness — the build
   rows are what make Cursor/DSH/external sessions live without a registry row). A new snapshot
@@ -117,6 +119,10 @@ The order is the contract:
 3. Resolve the session from the mirror, else directly from the provider (and mirror it) → `422` if
    unknown. This race-handling is why a fast `/plan` right after a session starts still attributes.
 4. Parse `/plan <cmd> <file>`; non-matching prompts return `{ok:true, matched:false}` and are ignored.
+   The colon-form workflow prompt `/plan:done <file>` is deliberately ignored here (matched=false,
+   no state move): the workflow closes `verified → done` with facts via `update_plan_status` /
+   `record_plan_outcome` after landing; the space-form `/plan done` still enters done with no
+   facts (flagged-backfill fallback).
 5. Apply the command; resolve errors and rule refusals return `422` **and** record `hook.rejected`.
    Step 5 is where the registration gap closes: the shared resolver
    (`PlanService.ApplyCommandByFileAsync`) adopts an argument that names a real markdown file

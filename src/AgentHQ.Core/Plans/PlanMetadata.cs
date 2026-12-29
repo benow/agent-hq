@@ -40,8 +40,8 @@ public static class PlanHarness
     /// attributed to "unknown".</summary>
     public static string NormalizeOrDefault(string? raw)
     {
-        var text = (raw ?? "").Trim();
-        return text.Length == 0 ? Local : Normalize(text);
+        var text = Normalize(raw);
+        return text == Unknown ? Local : text;
     }
 
     /// <summary>An identity's harness as stored by the admin surface: trimmed lowercase,

@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using AgentHQ.Api.Mcp;
 using AgentHQ.Api.Spoke;
+using AgentHQ.Client;
 using AgentHQ.Core.Auth;
 using AgentHQ.Core.Domain;
 using AgentHQ.Core.Events;
@@ -13,6 +14,7 @@ using AgentHQ.Infrastructure.Services;
 using AgentHQ.Infrastructure.Stores;
 using AgentHQ.Models;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Data.Sqlite;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using Xunit;
@@ -41,6 +43,16 @@ public class ReportEvidencePureTests
 
         Assert.Null(PlanDoneGate.Validate(PlanDoneGate.EngineeringOnlyUserImpact, "agent discovery"));
         Assert.Null(PlanDoneGate.Validate("Users see it", "QA finding"));
+    }
+
+    [Fact]
+    public void Harness_NormalizeOrDefault_Maps_Unknown_To_Local()
+    {
+        Assert.Equal("local", PlanHarness.NormalizeOrDefault(null));
+        Assert.Equal("local", PlanHarness.NormalizeOrDefault(" "));
+        Assert.Equal("local", PlanHarness.NormalizeOrDefault("unknown"));
+        Assert.Equal("dsh", PlanHarness.NormalizeOrDefault(" DSH "));
+        Assert.Equal("unknown", PlanHarness.Normalize(null)); // legacy wire compatibility kept
     }
 
     [Fact]
@@ -78,6 +90,17 @@ public class ReportEvidencePureTests
             "FEATURE_WRITEUP: skip reason=not-user-visible\n", false));
         Assert.Equal(PlanEvidenceGapKinds.WriteupMissing, PlanEvidenceGapDetector.Detect(
             "## Goal\nFEATURE_WRITEUP: skip reason=not-user-visible\n\n## Status Log\n", false).Single().Kind);
+
+        // Evidence is anchored to the token form: prose such as "not published" /
+        // "unpublished" in a skip line must not suppress capture-unreachable.
+        Assert.Equal(PlanEvidenceGapKinds.WriteupCaptureUnreachable,
+            PlanEvidenceGapDetector.Detect(
+                "## Status Log\nFEATURE_WRITEUP: skip reason=capture-unreachable — not published\n",
+                false).Single().Kind);
+        Assert.Equal(PlanEvidenceGapKinds.WriteupCaptureUnreachable,
+            PlanEvidenceGapDetector.Detect(
+                "## Status Log\nFEATURE_WRITEUP: skip reason=capture-unreachable (unpublished)\n",
+                false).Single().Kind);
     }
 }
 
@@ -350,7 +373,7 @@ public class ReportEvidenceTests(ReportEvidenceApp app) : IClassFixture<ReportEv
     public async Task DoneGate_Uses_Stored_Metadata_When_File_Is_Unreadable_Or_Missing()
     {
         // A verified plan whose file disappears still closes using stored metadata; gap
-        // detection degrades to no tokens (logs a warning, never crashes).
+        // detection skips classification (logged warning), never records a false writeup-missing.
         var (id, _, _, _) = await VerifiedAsync("gate missing file", PlanMarkdown());
         var file = (await app.GetPlanAsync(id)).GetProperty("file").GetString()!;
         File.Delete(file);
@@ -358,9 +381,8 @@ public class ReportEvidenceTests(ReportEvidenceApp app) : IClassFixture<ReportEv
         Assert.True(ok.IsSuccessStatusCode, $"{ok.StatusCode}: {await ok.Content.ReadAsStringAsync()}");
         var done = await app.GetPlanAsync(id);
         Assert.Equal("done", done.GetProperty("status").GetString());
-        Assert.True(done.GetProperty("hasEvidenceGap").GetBoolean());
-        Assert.Equal(PlanEvidenceGapKinds.WriteupMissing,
-            done.GetProperty("evidenceGaps").EnumerateArray().Single().GetProperty("kind").GetString());
+        Assert.False(done.GetProperty("hasEvidenceGap").GetBoolean());
+        Assert.Empty(done.GetProperty("evidenceGaps").EnumerateArray());
     }
 
     // ---- VC2/VC3: server-side harness ----
@@ -451,7 +473,8 @@ public class ReportEvidenceTests(ReportEvidenceApp app) : IClassFixture<ReportEv
         var (status, _, _, cookie, body) = await RemoteLoginAsync(username, "pw-cookie-1", "cookie", "10.32.0.1");
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.False(body.TryGetProperty("token", out _)); // the cookie grant never echoes the secret
-        Assert.Equal("dsh", body.GetProperty("identity").GetProperty("resolvedHarness").GetString());
+        Assert.Equal("dsh", body.GetProperty("identity").GetProperty("harness").GetString());
+        Assert.Equal("human", body.GetProperty("identity").GetProperty("resolvedHarness").GetString()); // cookie is transport-based
         Assert.NotNull(cookie);
 
         var (repoId, _) = await app.NewRepoAsync();
@@ -968,4 +991,251 @@ public class ReportEvidenceTests(ReportEvidenceApp app) : IClassFixture<ReportEv
             read.RootElement.GetProperty("evidenceGaps").EnumerateArray().Single().GetProperty("kind").GetString());
         _ = slug;
     }
+    [Fact]
+    public async Task DoneGate_Reconcile_With_NewFilePath_Refuses_Before_Repoint()
+    {
+        var (repoId, _) = await app.NewRepoAsync();
+        var created = await SubmitAsync(repoId, "gate reconcile move",
+            PlanMarkdown(userImpact: null, origin: null));
+        var id = created.GetProperty("id").GetString()!;
+        var row = (await app.Get<IPlanStore>().GetAsync(id))!;
+        var liveFile = row.FilePath;
+        var archived = Path.Combine(Path.GetDirectoryName(liveFile)!, "done", Path.GetFileName(liveFile));
+        Directory.CreateDirectory(Path.GetDirectoryName(archived)!);
+        await File.WriteAllTextAsync(archived, "# Moved\n\n## Goal\nBody.\n");
+        var seq = await app.LastSeqAsync();
+
+        // Destination markdown lacks metadata: refused BEFORE re-point / plan.file_changed.
+        var refused = await app.Get<PlanService>().ReconcileApplyAsync(row, markDone: true,
+            newFilePath: archived, "move");
+        Assert.False(refused.Ok);
+        Assert.Contains("userImpact", refused.Error);
+        Assert.Contains("origin", refused.Error);
+        var afterRefusal = (await app.Get<IPlanStore>().GetAsync(id))!;
+        Assert.Equal("submitted", afterRefusal.Status);
+        Assert.Equal(liveFile, afterRefusal.FilePath);
+        Assert.DoesNotContain(await app.EventsSinceAsync(seq), e => e.Type == EventTypes.PlanFileChanged);
+
+        // Fix the archived header; the same call now re-points, gates and closes.
+        await File.WriteAllTextAsync(archived,
+            "# Moved\nUser impact: Moved impact.\nOrigin: Moved origin\n\n## Goal\nBody.\n");
+        var ok = await app.Get<PlanService>().ReconcileApplyAsync(row, markDone: true,
+            newFilePath: archived, "move");
+        Assert.True(ok.Ok, ok.Error);
+        var done = await app.GetPlanAsync(id);
+        Assert.Equal("done", done.GetProperty("status").GetString());
+        Assert.Equal("Moved impact.", done.GetProperty("userImpact").GetString());
+        Assert.Equal("Moved origin", done.GetProperty("origin").GetString());
+        Assert.EndsWith(Path.Combine("done", Path.GetFileName(liveFile)),
+            done.GetProperty("file").GetString());
+    }
+
+    [Fact]
+    public async Task DoneGate_Moved_Archived_Copy_Satisfies_Header_And_Gap_Detection()
+    {
+        // Watchers off: the file is moved into done/ before the watcher re-points. The done
+        // gate and gap detection must resolve the archived copy, not the stale live path.
+        var repo = await app.NewRepoAsync();
+        var plan = await SubmitAsync(repo.Id, "archived race metadata", PlanMarkdown());
+        var id1 = plan.GetProperty("id").GetString()!;
+        await MoveAsync(id1, "start", "review", "implement", "implemented", "verify", "pass");
+        var live = (await app.GetPlanAsync(id1)).GetProperty("file").GetString()!;
+        var archived = Path.Combine(Path.GetDirectoryName(live)!, "done", Path.GetFileName(live));
+        Directory.CreateDirectory(Path.GetDirectoryName(archived)!);
+        File.Move(live, archived);
+        var text = await File.ReadAllTextAsync(archived);
+        await File.WriteAllTextAsync(archived,
+            text.Replace("## Status Log",
+                "## Status Log\nFEATURE_WRITEUP: sent link=https://example.test/s\n"));
+        var ok = await MoveRawAsync(id1, "done");
+        Assert.True(ok.IsSuccessStatusCode, $"{ok.StatusCode}: {await ok.Content.ReadAsStringAsync()}");
+        var done = await app.GetPlanAsync(id1);
+        Assert.Equal("done", done.GetProperty("status").GetString());
+        Assert.False(done.GetProperty("hasEvidenceGap").GetBoolean()); // sent-link read from the archived copy
+        Assert.Empty(done.GetProperty("evidenceGaps").EnumerateArray());
+
+        // Fresh User impact:/Origin: in the archived copy satisfies the gate when the stored
+        // metadata is empty.
+        var plan2 = await SubmitAsync(repo.Id, "archived race header",
+            PlanMarkdown(userImpact: null, origin: null));
+        var id2 = plan2.GetProperty("id").GetString()!;
+        await MoveAsync(id2, "start", "review", "implement", "implemented", "verify", "pass");
+        var live2 = (await app.GetPlanAsync(id2)).GetProperty("file").GetString()!;
+        var archived2 = Path.Combine(Path.GetDirectoryName(live2)!, "done", Path.GetFileName(live2));
+        Directory.CreateDirectory(Path.GetDirectoryName(archived2)!);
+        File.Move(live2, archived2);
+        await File.WriteAllTextAsync(archived2,
+            "# Archived race header\nUser impact: Archived copy impact.\nOrigin: Archived copy origin\n\n" +
+            "## Goal\nBody.\n\n## Status Log\nFEATURE_WRITEUP: sent link=https://example.test/s2\n");
+        var ok2 = await MoveRawAsync(id2, "done");
+        Assert.True(ok2.IsSuccessStatusCode, $"{ok2.StatusCode}: {await ok2.Content.ReadAsStringAsync()}");
+        var done2 = await app.GetPlanAsync(id2);
+        Assert.Equal("done", done2.GetProperty("status").GetString());
+        Assert.Equal("Archived copy impact.", done2.GetProperty("userImpact").GetString());
+        Assert.Equal("Archived copy origin", done2.GetProperty("origin").GetString());
+        Assert.False(done2.GetProperty("hasEvidenceGap").GetBoolean());
+        _ = repo.Root;
+    }
+
+    [Fact]
+    public async Task Workflow_Colon_Done_Hook_Does_Not_Move_And_Facts_Close_Is_Native()
+    {
+        var (repoId, root) = await app.NewRepoAsync();
+        var sessionId = "done-sess-" + Guid.NewGuid().ToString("N")[..6];
+        var now = DateTimeOffset.UtcNow;
+        await app.Get<ISessionStore>().UpsertAsync(new SessionInfo(
+            sessionId, root, "done workflow", "build", null,
+            now.AddMinutes(-2), now.AddMinutes(-1), Archived: false, Deleted: false), repoId, excerpt: null);
+
+        var planA = await SubmitAsync(repoId, "workflow colon done",
+            PlanMarkdown(statusLog: "FEATURE_WRITEUP: sent link=https://example.test/a"));
+        var idA = planA.GetProperty("id").GetString()!;
+        var slugA = planA.GetProperty("slug").GetString()!;
+        await MoveAsync(idA, "start", "review", "implement", "implemented", "verify", "pass");
+
+        // Colon workflow prompt: ignored by the hook feed (matched=false), no state move.
+        var colonHook = await app.HookAsync(sessionId, $"/plan:done docs/plans/{slugA}.md", cwd: root);
+        Assert.True(colonHook.IsSuccessStatusCode, $"{colonHook.StatusCode}: {await colonHook.Content.ReadAsStringAsync()}");
+        var colonBody = await colonHook.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(colonBody.GetProperty("ok").GetBoolean());
+        Assert.False(colonBody.GetProperty("matched").GetBoolean());
+        var stillVerified = await app.GetPlanAsync(idA);
+        Assert.Equal("verified", stillVerified.GetProperty("status").GetString());
+        Assert.DoesNotContain(stillVerified.GetProperty("history").EnumerateArray(),
+            h => h.GetProperty("toStatus").GetString() == "done");
+
+        // The workflow close passes the done facts in the transition entering done: native.
+        await using var mcp = await ConnectMcpAsync();
+        using var done = JsonDocument.Parse(McpText(await mcp.CallToolAsync("update_plan_status",
+            new Dictionary<string, object?>
+            {
+                ["planId"] = idA, ["status"] = "done", ["sessionId"] = "", ["by"] = "linda",
+                ["note"] = "workflow close", ["verifiedBy"] = "linda", ["verifiedAt"] = "",
+                ["landedSha"] = "1111aaaa", ["deployedSha"] = "2222bbbb", ["deployRunId"] = "run-w",
+                ["doneAt"] = ""
+            })));
+        Assert.True(done.RootElement.GetProperty("ok").GetBoolean(), done.RootElement.ToString());
+        var nativeDone = await app.GetPlanAsync(idA);
+        Assert.Equal("done", nativeDone.GetProperty("status").GetString());
+        Assert.Equal("1111aaaa", nativeDone.GetProperty("landedSha").GetString());
+        Assert.False(nativeDone.GetProperty("factsBackfilled").GetBoolean());
+        var nativeOutcomeEvt = await app.EventsSinceAsync(0);
+        Assert.DoesNotContain(nativeOutcomeEvt, e => e.Type == EventTypes.PlanOutcomeRecorded
+            && e.Payload.GetProperty("planId").GetString() == idA);
+
+        // The space form remains the explicit no-facts state command: done at hook time,
+        // and facts added later are the flagged backfill exception.
+        var planB = await SubmitAsync(repoId, "workflow space done",
+            PlanMarkdown(statusLog: "FEATURE_WRITEUP: sent link=https://example.test/b"));
+        var idB = planB.GetProperty("id").GetString()!;
+        var slugB = planB.GetProperty("slug").GetString()!;
+        await MoveAsync(idB, "start", "review", "implement", "implemented", "verify", "pass");
+        var spaceHook = await app.HookAsync(sessionId, $"/plan done docs/plans/{slugB}.md", cwd: root);
+        Assert.True(spaceHook.IsSuccessStatusCode, $"{spaceHook.StatusCode}: {await spaceHook.Content.ReadAsStringAsync()}");
+        var spaceDone = await app.GetPlanAsync(idB);
+        Assert.Equal("done", spaceDone.GetProperty("status").GetString());
+        Assert.False(spaceDone.GetProperty("factsBackfilled").GetBoolean());
+        using var late = JsonDocument.Parse(McpText(await mcp.CallToolAsync("record_plan_outcome",
+            new Dictionary<string, object?>
+            {
+                ["planId"] = idB, ["status"] = "", ["verifiedBy"] = "", ["verifiedAt"] = "",
+                ["landedSha"] = "3333cccc", ["deployedSha"] = "", ["deployRunId"] = "", ["doneAt"] = "",
+                ["sessionId"] = "", ["by"] = "linda", ["note"] = "late facts"
+            })));
+        Assert.True(late.RootElement.GetProperty("ok").GetBoolean(), late.RootElement.ToString());
+        Assert.True((await app.GetPlanAsync(idB)).GetProperty("factsBackfilled").GetBoolean());
+    }
+
+    [Fact]
+    public async Task PostDone_Empty_Outcome_Default_DoneAt_Is_Flagged_Backfill()
+    {
+        var (id, _, _, _) = await VerifiedAsync("empty outcome default",
+            PlanMarkdown(statusLog: "FEATURE_WRITEUP: sent link=https://example.test/e"));
+        Assert.True((await MoveRawAsync(id, "done")).IsSuccessStatusCode);
+        Assert.False((await app.GetPlanAsync(id)).GetProperty("factsBackfilled").GetBoolean());
+
+        // A done row with no doneAt: an empty outcome writes the doneAt default, so it is a
+        // written fact and must be flagged (not an unflagged default).
+        await using (var conn = new SqliteConnection(
+            new SqliteConnectionStringBuilder { DataSource = app.AgentHqDbPath }.ToString()))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE plans SET done_at = NULL WHERE id = $id";
+            cmd.Parameters.AddWithValue("$id", id);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await using var mcp = await ConnectMcpAsync();
+        using var first = JsonDocument.Parse(McpText(await mcp.CallToolAsync("record_plan_outcome",
+            new Dictionary<string, object?>
+            {
+                ["planId"] = id, ["status"] = "", ["verifiedBy"] = "", ["verifiedAt"] = "",
+                ["landedSha"] = "", ["deployedSha"] = "", ["deployRunId"] = "", ["doneAt"] = "",
+                ["sessionId"] = "", ["by"] = "linda", ["note"] = "empty outcome"
+            })));
+        Assert.True(first.RootElement.GetProperty("ok").GetBoolean(), first.RootElement.ToString());
+        var detail = await app.GetPlanAsync(id);
+        Assert.True(detail.TryGetProperty("doneAt", out var doneAt) && doneAt.ValueKind == JsonValueKind.String);
+        Assert.True(detail.GetProperty("factsBackfilled").GetBoolean());
+        var evt = (await app.EventsSinceAsync(0)).Last(e => e.Type == EventTypes.PlanOutcomeRecorded
+            && e.Payload.GetProperty("planId").GetString() == id);
+        Assert.True(evt.Payload.GetProperty("backfill").GetBoolean());
+
+        // With doneAt already present, an empty outcome writes no fact and is not a backfill.
+        using var second = JsonDocument.Parse(McpText(await mcp.CallToolAsync("record_plan_outcome",
+            new Dictionary<string, object?>
+            {
+                ["planId"] = id, ["status"] = "", ["verifiedBy"] = "", ["verifiedAt"] = "",
+                ["landedSha"] = "", ["deployedSha"] = "", ["deployRunId"] = "", ["doneAt"] = "",
+                ["sessionId"] = "", ["by"] = "linda", ["note"] = "empty again"
+            })));
+        Assert.True(second.RootElement.GetProperty("ok").GetBoolean());
+        var evt2 = (await app.EventsSinceAsync(0)).Last(e => e.Type == EventTypes.PlanOutcomeRecorded
+            && e.Payload.GetProperty("planId").GetString() == id);
+        Assert.False(evt2.Payload.TryGetProperty("backfill", out var backfill) && backfill.GetBoolean());
+    }
+
+    [Fact]
+    public async Task Overview_Projected_GapFlag_Uses_Parsed_Gaps_Not_Raw_Json()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..6];
+        var worker = await app.Get<WorkerService>().EnsureForIdentityAsync(
+            (await app.Get<IdentityService>().CreateIdentityAsync("ov-gap-worker-" + suffix,
+                "pw-ov-gap-worker", AuthRoles.Worker)).Id);
+        var repoName = "ov-gap-repo-" + suffix;
+        var root = "/spoke-overview-gap/" + suffix;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        WorkerPlanRow Row(string id, string gaps) => new()
+        {
+            WorkerId = worker.Id, Id = id, Slug = id, Name = id, Title = id,
+            RepositoryId = PlanSlug.ForRootPath(root), FilePath = $"docs/plans/{id}.md",
+            Status = "done", CreatedAt = now, UpdatedAt = now, Markdown = "# x\n", EvidenceGaps = gaps
+        };
+        var validJson = JsonSerializer.Serialize(new[]
+        {
+            new PlanEvidenceGapView(PlanEvidenceGapKinds.WriteupMissing, "no-writeup", "detail",
+                DateTimeOffset.FromUnixTimeMilliseconds(now), "linda", "dsh")
+        }, Dtos.Json);
+        var validId = "gap-valid-" + suffix;
+        var emptyId = "gap-empty-" + suffix;
+        var badId = "gap-bad-" + suffix;
+        await app.Get<IWorkerStore>().ApplySnapshotAsync(worker.Id,
+            [new WorkerRepoRow { WorkerId = worker.Id, RepoName = repoName, RootPath = root }],
+            [Row(validId, validJson), Row(emptyId, "[]"), Row(badId, "not-json")],
+            Array.Empty<WorkerHistoryRow>(), Array.Empty<WorkerSessionRow>(),
+            Array.Empty<WorkerLessonRow>(), Array.Empty<IncomingEvent>());
+
+        var overview = await app.Client.GetFromJsonAsync<JsonElement>("/overview");
+        var workerObj = overview.GetProperty("spokes").EnumerateArray()
+            .Single(w => w.GetProperty("workerId").GetString() == worker.Id);
+        var plans = workerObj.GetProperty("plans").EnumerateArray()
+            .ToDictionary(p => p.GetProperty("id").GetString()!);
+        Assert.True(plans[validId].GetProperty("hasEvidenceGap").GetBoolean());
+        Assert.Single(plans[validId].GetProperty("evidenceGaps").EnumerateArray());
+        Assert.False(plans[emptyId].GetProperty("hasEvidenceGap").GetBoolean());
+        Assert.Empty(plans[emptyId].GetProperty("evidenceGaps").EnumerateArray());
+        Assert.False(plans[badId].GetProperty("hasEvidenceGap").GetBoolean());
+        Assert.Empty(plans[badId].GetProperty("evidenceGaps").EnumerateArray());
+    }
+
 }

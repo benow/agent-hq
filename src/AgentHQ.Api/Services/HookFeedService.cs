@@ -36,6 +36,15 @@ public sealed class HookFeedService(
     public async Task<IResult> IngestAsync(HookPromptRequest req)
     {
         var raw = req.Prompt;
+        // The colon-form /plan:done is the workflow prompt: it lands the plan and closes it
+        // with a facts-carrying call, so it must NOT auto-enter done at prompt time (the hub
+        // stays verified until that close call). The space form /plan done stays the explicit
+        // no-facts state command (a later facts-only outcome is the flagged backfill).
+        if (PlanCommand.TryParse(raw ?? "") is { Colon: true, Subcommand: "done" })
+        {
+            _log.Debug("workflow prompt /plan:done ignored by the hook feed; no transition recorded");
+            return Results.Ok(new { ok = true, matched = false });
+        }
         if (string.IsNullOrWhiteSpace(req.SessionId) || string.IsNullOrWhiteSpace(req.Cwd))
         {
             await RejectAsync(raw ?? "", "session_id and cwd are required");

@@ -6,7 +6,11 @@ drafting on main, the plan worktree, evidence, archiving. The **state commands**
 spelling: `/plan start`) are the hub's state interface, installed everywhere by
 [the ZCode integration](zcode-integration.md). Both spellings are one-to-one: typing either
 moves the hub identically, because the prompt hook parses both and runs the same
-[state machine](plan-lifecycle.md).
+[state machine](plan-lifecycle.md) — **except `/plan:done`**: the colon form is a workflow prompt
+the hook ignores (`matched: false`, no state move). The plan stays `verified` while it is
+audited, archived, merged and pushed, and the close is a facts-carrying `update_plan_status` /
+`record_plan_outcome` transition entering done (or `close_archived_plan` with facts for an
+already-archived inactive row).
 
 ## The mapping
 
@@ -19,7 +23,7 @@ workflow wrapper and are used directly.
 | `/plan:review <file>` | `/plan review <file>` | `refining → in_review` | The adversarial plan review: gaps, inconsistencies, trip hazards, lessons; rewrites on main |
 | `/plan:implement <file>` | `/plan implement <file>` | `in_review → implementing` | The worktree work contract; ends by claiming via `/plan implemented` with evidence |
 | `/plan:verify <file>` | `/plan verify <file>` | `implemented → verifying` | Per-criterion adversarial verification; records `## Verification Evidence`; ends with `/plan pass` or `/plan fail` |
-| `/plan:done <file>` | `/plan done <file>` | `verified → done` | The completeness audit (deferrals acknowledged, never silent), archive to `docs/plans/done/`, worktree merge/remove, the one push |
+| `/plan:done <file>` | `/plan done <file>` | none at prompt time; the workflow closes `verified → done` with facts after landing | The completeness audit (deferrals acknowledged, never silent), archive to `docs/plans/done/`, worktree merge/remove, the one push, then a facts-carrying close (`update_plan_status` status done + facts, or `record_plan_outcome` status done + facts) |
 | `/plan:abandon <file>` | `/plan abandon <file>` | any → `abandoned` | Confirmation with the user, the abandonment record, snapshot, worktree/branch removal, archive |
 
 State-only commands: `sendback`, `block`, `unblock`, `defer`, `reactivate`, `implemented`,
@@ -36,8 +40,9 @@ State-only commands: `sendback`, `block`, `unblock`, `defer`, `reactivate`, `imp
   reconcile transitions alike.
 - **Native done facts.** Pass `landedSha` / `deployedSha` / `deployRunId` / `verifiedBy` /
   `verifiedAt` / `doneAt` on the transition that enters `done` (`update_plan_status`,
-  `record_plan_outcome(status: "done")`, `close_archived_plan`, or the `/plan:done` close
-  script). The bare hook-fed `/plan done` carries no facts, so facts recorded afterwards with
+  `record_plan_outcome(status: "done")`; `close_archived_plan` with facts covers an
+  already-archived inactive row). The colon-form `/plan:done` hook prompt does not enter done;
+  the bare space-form `/plan done` carries no facts, so facts recorded afterwards with
   `record_plan_outcome` on the already-done plan are the flagged backfill exception
   (`backfill: true` on the event/digest, `factsBackfilled` on the plan). Pass `verifiedBy` /
   `verifiedAt` in the transition entering `verified` where known (`/plan:verify` and

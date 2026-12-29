@@ -575,7 +575,7 @@ public sealed class PostgresHubTests(PostgresFixture pg) : IClassFixture<Postgre
 
     /// <summary>report-evidence on the hub dialect: identity harness, the done gate and gap
     /// table, facts_backfilled clearing, outcome backfill, and worker projection columns.</summary>
-    [Fact]
+    [SkippableFact]
     public async Task ReportEvidence_RoundTrips_On_Postgres()
     {
         var connStr = await pg.NewDatabaseAsync();

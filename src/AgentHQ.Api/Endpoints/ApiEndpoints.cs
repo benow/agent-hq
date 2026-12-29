@@ -112,26 +112,30 @@ public static class ApiEndpoints
             spokes.Add(new
             {
                 workerId = w.Id, name = w.Name, online = WorkerService.IsOnline(w),
-                plans = wPlans.Select(p => new
+                plans = wPlans.Select(p =>
                 {
-                    p.Id, p.Slug, p.Name, title = string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title,
-                    description = p.Description ?? "", summary = p.Summary ?? "",
-                    userImpact = p.UserImpact ?? "", origin = p.Origin ?? "",
-                    status = p.Status, priority = p.Priority,
-                    blocked = p.IsBlocked != 0, blockedReason = p.BlockedReason, waitingOn = p.WaitingOn,
-                    landedSha = p.LandedSha, deployedSha = p.DeployedSha, deployRunId = p.DeployRunId,
-                    verifiedBy = p.VerifiedBy,
-                    verifiedAt = p.VerifiedAt is { } va ? DateTimeOffset.FromUnixTimeMilliseconds(va) : (DateTimeOffset?)null,
-                    doneAt = p.DoneAt is { } da ? DateTimeOffset.FromUnixTimeMilliseconds(da) : (DateTimeOffset?)null,
-                    factsBackfilled = p.FactsBackfilled != 0,
-                    evidenceGaps = ProjectedGaps(p.EvidenceGaps),
-                    hasEvidenceGap = !string.IsNullOrWhiteSpace(p.EvidenceGaps),
-                    progress = new { checkedCount = p.Checked, total = p.Total },
-                    repository = claims.FirstOrDefault(c =>
-                        p.RepositoryId.EndsWith(c, StringComparison.Ordinal)
-                        || p.RepositoryId.EndsWith("-" + c, StringComparison.Ordinal)) ?? p.RepositoryId,
-                    markdown = p.Markdown, routed = true, updated = p.UpdatedAt, version = p.Version,
-                    session = p.SessionExternalId
+                    var gaps = ProjectedGaps(p.EvidenceGaps);
+                    return new
+                    {
+                        p.Id, p.Slug, p.Name, title = string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title,
+                        description = p.Description ?? "", summary = p.Summary ?? "",
+                        userImpact = p.UserImpact ?? "", origin = p.Origin ?? "",
+                        status = p.Status, priority = p.Priority,
+                        blocked = p.IsBlocked != 0, blockedReason = p.BlockedReason, waitingOn = p.WaitingOn,
+                        landedSha = p.LandedSha, deployedSha = p.DeployedSha, deployRunId = p.DeployRunId,
+                        verifiedBy = p.VerifiedBy,
+                        verifiedAt = p.VerifiedAt is { } va ? DateTimeOffset.FromUnixTimeMilliseconds(va) : (DateTimeOffset?)null,
+                        doneAt = p.DoneAt is { } da ? DateTimeOffset.FromUnixTimeMilliseconds(da) : (DateTimeOffset?)null,
+                        factsBackfilled = p.FactsBackfilled != 0,
+                        evidenceGaps = gaps,
+                        hasEvidenceGap = gaps.Count > 0,
+                        progress = new { checkedCount = p.Checked, total = p.Total },
+                        repository = claims.FirstOrDefault(c =>
+                            p.RepositoryId.EndsWith(c, StringComparison.Ordinal)
+                            || p.RepositoryId.EndsWith("-" + c, StringComparison.Ordinal)) ?? p.RepositoryId,
+                        markdown = p.Markdown, routed = true, updated = p.UpdatedAt, version = p.Version,
+                        session = p.SessionExternalId
+                    };
                 })
             });
         }

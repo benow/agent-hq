@@ -55,9 +55,11 @@ status in the list even though it sorts after the main line in the UI's display 
   `Source:` are the first matching lines in the body. Indexing is a full replace per repository
   (`UpsertLessonsAsync` deletes then inserts), so entry ids must be stable or the first-seen times
   churn.
-- **`/plan` commands** (`PlanCommand.TryParse`): `^/plan\s+(\w+)\s+(.+)$`, case-insensitive
-  subcommand (lowercased), first whitespace-delimited token is the file, the rest is the reason —
-  and only for `sendback`, `fail`, `block`, `defer`, `abandon` (`TakesReason`). The templates in
+- **`/plan` commands** (`PlanCommand.TryParse`): `/plan <sub> <arg>` or `/plan:<sub> <arg>`,
+  subcommand lowercased, first whitespace-delimited token is the file, the rest is the reason —
+  and only for `sendback`, `fail`, `block`, `defer`, `abandon` (`TakesReason`). `PlanCommand.Colon`
+  preserves the spelling: the hook feed ignores colon-form `done` (workflow prompt; no state
+  move), every other command is identical across spellings. The templates in
   `AgentHQ.Commands.ZCode` must stay consistent with `TakesReason`; a template that asks for a
   reason the parser discards loses it silently. Note the file token never contains whitespace, so
   paths with spaces cannot be addressed by a `/plan` command — use the slug instead.
@@ -176,7 +178,7 @@ have the store call the model.
   always required. `PlanService` applies it on every transition into `done` (command, manual,
   close-archived, reconcile) after applying document-declared metadata.
 - **`PlanHarness`**: `Normalize(null)` still returns `unknown` (pinned unit test; legacy wire
-  compatibility), but write paths use `NormalizeOrDefault` (omitted → `local`), identities use
+  compatibility), but write paths use `NormalizeOrDefault` (omitted **or explicit `unknown`** → `local`), identities use
   `NormalizeIdentity` (empty/`unknown` → null), and `FromIdentity(harness, username)` resolves
   bearer/cookie harness (harness else lowercased username, never `unknown`). The server resolves
   the harness at every boundary — Core never reads auth.
@@ -185,7 +187,8 @@ have the store call the model.
   containing `FEATURE_WRITEUP:`; `skip reason=capture-unreachable` → gap
   `writeup-capture-unreachable`; no linked write-up and no deliberate skip
   (`not-user-visible`, `tools-missing`) → gap `writeup-missing`; latest skip wins; a
-  `published` / `sent link=` evidence token or a linked write-up suppresses gaps. Kinds and
+  token-form `published` / `sent link=` evidence token or a linked write-up suppresses gaps
+  (anchored after `FEATURE_WRITEUP:` so "not published"/"unpublished" prose does not). Kinds and
   details are constants in `PlanEvidenceGapKinds`/detector.
 - Merge contract: a document parse updates only declared fields, so an explicit metadata write
   to an undeclared field is never reverted. `userImpact` has no derived fallback; `summary` may
