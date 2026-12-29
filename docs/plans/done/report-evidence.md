@@ -214,3 +214,32 @@ src/AgentHQ.Commands.ZCode; bump the command template version if the templates c
   started for the hub; laptop spoke deploy, identity harness configuration and fresh-window
   live acceptance (digest actorHarness 100% of new transitions, userImpact quotes) are the
   remaining rollout checks.
+- 2026-12-29 — done, complete. Verification PASS on `b2a31ac` (independent verifier,
+  task-3): VC1–VC6; targeted `ReportEvidence` 25/25; full suite 549 passed / 4 skipped
+  (live smoke) / 0 failed; CI `build-and-test` green on main; mutation checks red then
+  restored byte-identically. Landed on main via `scripts/hq-land.sh`: `b2a31ac` (code:
+  `1dec016`, `f94c23b`, `b2a31ac`) and `f84e2ff` (verification/landing evidence); plan
+  archived to `docs/plans/done/report-evidence.md` in this close commit. Deployed live:
+  hub CI deploy run `52611917465` from `b2a31ac` (build-and-test + deploy success);
+  laptop spoke deployed release `20261229T211727Z-f84e2ff`, healthy after 15s, with the
+  SQLite migration applied (`plan_evidence_gaps`, `identities.harness`,
+  `plans.facts_backfilled`). Identity harnesses configured via loopback admin
+  `PATCH /auth/identities/{username}`: `andy` → `dsh`, `linda` → `openclaw` (browser
+  cookie sessions still resolve `human`; worker and reader identities left unset, so any
+  bearer write resolves to the username). Fresh-window live checks: the deployed hub's
+  `get_daily_digest` returns `factsBackfilled`, `evidenceGaps`, `hasEvidenceGap` and
+  `transition.backfill`, and post-deploy transitions carry a server-resolved
+  `actorHarness` (the 21:14 UTC lead transitions show `andy` before the identity
+  config; this close records `dsh` after it). Done facts recorded natively:
+  `verifiedBy` = verifier (task-3 independent verification), `verifiedAt` =
+  `2026-12-29T20:59:00Z`, `doneAt` = `2026-12-29T21:22:45Z`, `landedSha` = `b2a31ac`, `deployedSha` =
+  `b2a31ac`, `deployRunId` = `52611917465`. Feature write-up: recorded text
+  `id=ccaa31ab-22f0-455b-933a-debeb5bb4c65` linked to this plan (unpublished; the video
+  capture surface was not reachable in this session — no capture tooling, empty
+  feature-video store), so no write-up video was published.
+- FEATURE_WRITEUP: skip reason=capture-unreachable
+- FEATURE_WRITEUP: sent skip reason=capture-unreachable (to Andy in the closing reply).
+  Expected done-time evidence gap:
+  `writeup-capture-unreachable` (first-class, queryable via `read_plan`/`list_plans` and
+  the digest) — the designed outcome when capture is unreachable; the recorded write-up
+  remains linked as evidence. Worktree and branch cleaned up after the close.
