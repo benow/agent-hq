@@ -396,3 +396,29 @@ Hub `agent-hq:fd6f8f9` (builds, 192.168.0.178:5317), 402 plans / lastEventSeq 33
   in live data). The plan stays `verifying`; this is a plan-wording/cap question (D2 asks for a
   working plan link; B1 fixes the pulse at 15) for Linda/Andy, not an implementation defect.
   Outstanding item filed: `agent-hq/sessionsnow-plan-link-live`.
+
+### 2026-12-30 — /plan:verify, third pass (verifier session `lead-snow-verify`, dsh)
+
+Read-only re-verification against the CURRENT hub (`agent-hq:b41e4eb` on builds,
+192.168.0.178:5317, container healthy) and current main (`b41e4eb`). Tree: clean at
+origin/main apart from untracked scratch (`actionlint`, disposable `verify-*` plan files) —
+D1 tree guard satisfied. The ground truth has moved since 12-26: the hub was upgraded today
+(`b41e4eb` — routed command outcome surfacing, `command.failed` events) and the
+report-evidence plan landed (done gate now requires userImpact/origin; actorHarness stamped).
+
+#### Verification Evidence
+
+| Criterion | Evidence | Verdict |
+|---|---|---|
+| V1 | `PlanNowTests` + `SessionsNowTruthTests.NowQueryExcludesOldAndTerminalPlans` green on current main (`b41e4eb`): 19/19 named tests (`PlanNowTests`, `SessionsNowTruthTests`, `E2eSimulationTests`) passed under `scripts/test.sh` (13 s). `PlanNow.IsNow` unchanged (source check). Live confirmation: `GET /plans?now=true` returned 45 of 439 plans — every `done`/`verified` row excluded. | **PASS** |
+| V2 | `OverviewRegistryIsOneRecencyOrderedPulseAcrossHubAndSpoke` green on current main; `ApiEndpoints.Overview` still `OrderByDescending(s => s.updated).Take(15)` (source, line 164). | **PASS** |
+| V3 | `RendererReadsOnlyFieldsTheApiServes` green on current main; `app.js` still consumes `state.now.has(p.id)` and the `#sessions` delegated `.session-plan` click (source check). | **PASS** |
+| V4 | `E2eSimulationTests.StartedPlanLinksItsSessionInTheOverviewRegistry` green on current main (included in the 19/19 run above). Full-suite green at 272/0/4 recorded 2026-12-13 at `33ee872`; the only code landing since (`report-evidence`, `b41e4eb`) does not touch `ApiEndpoints.Overview`, `PlanNow`, or the renderer — the named classes were re-run as the regression check. | **PASS** |
+| V5 | Live receipts via authenticated read-only hub reads (bearer held on the NAS, 0600; no hub state mutated): **Now chip — 45 of 439 plans (10.2%)**, a small fraction; `done`/`verified` correctly excluded. **Sessions panel — recentSessions is one recency-ordered 15-entry pulse**, every entry carrying worker · status · started→updated (e.g. `legion · idle · "Fallback models for outdated dsh install" · started 2026-12-26T18:27Z`); 13/15 quiet >7 d. **Plan-link receipt — still NOT reproducible in live data**: all 15 live entries have `planSlug: null` (the registry is spoke-ZCode-only; current DSH/Cursor sessions are absent, and no session whose external id joins a plan ranks in the top-15). The mechanism itself is proven (E2E green; synthetic `.session-plan` probe opened the overlay, 12-26). Same finding as 2026-12-26 — live-data shape, not an implementation defect; tracked as outstanding item `agent-hq/sessionsnow-plan-link-live`. | **PASS (2 of 3 receipts; plan-link receipt deferred-with-gate)** |
+
+**Verdict: V1–V4 PASS, V5 PASS with the plan-link live receipt recorded as
+deferred-with-gate** (not provable read-only — it needs live data containing a joinable
+session in the top-15, a data/cap question already filed, not repairable in this pass). The
+plan is verified: the board's Now view and the Sessions panel tell the truth about what is
+happening now. Plan NOT moved to done: D2's "working plan link" receipt in live data remains
+open, and the done gate should only be attempted once the outstanding item resolves.
