@@ -96,6 +96,12 @@ public class AgentHQApp : IAsyncLifetime
         await ZCode.InitializeAsync();
 
         Host = await StartAsync();
+        // Routed plan commands surface the spoke's result by bounded-waiting on the command
+        // row (hq-close-stall). No test hosts a real spoke that posts results except the
+        // routed-surfacing tests, which shorten/lengthen the window themselves; keep the
+        // fallback 202 snappy for every other test.
+        Host.Services.GetRequiredService<AgentHQ.Infrastructure.Services.FleetService>()
+            .RoutedResultWait = TimeSpan.FromMilliseconds(700);
         Client ??= Host.GetTestClient();
     }
 

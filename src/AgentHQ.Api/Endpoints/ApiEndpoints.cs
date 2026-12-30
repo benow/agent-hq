@@ -748,11 +748,15 @@ public static class ApiEndpoints
                 if (command is null)
                     return Results.UnprocessableEntity(new { ok = false,
                         error = $"no /plan command moves {from.Code()} to {target.Code()}" });
-                var routedId = await fleet.RoutePlanCommandAsync(claim, projection.Slug, command,
+                // Surfaced routing (hq-close-stall): a spoke-side refusal returns 422 here
+                // instead of a 202 the caller polls against forever.
+                var routed = await fleet.RoutePlanCommandSurfacedAsync(claim, projection, command,
                     req.Note, by, by, harness, req.SessionId);
+                if (!routed.Ok)
+                    return Results.UnprocessableEntity(new { ok = false, error = routed.Error });
                 return Results.Accepted(null, new
                 {
-                    ok = true, routed = true, workerId = projection.WorkerId, commandId = routedId,
+                    ok = true, routed = true, workerId = projection.WorkerId, commandId = routed.CommandId,
                     status = target.Code(), warnings = validation.Warnings
                 });
             }

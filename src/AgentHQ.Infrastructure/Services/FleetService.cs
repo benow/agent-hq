@@ -91,6 +91,12 @@ public sealed class FleetService
     private readonly PlanService _planService;
     private readonly CommandQueueService _queue;
     private readonly TimeSpan _claimTtl;
+    /// <summary>How long a routed plan mutation waits for the spoke's command result before
+    /// falling back to the fire-and-forget 202. A spoke that refuses the command (state
+    /// machine, done gate) posts the error back within seconds when the SSE down-link is
+    /// healthy; the fallback path can take up to a heartbeat, which is why the wait is
+    /// bounded, never unbounded.</summary>
+    public TimeSpan RoutedResultWait { get; set; } = TimeSpan.FromSeconds(90);
     private readonly Serilog.ILogger _log;
 
     public FleetService(IRepositoryStore repos, IPlanStore plans, IWorkerStore workers,
@@ -386,6 +392,21 @@ public sealed class FleetService
             }, Dtos.Json));
     }
 
+    /// <summary>Routes a `/plan` command AND surfaces the spoke's result (hq-close-stall):
+    /// the fire-and-forget 202 hid spoke-side refusals — the state machine or the done gate
+    /// rejecting a routed verified→done landed only in worker_commands.result_error while the
+    /// caller polled for a status change that never came. Returns the spoke's refusal as a
+    /// 422, the applied result as routed=true, or the legacy 202 past
+    /// <see cref="RoutedResultWait"/>.</summary>
+    public async Task<PlanMutationOutcome> RoutePlanCommandSurfacedAsync(SpokeRepoClaim claim,
+        WorkerPlanRow projection, string command, string? note, string actor, string actorType,
+        string? harness = null, string? sessionId = null)
+    {
+        var commandId = await RoutePlanCommandAsync(claim, projection.Slug, command, note,
+            actor, actorType, harness, sessionId);
+        return await RoutedOutcomeAsync(commandId, projection.WorkerId);
+    }
+
     /// <summary>Enqueues a metadata update (priority / implementing-session link) to a
     /// spoke-owned plan; the spoke applies it to its own row and the next snapshot refreshes
     /// the projection.</summary>
@@ -563,7 +584,7 @@ public sealed class FleetService
         var commandId = await RouteOutcomeAsync(claim, projection.Slug,
             string.IsNullOrWhiteSpace(targetStatus) ? null : targetStatus.Trim(), facts,
             actorSessionId ?? actorType, actorType, actorSessionId, harness, note);
-        return new(true, 202, null, true, projection.WorkerId, commandId, null, []);
+        return await RoutedOutcomeAsync(commandId, projection.WorkerId);
     }
 
     /// <summary>REST + MCP blocked-set path (plan-report-metadata R4): hub-local applies
@@ -618,8 +639,13 @@ public sealed class FleetService
                 false, null, null, null, []);
         var commandId = await RouteCloseArchivedAsync(claim, projection.Slug, archivedPath, note,
             actorSessionId ?? actorType, actorType, actorSessionId, facts, harness);
-        return new(true, 202, null, true, projection.WorkerId, commandId, null, []);
+        return ToCloseArchived(await RoutedOutcomeAsync(commandId, projection.WorkerId));
     }
+
+    /// <summary>CloseArchivedOutcome and PlanMutationOutcome carry the same fields; this adapts
+    /// the shared routed-result result to the close shape.</summary>
+    private static CloseArchivedOutcome ToCloseArchived(PlanMutationOutcome o) =>
+        new(o.Ok, o.StatusCode, o.Error, o.Routed, o.WorkerId, o.CommandId, o.Plan, o.Warnings);
 
     /// <summary>REST + MCP retire of a watcher-created duplicate holder: hub-local applies
     /// immediately; a spoke-owned plan is queued to the owning spoke.</summary>
@@ -661,7 +687,7 @@ public sealed class FleetService
 
         var commandId = await RouteRetireDuplicateAsync(claim, projection.Slug, canonicalSlug, note,
             actorType, actorType, null);
-        return new(true, 202, null, true, projection.WorkerId, commandId, null, []);
+        return ToCloseArchived(await RoutedOutcomeAsync(commandId, projection.WorkerId));
     }
 
     /// <summary>
@@ -710,12 +736,41 @@ public sealed class FleetService
                 false, null, null, null, []);
         var commandId = await RouteRestoreAbandonedAsync(claim, projection.Slug, target.Code(), note,
             actorSessionId ?? actorType, actorType, actorSessionId, harness);
-        return new(true, 202, null, true, projection.WorkerId, commandId, null, []);
+        return await RoutedOutcomeAsync(commandId, projection.WorkerId);
     }
 
     /// <summary>Finds the spoke projection for a plan id (null for hub-local plans).</summary>
     public async Task<WorkerPlanRow?> GetProjectionAsync(string planId) =>
         (await _workers.ListPlansAsync()).FirstOrDefault(p => p.Id == planId);
+
+    /// <summary>Routed-result surfacing (hq-close-stall): a routed plan mutation previously
+    /// returned routed=true 202 immediately, so a spoke-side refusal (state machine, the
+    /// done gate) landed only in worker_commands.result_error — invisible to the caller,
+    /// which polled for a status change that never came. Within <see cref="RoutedResultWait"/>
+    /// this polls the command row: a recorded failure is re-thrown at the caller as a 422
+    /// carrying the spoke's own message; a success resolves as 200 routed=true. Past the
+    /// window (spoke offline or on the heartbeat fallback) the caller gets the legacy 202
+    /// routed=true shape with the commandId, and the failure still reaches get_events via
+    /// CommandQueueService's command.failed event.</summary>
+    private async Task<PlanMutationOutcome> RoutedOutcomeAsync(string commandId, string workerId)
+    {
+        var deadline = DateTimeOffset.UtcNow + RoutedResultWait;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            var row = await _workers.GetCommandAsync(commandId);
+            if (row?.ResultOk is { } okFlag)
+            {
+                if (okFlag != 0) return new(true, 200, null, true, workerId, commandId, null, []);
+                return new(false, 422,
+                    $"routed command {commandId} refused by spoke {workerId}: {row.ResultError}",
+                    false, workerId, commandId, null, []);
+            }
+            await Task.Delay(250);
+        }
+        _log.Information("routed command {CommandId} on {WorkerId} not finished within {Wait}s — returning routed=true",
+            commandId, workerId, RoutedResultWait.TotalSeconds);
+        return new(true, 202, null, true, workerId, commandId, null, []);
+    }
 
     /// <summary>Outcome shape for the claim/release/write-scope dispatchers: hub-local plans
     /// apply immediately (200/422), spoke-projected plans route downward (202).</summary>
@@ -768,7 +823,7 @@ public sealed class FleetService
                 $"repository for plan '{projection.Slug}' is not claimed by a spoke",
                 false, null, null, null, []);
         var commandId = await route(claim, projection);
-        return new(true, 202, null, true, projection.WorkerId, commandId, null, []);
+        return await RoutedOutcomeAsync(commandId, projection.WorkerId);
     }
 
     /// <summary>REST + MCP claim of a plan (collision-guards R1): hub-local applies

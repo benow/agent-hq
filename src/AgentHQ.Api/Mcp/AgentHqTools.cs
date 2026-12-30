@@ -234,11 +234,14 @@ public static class AgentHqTools
             var claim = await fleet.FindClaimAsync(projection.WorkerId, projection.RepositoryId);
             if (claim is null)
                 return new { ok = false, error = $"repository for plan '{projection.Slug}' is not claimed by a spoke" };
-            var commandId = await fleet.RoutePlanCommandAsync(claim, projection.Slug, cmd, cleanNote,
+            // Surfaced routing (hq-close-stall): the spoke's refusal comes back through this
+            // tool call instead of sitting in worker_commands.result_error unseen.
+            var routed = await fleet.RoutePlanCommandSurfacedAsync(claim, projection, cmd, cleanNote,
                 actorSession ?? by, by, harnessText, actorSession);
+            if (!routed.Ok) return new { ok = false, error = routed.Error };
             return new
             {
-                ok = true, routed = true, workerId = projection.WorkerId, commandId,
+                ok = true, routed = true, workerId = projection.WorkerId, commandId = routed.CommandId,
                 status = to.Code(), warnings = validation.Warnings
             };
         }

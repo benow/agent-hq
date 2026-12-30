@@ -941,4 +941,86 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
         Assert.Contains(unknownWarnings, w => w.Contains("unresolved plan"));
     }
 
+    /// <summary>Simulates the spoke claiming every pending command and posting one result —
+    /// what the real SpokeForwarder does within seconds of the SSE down-signal. Retries until
+    /// it has actually claimed the routed command: the caller that enqueues it may still be
+    /// mid-request when the first claim lands.</summary>
+    private async Task SpokePostsResultsAsync(string workerId, bool ok, string? error)
+    {
+        var store = app.Get<IWorkerStore>();
+        var queue = app.Get<CommandQueueService>();
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(4);
+        var posted = 0;
+        while (posted == 0 && DateTimeOffset.UtcNow < deadline)
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var claimed = await store.ClaimAsync(workerId, now, now + 60_000, 10);
+            foreach (var c in claimed)
+            {
+                await queue.PostResultAsync(workerId, new CommandResult(
+                    c.Id, ok, error, AgentHqClient.ResultHash(ok, error), DateTimeOffset.UtcNow));
+                posted++;
+            }
+            if (posted == 0) await Task.Delay(100);
+        }
+        Assert.True(posted > 0, "spoke simulator never claimed a command");
+    }
+
+    /// <summary>Routed-refusal surfacing (hq-close-stall): a hub-issued verified→done for a
+    /// spoke-owned plan used to return routed=true 202 immediately while the spoke refused it
+    /// (done gate) — the caller polled for a status change that never came. The refusal must
+    /// come back through the same call as a 422 carrying the spoke's own message, and reach
+    /// get_events as a command.failed event.</summary>
+    [Fact]
+    public async Task RoutedDoneRefusedBySpokeSurfacesLoudly()
+    {
+        var planId = "spoke-plan-" + Guid.NewGuid().ToString("N")[..8];
+        var (workerId, _, _, _) = await SeedSpokeAsync("legion-loud", "loud-repo", planId, "loud-close",
+            "verified", "# Loud\n\n## Goal\nClose me.\n");
+        app.Get<FleetService>().RoutedResultWait = TimeSpan.FromSeconds(5);
+        var sinceSeq = await app.LastSeqAsync();
+
+        // The spoke refuses the routed done (the real done-gate message).
+        var poster = SpokePostsResultsAsync(workerId, ok: false,
+            error: "done refused: missing required report metadata: userImpact, origin. " +
+                   "Declare the missing header line(s) (User impact: / Origin:) in the plan file.");
+        var resp = await app.Client.PatchAsJsonAsync($"/plans/{planId}/status",
+            new { status = "done", sessionId = "closer-ses" });
+        await poster; // surfaces any poster-side exception before the status assert
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, resp.StatusCode);
+        var body = (await resp.Content.ReadFromJsonAsync<JsonElement>())!;
+        Assert.False(body.GetProperty("ok").GetBoolean());
+        var error = body.GetProperty("error").GetString() ?? "";
+        Assert.Contains("refused by spoke", error);
+        Assert.Contains("done refused: missing required report metadata", error);
+
+        // The failure is durable in the event stream, not only in worker_commands.
+        var events = await app.EventsSinceAsync(sinceSeq);
+        var failed = events.Single(e => e.Type == "command.failed");
+        Assert.Contains("done refused", failed.Payload.GetProperty("error").GetString());
+        Assert.Equal(workerId, failed.Payload.GetProperty("workerId").GetString());
+    }
+
+    /// <summary>The happy path of the same seam: a routed command the spoke applies resolves
+    /// as ok=true routed=true once its result lands, not only after the wait window.</summary>
+    [Fact]
+    public async Task RoutedCommandSuccessResolvesAsRoutedOk()
+    {
+        var planId = "spoke-plan-" + Guid.NewGuid().ToString("N")[..8];
+        var (workerId, _, _, _) = await SeedSpokeAsync("legion-loud-ok", "loud-ok-repo", planId, "loud-ok",
+            "verified", "# Loud Ok\n\n## Goal\nClose me.\n");
+        app.Get<FleetService>().RoutedResultWait = TimeSpan.FromSeconds(5);
+
+        var poster = SpokePostsResultsAsync(workerId, ok: true, error: null);
+        var resp = await app.Client.PatchAsJsonAsync($"/plans/{planId}/status",
+            new { status = "done", sessionId = "closer-ses" });
+        await poster;
+
+        Assert.Equal(HttpStatusCode.Accepted, resp.StatusCode);
+        var body = (await resp.Content.ReadFromJsonAsync<JsonElement>())!;
+        Assert.True(body.GetProperty("ok").GetBoolean());
+        Assert.True(body.GetProperty("routed").GetBoolean());
+    }
+
 }

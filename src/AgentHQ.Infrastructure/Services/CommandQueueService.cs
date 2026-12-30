@@ -20,6 +20,10 @@ public sealed class CommandQueueService
     private const int LeaseSeconds = 60;
     private const int ClaimBatch = 10;
 
+    /// <summary>Event type appended when a spoke reports a failed command result (rule 4:
+    /// the failure must reach the event stream, not only the command row).</summary>
+    public const string CommandFailedEventType = "command.failed";
+
     private readonly IWorkerStore _workers;
     private readonly IEventStore _events;
     private readonly ILogger _logger;
@@ -116,6 +120,18 @@ public sealed class CommandQueueService
         {
             _logger.Information("queue: command {CommandId} finished ok={Ok} by {WorkerId}",
                 result.commandId, result.ok, workerId);
+            // A failed routed command must be visible beyond worker_commands.result_error
+            // (hq-close-stall): the caller that enqueued it may be long gone, and nothing
+            // else surfaces the refusal. One durable event per failure so get_events, the
+            // digest and the close script's polling see the spoke's own error.
+            if (!result.ok)
+            {
+                await _events.AppendAsync(CommandFailedEventType, new
+                {
+                    commandId = result.commandId, workerId, command = command.Kind, repo = command.Repo,
+                    actor = command.Actor, error = result.error
+                });
+            }
             return new CommandResultAck(ok: true, duplicate: false);
         }
 

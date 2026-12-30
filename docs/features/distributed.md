@@ -93,6 +93,15 @@ fall back to the owning worker's lesson set.
   outcome event on the hub stream
   (`SpokeE2eTests.Routed_command_round_trip_through_sse`,
   `SpokeForwarderTests.Routed_command_executes_locally_and_the_actor_passes_through_to_history`).
+- **Routed refusal is loud, never silent** (hq-close-stall): a routed plan mutation no longer
+  returns `202 routed=true` blind. The hub bounded-waits (90 s) on the command row: a spoke-side
+  refusal — the state machine or the done gate rejecting a routed `verified → done` — comes back
+  through the same REST/MCP call as `422` carrying the spoke's own message, and every failed
+  command result also appends a durable `command.failed` event to the hub stream so `get_events`
+  and the digest see it even when the caller is long gone. Past the wait window (spoke offline or
+  on the heartbeat fallback) the caller gets the legacy `202` with the `commandId`.
+  (`FleetReadTests.RoutedDoneRefusedBySpokeSurfacesLoudly`,
+  `FleetReadTests.RoutedCommandSuccessResolvesAsRoutedOk`.)
 
 ## Operations
 
