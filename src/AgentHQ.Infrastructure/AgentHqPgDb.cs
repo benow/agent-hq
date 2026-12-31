@@ -65,10 +65,40 @@ public sealed class AgentHqPgDb : IAgentHqConnectionFactory
                 : new AgentHqDb.FileUpgradeLog(startupLogPath))
             .Build();
 
-        if (!up.IsUpgradeRequired()) return;
-        var result = up.PerformUpgrade();
-        if (!result.Successful)
-            throw new InvalidOperationException("Hub Pg migration failed: " + result.Error.Message, result.Error);
-        _logger.Information("Hub Pg database migrated");
+        // The db sidecar may still be coming up when the hub container starts (host outage
+        // recovery, slow DNS inside the bridge) — a connection failure here used to fatal the
+        // hub into a docker restart loop. Connection-establishment failures retry with
+        // backoff; a genuine migration failure still throws (that is a code problem, not a
+        // wait).
+        const int maxAttempts = 12;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                if (!up.IsUpgradeRequired())
+                {
+                    _logger.Information("Hub Pg database up to date (attempt {Attempt})", attempt);
+                    return;
+                }
+                var result = up.PerformUpgrade();
+                if (!result.Successful)
+                    throw new InvalidOperationException("Hub Pg migration failed: " + result.Error.Message, result.Error);
+                _logger.Information("Hub Pg database migrated");
+                return;
+            }
+            catch (InvalidOperationException)
+            {
+                throw; // migration logic failure — never a retry case
+            }
+            catch (Exception ex) when (attempt < maxAttempts && ex is NpgsqlException or TimeoutException)
+            {
+                var delay = TimeSpan.FromSeconds(15);
+                _logger.Warning(
+                    "Hub Pg not reachable on migration attempt {Attempt}/{Max} ({Reason}) — retrying in {Seconds}s " +
+                    "(db sidecar still starting after a host outage?)",
+                    attempt, maxAttempts, ex.InnerException?.Message ?? ex.Message, delay.TotalSeconds);
+                Thread.Sleep(delay);
+            }
+        }
     }
 }
