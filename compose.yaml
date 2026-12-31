@@ -17,6 +17,9 @@ services:
       timeout: 3s
       retries: 20
     stop_grace_period: 10s
+    # Must survive a host outage: the hub (restart: unless-stopped) crash-loops
+    # against a db that never came back — the 2026-12-31 incident on builds.
+    restart: unless-stopped
 
   hub:
     build:
