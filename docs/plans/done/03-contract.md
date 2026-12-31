@@ -1,6 +1,6 @@
 # 3 — the wire contract and `AgentHQ.Client` (shared NuGet)
 
-Component of: [00-OVERVIEW.md](00-OVERVIEW.md) · Started: 2026-11-15
+Component of: [00-OVERVIEW.md](../distributed-agent-hq/00-OVERVIEW.md) · Started: 2026-11-15
 
 ## Goal
 

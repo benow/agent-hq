@@ -5,7 +5,7 @@ User impact: Agents get plan-thread messages injected at prompt time and /plan c
 Origin: Part 6 of the distributed-agent-hq program (2026-11-15), superseding conversation-enhancements-etc phase 3.
 Status: **Abandoned (superseded / no longer required) — bulk triage 2026-12-31** — the ZCode harness is retired (DSH harness migration 2026-12-29); the injection pipeline is built but the plugin delivery targets a retired client.
 
-Component of: [00-OVERVIEW.md](00-OVERVIEW.md) · Started: 2026-11-15
+Component of: [00-OVERVIEW.md](../distributed-agent-hq/00-OVERVIEW.md) · Started: 2026-11-15
 Supersedes: the never-landed `harness-adapter` split (plan B, 2026-10-31) and
 [conversation-enhancements-etc.md](../conversation-enhancements-etc.md) phase 3 (injection),
 retargeted at the spoke.
