@@ -50,6 +50,13 @@ run in a different session, and evidence goes in the plan's Status Log, not in a
 - **One state machine.** The `/plan` command path, the browser, `PATCH /plans/{id}/status` and the
   MCP `update_plan_status` tool all go through `PlanService`. Never add a second path that moves
   status directly in a store.
+- **Bulk reconciliation is one call, not N hops.** `update_plan_status` moves ONE legal edge against
+  the hub projection; walking a plan `submitted → implementing` that way costs 3–5 routed commands and
+  waits for a spoke claim each time (the 2026-12-31 bulk triage spent ~45 minutes on 163 plans this
+  way). `triage_plan` / `bulk_triage_plans` walk the same legal edges inside `PlanService` in ONE
+  operation (one route, one claim; each hop still a real history row and `plan.bulk_status_changed`
+  event). Use them for status reconciliation instead of scripting per-hop calls; an unreachable
+  target refuses before anything is written.
 - **Separation of duties is soft but visible.** It warns and flags; it never blocks. Do not turn it
   into a hard refusal without a decision, and do not remove the flag.
 - **`blocked` is a flag, not a status.** It is orthogonal to the lifecycle; the lifecycle never
@@ -116,7 +123,9 @@ run in a different session, and evidence goes in the plan's Status Log, not in a
 - **Branch code reaches `main` only through `scripts/hq-land.sh`** from a workspace worktree.
   Never raw-push to `main`; the script rebases onto `origin/main`, refuses WIP subjects, runs the
   optional test gate, refuses changed paths carrying active foreign claims (exit 20), pushes
-  `HEAD:main` and verifies `HEAD == origin/main`. `HQ_LAND_IGNORE_CLAIMS=1` overrides the claims
+  `HEAD:main`, verifies `HEAD == origin/main`, and fast-forwards the shared checkout (the tree
+  the spoke and builds read; until 2026-12-31 it stayed stale after every land, which made
+  `close_archived_plan` refuse moves that were already on main). `HQ_LAND_IGNORE_CLAIMS=1` overrides the claims
   check and is logged. Install the pre-push guard once per clone with
   `scripts/hq-install-hooks.sh` (idempotent; refuses an existing non-guard hook; `--uninstall`
   removes only the guard). The scripts are plain shell + git and tested offline by

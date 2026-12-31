@@ -739,6 +739,102 @@ public sealed class FleetService
         return await RoutedOutcomeAsync(commandId, projection.WorkerId);
     }
 
+    /// <summary>Enqueues a bulk-triage reconciliation to the spoke that owns the row: one
+    /// command carries the target state, the optional metadata/priority/blocked patch, and
+    /// the reason; the spoke walks the legal lifecycle edges in ONE claim.</summary>
+    public Task<string> RouteTriageAsync(SpokeRepoClaim claim, string slug, PlanStatus target,
+        long? priority, bool? blocked, string? blockedReason, string? waitingOn,
+        PlanMetadataPatch? patch, string? note, string actor, string actorType,
+        string? sessionId, string? harness) =>
+        _queue.EnqueueAsync(AgentHqContract.CommandKindPlan, claim.RepoName, actor,
+            JsonSerializer.SerializeToElement(new
+            {
+                prompt = "", triage = true, repoName = claim.RepoName, slug,
+                triageStatus = target.Code(), triagePriority = priority, triageBlocked = blocked,
+                triageBlockedReason = blockedReason, triageWaitingOn = waitingOn,
+                triageSummary = patch?.HasSummary == true ? patch.Summary : null,
+                triageUserImpact = patch?.HasUserImpact == true ? patch.UserImpact : null,
+                triageOrigin = patch?.HasOrigin == true ? patch.Origin : null,
+                note, actor, actorType, sessionId, harness
+            }, Dtos.Json));
+
+    /// <summary>
+    /// REST + MCP bulk-triage reconciliation (triage_plan / bulk_triage_plans): walk a plan
+    /// to a target lifecycle state in ONE call, optionally applying metadata, priority and
+    /// the blocked flag. Hub-local applies the chain immediately; a spoke-projected plan
+    /// validates the reachable path here (fail fast on an impossible target) and enqueues
+    /// ONE triage command to the owning spoke, which walks the same legal edges locally.
+    /// awaitResult=false is the bulk path (enqueue and return 202 — no per-plan wait).
+    /// </summary>
+    public async Task<PlanMutationOutcome> TriagePlanAsync(string planId, string targetStatus,
+        long? priority, bool? blocked, string? blockedReason, string? waitingOn,
+        PlanMetadataPatch? patch, string actorType, string? actorSessionId, string? harness,
+        string? note, bool awaitResult = true)
+    {
+        PlanStatus target;
+        try { target = PlanStatusCodes.FromCode((targetStatus ?? "").Trim()); }
+        catch (ArgumentException)
+        {
+            return new(false, 422, $"unknown status '{targetStatus}'", false, null, null, null, []);
+        }
+        var hub = await _plans.GetAsync(planId);
+        if (hub is not null)
+        {
+            var outcome = await _planService.TriageAsync(hub, target, priority, blocked,
+                blockedReason, waitingOn, patch, actorType, actorSessionId, note, harness);
+            return outcome.Ok
+                ? new(true, 200, null, false, null, null, outcome.Plan, outcome.Warnings)
+                : new(false, 422, outcome.Error, false, null, null, outcome.Plan, outcome.Warnings);
+        }
+        var projection = await GetProjectionAsync(planId);
+        if (projection is null)
+            return new(false, 404, "not found", false, null, null, null, []);
+        if (!PlanStatusCodes.AllCodes.Contains(projection.Status))
+            return new(false, 422, $"plan has unknown status '{projection.Status}'",
+                false, null, null, null, []);
+        if (target == PlanStatus.Submitted)
+            return new(false, 422, "triage cannot target 'submitted' (progress is never erased)",
+                false, null, null, null, []);
+        var from = PlanStatusCodes.FromCode(projection.Status);
+        var inactiveBeforeDone = from is PlanStatus.Submitted or PlanStatus.Refining
+            or PlanStatus.InReview or PlanStatus.Deferred;
+        if (from != target && !(target == PlanStatus.Done && inactiveBeforeDone)
+            && PlanStateMachine.PathTo(from, target) is null)
+            return new(false, 422,
+                $"no legal lifecycle path from '{from.Code()}' to '{target.Code()}' (triage walks legal edges only; restore_plan revives an abandoned row)",
+                false, null, null, null, []);
+        if (blocked == true && string.IsNullOrWhiteSpace(blockedReason))
+            return new(false, 422, "blocking requires a reason (blockedReason)",
+                false, null, null, null, []);
+        string? normalizedWaitingOn;
+        try
+        {
+            normalizedWaitingOn = PlanWaitingOn.Normalize(waitingOn);
+            if (patch is { HasAny: true })
+            {
+                if (patch.HasSummary) patch.Summary = PlanMetadataValidation.ValidateSummary(patch.Summary);
+                if (patch.HasUserImpact) patch.UserImpact = PlanMetadataValidation.ValidateUserImpact(patch.UserImpact);
+                if (patch.HasOrigin) patch.Origin = PlanMetadataValidation.ValidateOrigin(patch.Origin);
+            }
+        }
+        catch (ArgumentException ex)
+        {
+            return new(false, 422, ex.Message, false, null, null, null, []);
+        }
+        if (blocked == false) normalizedWaitingOn = null;
+        var claim = await FindClaimAsync(projection.WorkerId, projection.RepositoryId);
+        if (claim is null)
+            return new(false, 422,
+                $"repository for plan '{projection.Slug}' is not claimed by a spoke",
+                false, null, null, null, []);
+        var commandId = await RouteTriageAsync(claim, projection.Slug, target, priority, blocked,
+            blockedReason, normalizedWaitingOn, patch, note, actorSessionId ?? actorType, actorType,
+            actorSessionId, harness);
+        if (!awaitResult)
+            return new(true, 202, null, true, projection.WorkerId, commandId, null, []);
+        return await RoutedOutcomeAsync(commandId, projection.WorkerId);
+    }
+
     /// <summary>Finds the spoke projection for a plan id (null for hub-local plans).</summary>
     public async Task<WorkerPlanRow?> GetProjectionAsync(string planId) =>
         (await _workers.ListPlansAsync()).FirstOrDefault(p => p.Id == planId);

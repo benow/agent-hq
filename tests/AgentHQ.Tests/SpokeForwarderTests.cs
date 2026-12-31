@@ -341,6 +341,60 @@ public class SpokeForwarderTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Routed_triage_walks_the_chain_and_applies_meta_in_one_command()
+    {
+        // Bulk-triage reconciliation routed from the hub: ONE triage command carries the
+        // target state plus metadata/priority/blocked, and the spoke walks the legal edges
+        // locally (the hub had validated the path; the spoke re-validates each hop).
+        var repo = await _repos.RegisterAsync(Path.Combine(_dir, "repo-triage"), "local", null);
+        var planPath = Path.Combine(_dir, "repo-triage", "docs", "plans", "routed-triage.md");
+        Directory.CreateDirectory(Path.GetDirectoryName(planPath)!);
+        await File.WriteAllTextAsync(planPath, "# routed triage");
+        await _plans.InsertAsync(new AgentHQ.Models.PlanRow
+        {
+            Id = "pl-routed-triage", Slug = "routed-triage", Name = "routed triage",
+            RepositoryId = repo.Id, FilePath = planPath, Status = "submitted"
+        });
+        var store = new PlanStore(_db);
+        var planService = new PlanService(store, _repos, _events, Serilog.Log.Logger);
+        _hub.PendingCommands.Add(
+            "{\"commandId\":\"c-triage\",\"kind\":\"plan.command\",\"repo\":\"repo-triage\"," +
+            "\"actor\":\"triage-sess\",\"payload\":{\"triage\":true,\"triageStatus\":\"implementing\"," +
+            "\"triagePriority\":200,\"triageBlocked\":true,\"triageBlockedReason\":\"awaiting approval\"," +
+            "\"triageWaitingOn\":\"andy\",\"triageSummary\":\"Triage summary\"," +
+            "\"triageUserImpact\":\"Triage impact\",\"triageOrigin\":\"Triage origin\"," +
+            "\"repoName\":\"repo-triage\",\"slug\":\"routed-triage\"," +
+            "\"note\":\"bulk triage: routed chain\",\"actor\":\"triage-sess\"," +
+            "\"actorType\":\"openclaw\",\"sessionId\":\"triage-sess\",\"harness\":\"dsh\"}," +
+            "\"issuedAt\":\"2026-01-01T00:00:00Z\",\"leaseUntil\":null}");
+        StartForwarder(Options(), plans: planService);
+        await WaitForAsync(() => _hub.Results.Count >= 1, "the triage command result to reach the hub");
+        Assert.True(_hub.Results[0].ok, _hub.Results[0].error);
+        var row = (await store.GetAsync("pl-routed-triage"))!;
+        Assert.Equal("implementing", row.Status);
+        Assert.Equal(200, row.Priority);
+        Assert.True(row.IsBlockedBool);
+        Assert.Equal("awaiting approval", row.BlockedReason);
+        Assert.Equal("andy", row.WaitingOn);
+        Assert.Equal("Triage summary", row.Summary);
+        Assert.Equal("Triage impact", row.UserImpact);
+        Assert.Equal("Triage origin", row.Origin);
+        var hops = (await store.HistoryAsync("pl-routed-triage"))
+            .Where(h => h.Command == "triage").OrderBy(h => h.Seq).ToList();
+        Assert.Equal(3, hops.Count);
+        Assert.Equal("refining", hops[0].ToStatus);
+        Assert.Equal("implementing", hops[2].ToStatus);
+        Assert.Equal("triage-sess", hops[0].ActorSessionId);
+        Assert.Equal("dsh", hops[0].ActorHarness);
+        Assert.Equal("bulk triage: routed chain", hops[0].Note);
+        await WaitForAsync(() => _hub.Events.Count(e => e.type == "plan.bulk_status_changed") >= 3,
+            "the three triage hops to drain as events");
+        Assert.Contains(_hub.Events, e => e.type == "plan.bulk_status_changed"
+            && e.payload.GetProperty("command").GetString() == "triage"
+            && e.payload.GetProperty("toStatus").GetString() == "implementing");
+    }
+
+    [Fact]
     public async Task Routed_submit_created_event_carries_warnings_and_resolves_known_dependency()
     {
         // D3: the spoke's plan.created event carries the metadata warnings it computed; a

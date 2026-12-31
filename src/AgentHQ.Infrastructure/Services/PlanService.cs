@@ -636,7 +636,137 @@ public sealed class PlanService
     {
         var plan = await _plans.GetBySlugAsync(repositoryId, slug)
             ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
+        await UpdateMetaWithEventAsync(plan, priority, sessionExternalId, "update_plan");
+    }
+
+    /// <summary>
+    /// Priority/session-link metadata write plus a plan.metadata_changed event. The event is
+    /// load-bearing for a spoke: the hub's worker_plans ONLY refresh via snapshots, and the
+    /// spoke marks the projections dirty on any plan.* event — without it an update_plan
+    /// priority sat on the spoke until some unrelated plan event happened to fire (observed
+    /// in the 2026-12-31 bulk triage: priority reached the hub only on the next snapshot).
+    /// </summary>
+    private async Task UpdateMetaWithEventAsync(PlanRow plan, long? priority, string? sessionExternalId,
+        string command, string? actorType = null, string? actorSessionId = null, string? harness = null,
+        string? note = null)
+    {
         await _plans.UpdateMetaAsync(plan.Id, priority, sessionExternalId);
+        var updated = (await _plans.GetAsync(plan.Id)) ?? plan;
+        var changed = new List<string>();
+        if (priority is not null) changed.Add("priority");
+        if (!string.IsNullOrWhiteSpace(sessionExternalId)) changed.Add("implementedBySessionId");
+        string actorHarness;
+        try { actorHarness = HarnessOrDefault(harness); }
+        catch (ArgumentException) { actorHarness = PlanHarness.Local; }
+        await _events.AppendAsync(EventTypes.PlanMetadataChanged, new
+        {
+            planId = updated.Id, slug = updated.Slug, name = updated.Name,
+            repositoryId = updated.RepositoryId, status = updated.Status, priority = updated.Priority,
+            sessionExternalId = updated.SessionExternalId, changed, command,
+            actor = actorSessionId ?? actorType ?? "openclaw", actorType, actorSessionId,
+            actorHarness, note = OneLine(note)
+        });
+    }
+
+    /// <summary>
+    /// Bulk-triage reconciliation (triage_plan / bulk_triage_plans): walk a plan to a target
+    /// lifecycle state through the legal edges in ONE operation, optionally applying metadata,
+    /// priority and the blocked flag in the same call. Each hop is a real transition with its
+    /// own history row (command <c>triage</c>), so the audit trail is the same as doing the
+    /// steps one at a time — only the round trips disappear. The whole path is computed and
+    /// validated before the first write; an unreachable target refuses with nothing changed.
+    /// An inactive-before-done row whose file is already archived takes the close_archived_plan
+    /// path, because submitted → done is not a lifecycle edge. Only legal edges are used:
+    /// this is a reconciliation convenience, not a state-machine bypass.
+    /// </summary>
+    public async Task<TransitionOutcome> TriageAsync(PlanRow plan, PlanStatus target, long? priority,
+        bool? blocked, string? blockedReason, string? waitingOn, PlanMetadataPatch? patch,
+        string actorType, string? actorSessionId, string? note, string? harness = null)
+    {
+        if (string.IsNullOrWhiteSpace(actorType)) return Fail(plan, "triage requires an actor");
+        if (string.IsNullOrWhiteSpace(note)) return Fail(plan, "triage requires a reason");
+        if (!PlanStatusCodes.AllCodes.Contains(plan.Status))
+            return Fail(plan, $"plan has unknown status '{plan.Status}'");
+        if (target == PlanStatus.Submitted)
+            return Fail(plan, "triage cannot target 'submitted' (progress is never erased)");
+
+        var from = PlanStatusCodes.FromCode(plan.Status);
+        var closeArchived = false;
+        IReadOnlyList<(PlanStatus To, string Command)>? path = null;
+        if (from == target)
+        {
+            path = Array.Empty<(PlanStatus, string)>();
+        }
+        else if (target == PlanStatus.Done
+                 && from is PlanStatus.Submitted or PlanStatus.Refining or PlanStatus.InReview or PlanStatus.Deferred)
+        {
+            closeArchived = true;
+        }
+        else
+        {
+            path = PlanStateMachine.PathTo(from, target);
+            if (path is null)
+                return Fail(plan,
+                    $"no legal lifecycle path from '{from.Code()}' to '{target.Code()}' (triage walks legal edges only; restore_plan revives an abandoned row)");
+        }
+
+        var warnings = new List<string>();
+        // Metadata first: entering done requires userImpact + origin, and the close/done path
+        // reads them from the stored row.
+        if (patch is { HasAny: true })
+        {
+            var meta = await SetMetadataAsync(plan, patch, actorType, actorSessionId, harness, note);
+            if (!meta.Ok) return meta;
+            warnings.AddRange(meta.Warnings);
+            plan = meta.Plan!;
+        }
+        if (priority is not null)
+            await UpdateMetaWithEventAsync(plan, priority, null, "triage", actorType, actorSessionId,
+                harness, note);
+        if (blocked is not null)
+        {
+            var block = await SetBlockedAsync(plan, blocked.Value, blockedReason, waitingOn,
+                actorType, actorSessionId, harness, note);
+            if (!block.Ok) return block;
+            warnings.AddRange(block.Warnings);
+            plan = block.Plan!;
+        }
+
+        if (closeArchived)
+        {
+            var closed = await CloseArchivedAsync(plan, null, actorType, actorSessionId, note, null, harness);
+            if (!closed.Ok) return closed;
+            closed = closed with { Warnings = warnings.Concat(closed.Warnings).ToList() };
+            _log.Information("plan triage {Slug} {From} -> done via close_archived_plan (actor={Actor})",
+                plan.Slug, from.Code(), actorSessionId ?? actorType);
+            return closed;
+        }
+
+        foreach (var hop in path!)
+        {
+            var outcome = await ApplyManualTransitionAsync(plan, hop.To, actorType, actorSessionId,
+                "triage", note, harness: harness, bulk: true);
+            if (!outcome.Ok) return outcome;
+            warnings.AddRange(outcome.Warnings);
+            plan = outcome.Plan!;
+        }
+        plan = (await _plans.GetAsync(plan.Id)) ?? plan;
+        _log.Information("plan triage {Slug} {From} -> {To} ({Hops} hop(s), actor={Actor})",
+            plan.Slug, from.Code(), target.Code(), path!.Count, actorSessionId ?? actorType);
+        return new TransitionOutcome(true, null, warnings, plan);
+    }
+
+    /// <summary>Spoke-side triage handler addressed by slug (the hub routes the same operation
+    /// downward for a spoke-owned plan).</summary>
+    public async Task<TransitionOutcome> TriageBySlugAsync(string repositoryId, string slug,
+        PlanStatus target, long? priority, bool? blocked, string? blockedReason, string? waitingOn,
+        PlanMetadataPatch? patch, string actorType, string? actorSessionId, string? note,
+        string? harness = null)
+    {
+        var plan = await _plans.GetBySlugAsync(repositoryId, slug)
+            ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
+        return await TriageAsync(plan, target, priority, blocked, blockedReason, waitingOn, patch,
+            actorType, actorSessionId, note, harness);
     }
 
     // ---- implement claim + write scope (agent-hq-collision-guards R1/R2) ----
@@ -2031,7 +2161,8 @@ public sealed class PlanService
     /// </summary>
     public async Task<TransitionOutcome> ApplyManualTransitionAsync(PlanRow plan, PlanStatus? to,
         string actorType, string? actorSessionId, string? command, string? note, bool? blocked = null,
-        string? harness = null, string? waitingOn = null, PlanOutcomeFacts? outcome = null)
+        string? harness = null, string? waitingOn = null, PlanOutcomeFacts? outcome = null,
+        bool bulk = false)
     {
         string actorHarness;
         try { actorHarness = HarnessOrDefault(harness); }
@@ -2088,7 +2219,8 @@ public sealed class PlanService
             ? command
             : PlanStateMachine.CommandFor(from, target) is { } cmd ? $"PATCH:/{cmd}" : "PATCH";
         await RecordTransitionAsync(plan, from, target, actorType, actorSessionId,
-            resolvedCommand, gitHead, note, sodWarning, harness: actorHarness, outcome: normalizedOutcome);
+            resolvedCommand, gitHead, note, sodWarning, harness: actorHarness, outcome: normalizedOutcome,
+            bulk: bulk);
         plan = (await _plans.GetAsync(plan.Id))!;
         return new TransitionOutcome(true, null, warnings, plan);
     }
@@ -2098,12 +2230,12 @@ public sealed class PlanService
     public async Task<TransitionOutcome> ApplyManualTransitionBySlugAsync(string repositoryId,
         string slug, PlanStatus? to, string actorType, string? actorSessionId, string? command,
         string? note, bool? blocked = null, string? harness = null, string? waitingOn = null,
-        PlanOutcomeFacts? outcome = null)
+        PlanOutcomeFacts? outcome = null, bool bulk = false)
     {
         var plan = await _plans.GetBySlugAsync(repositoryId, slug)
             ?? throw new InvalidOperationException($"plan '{slug}' not found in repository '{repositoryId}'");
         return await ApplyManualTransitionAsync(plan, to, actorType, actorSessionId, command, note,
-            blocked, harness, waitingOn, outcome);
+            blocked, harness, waitingOn, outcome, bulk);
     }
 
     /// <summary>

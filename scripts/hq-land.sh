@@ -144,4 +144,35 @@ if [ "$HEAD_SHA" != "$ORIGIN_SHA" ]; then
   fail "post-push verification failed: HEAD ($HEAD_SHA) != origin/main ($ORIGIN_SHA)" 17
 fi
 land "verified HEAD == origin/main ($HEAD_SHA)"
+
+# 8. keep the shared checkout current — it is the tree the spoke/harness and builds read
+# from, and it was left behind by every hq-land until 2026-12-31 (the 2026-12-31 bulk triage
+# landed plan-doc moves and then close_archived_plan refused with "no archived file under
+# done/" because the shared checkout still had the old paths). A fast-forward never
+# overwrites tracked work: tracked dirt or an untracked collision skips with a loud line.
+SHARED_DIR="$(cd "$COMMON_DIR/.." 2>/dev/null && pwd || true)"
+THIS_DIR="$(git rev-parse --show-toplevel)"
+if [ -n "$SHARED_DIR" ] && [ "$SHARED_DIR" != "$THIS_DIR" ] && [ -e "$SHARED_DIR/.git" ]; then
+  SHARED_HEAD="$(git -C "$SHARED_DIR" rev-parse HEAD 2>/dev/null || true)"
+  SHARED_DIRTY="$(git -C "$SHARED_DIR" status --porcelain --untracked-files=no 2>/dev/null || true)"
+  ORIGIN_NOW="$(git rev-parse origin/main)"
+  if [ "$SHARED_HEAD" = "$ORIGIN_NOW" ]; then
+    land "shared-checkout=current ($SHARED_DIR)"
+  elif [ -n "$SHARED_DIRTY" ]; then
+    land "shared-checkout=skipped reason=dirty-tracked ($SHARED_DIR)"
+  elif [ -n "$SHARED_HEAD" ] && git -C "$SHARED_DIR" merge-base --is-ancestor "$SHARED_HEAD" origin/main 2>/dev/null; then
+    BEHIND="$(git -C "$SHARED_DIR" rev-list --count HEAD..origin/main 2>/dev/null || echo '?')"
+    FF_ERR="$(git -C "$SHARED_DIR" merge --ff-only origin/main 2>&1 || true)"
+    if [ "$(git -C "$SHARED_DIR" rev-parse HEAD 2>/dev/null)" = "$ORIGIN_NOW" ]; then
+      land "shared-checkout=ff $SHARED_DIR (was $BEHIND behind)"
+    else
+      land "shared-checkout=skipped reason=not-fast-forward behind=$BEHIND ($SHARED_DIR)"
+      [ -n "$FF_ERR" ] && printf '%s\n' "$FF_ERR" | tail -3 | sed 's/^/LAND:   /' >&2
+    fi
+  else
+    land "shared-checkout=skipped reason=not-fast-forward ($SHARED_DIR not an ancestor of origin/main)"
+  fi
+else
+  land "shared-checkout=skipped reason=single-worktree"
+fi
 land "done"

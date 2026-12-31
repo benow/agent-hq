@@ -33,6 +33,7 @@ public class McpClientTests(AgentHQApp app) : IClassFixture<AgentHQApp>
                      "get_overview", "list_repositories", "list_sessions", "get_session_digest",
                      "get_session_messages", "submit_plan", "list_plans", "read_plan",
                      "update_plan_status", "update_plan", "close_archived_plan",
+                     "triage_plan", "bulk_triage_plans",
                      "retire_duplicate_holder",
                      "list_lessons", "get_events", "get_guide",
                      "get_build_status", "list_build_problems", "get_fleet_health",

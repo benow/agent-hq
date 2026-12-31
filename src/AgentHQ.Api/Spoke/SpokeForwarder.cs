@@ -387,7 +387,10 @@ public sealed class SpokeForwarder
         bool Release = false, bool SetWriteScope = false,
         string? Harness = null, bool Metadata = false, PlanMetadataPatch? Patch = null,
         bool Outcome = false, string? TargetStatus = null, PlanOutcomeFacts? Facts = null,
-        bool SetBlocked = false, bool Blocked = false, string? Reason = null, string? WaitingOn = null);
+        bool SetBlocked = false, bool Blocked = false, string? Reason = null, string? WaitingOn = null,
+        bool Triage = false, string? TriageStatus = null, long? TriagePriority = null,
+        bool? TriageBlocked = null, string? TriageBlockedReason = null, string? TriageWaitingOn = null,
+        string? TriageSummary = null, string? TriageUserImpact = null, string? TriageOrigin = null);
 
     /// <summary>Claim and execute queued commands. The SSE down-signal claims immediately
     /// even when the last heartbeat reported <c>commandsPending = 0</c> — that count is
@@ -430,7 +433,30 @@ public sealed class SpokeForwarder
                         .FirstOrDefault(r => string.Equals(
                             Path.GetFileName(r.RootPath.TrimEnd('/')), payload.RepoName, StringComparison.OrdinalIgnoreCase))
                         ?? throw new InvalidOperationException($"repository '{payload.RepoName}' not found on this spoke");
-                    if (payload.RetireDuplicate)
+                    if (payload.Triage)
+                    {
+                        // Bulk-triage reconciliation: the hub validated that a legal path
+                        // exists and queued ONE command; the spoke walks the same edges on
+                        // its own row (each hop re-validated there), and the resulting
+                        // plan.* events replicate upward like any other transition.
+                        var target = PlanStatusCodes.FromCode(
+                            payload.TriageStatus ?? throw new InvalidOperationException("triage payload without a target status"));
+                        var patch = new PlanMetadataPatch();
+                        if (payload.TriageSummary is not null) { patch.HasSummary = true; patch.Summary = payload.TriageSummary; }
+                        if (payload.TriageUserImpact is not null) { patch.HasUserImpact = true; patch.UserImpact = payload.TriageUserImpact; }
+                        if (payload.TriageOrigin is not null) { patch.HasOrigin = true; patch.Origin = payload.TriageOrigin; }
+                        var outcome = await _plans.TriageBySlugAsync(repo.Id,
+                            payload.Slug ?? throw new InvalidOperationException("triage payload without a slug"),
+                            target, payload.TriagePriority, payload.TriageBlocked, payload.TriageBlockedReason,
+                            payload.TriageWaitingOn, patch.HasAny ? patch : null, payload.ActorType,
+                            string.IsNullOrWhiteSpace(payload.SessionId) ? payload.Actor : payload.SessionId,
+                            string.IsNullOrWhiteSpace(payload.Note) ? null : payload.Note, payload.Harness);
+                        if (!outcome.Ok)
+                            throw new InvalidOperationException(outcome.Error ?? "triage refused");
+                        _log.Information("spoke: routed triage moved {Slug} to {Status}",
+                            payload.Slug, outcome.Plan?.Status);
+                    }
+                    else if (payload.RetireDuplicate)
                     {
                         var outcome = await _plans.RetireDuplicateHolderBySlugAsync(repo.Id,
                             payload.Slug ?? throw new InvalidOperationException("retire-duplicate payload without a slug"),

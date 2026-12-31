@@ -624,6 +624,151 @@ public static class AgentHqTools
         return new { ok = true };
     }
 
+    /// <summary>Parses the blocked argument shared by triage_plan/bulk_triage_plans: "" leaves
+    /// the flag unchanged, "true"/"false" (or a JSON boolean) set it, anything else is refused.</summary>
+    private static bool? ParseTriageBlocked(JsonElement? element, out string? error)
+    {
+        error = null;
+        if (element is null) return null;
+        if (element.Value.ValueKind == JsonValueKind.Null) return null;
+        if (element.Value.ValueKind == JsonValueKind.True) return true;
+        if (element.Value.ValueKind == JsonValueKind.False) return false;
+        if (element.Value.ValueKind == JsonValueKind.String)
+        {
+            var text = element.Value.GetString()?.Trim();
+            if (string.IsNullOrEmpty(text)) return null;
+            if (text.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
+            if (text.Equals("false", StringComparison.OrdinalIgnoreCase)) return false;
+            error = $"blocked must be true, false, or \"\" (got '{text}')";
+            return null;
+        }
+        error = "blocked must be true, false, or \"\"";
+        return null;
+    }
+
+    private static PlanMetadataPatch TriageMetadataPatch(string? summary, string? userImpact, string? origin)
+    {
+        var patch = new PlanMetadataPatch();
+        if (!string.IsNullOrEmpty(summary)) { patch.HasSummary = true; patch.Summary = summary; }
+        if (!string.IsNullOrEmpty(userImpact)) { patch.HasUserImpact = true; patch.UserImpact = userImpact; }
+        if (!string.IsNullOrEmpty(origin)) { patch.HasOrigin = true; patch.Origin = origin; }
+        return patch;
+    }
+
+    private static object ToTriageResult(FleetService.PlanMutationOutcome outcome)
+    {
+        if (!outcome.Ok) return new { ok = false, error = outcome.Error };
+        if (outcome.Routed)
+            return new
+            {
+                ok = true, routed = true, workerId = outcome.WorkerId, commandId = outcome.CommandId,
+                status = outcome.Plan?.Status
+            };
+        return new { ok = true, status = outcome.Plan?.Status, warnings = outcome.Warnings };
+    }
+
+    [McpServerTool, Description("Bulk-triage reconciliation: walk ONE plan to a target lifecycle state through the legal edges in a single call, optionally applying priority, the blocked flag and summary/userImpact/origin metadata in the same operation. Built for status reconciliation of many plans (the 2026-12-31 bulk triage): doing it one hop per call cost 3-5 round trips per plan, each waiting for the spoke's next command claim. Every hop is a real transition with its own history row (command triage) and the whole path is validated before the first write; an unreachable target refuses with nothing changed and only legal edges are used (no state-machine bypass). targetStatus: refining | in_review | implementing | implemented | verifying | verified | done | deferred | abandoned (never submitted). A done target on a row inactive before done takes the close_archived_plan path, so the archived file must already be at docs/plans/done/ or archive/. priority: integer (higher = sooner) or -9223372036854775808 to leave unchanged. blocked: true | false | \"\" unchanged; blockedReason is required when blocking. summary/userImpact/origin: \"\" leaves unchanged (requirement for entering done is the same as update_plan_status). sessionId/by/note: the reason (note) is required. Spoke-projected plans are validated here and routed as ONE command, returning routed=true with a commandId (the spoke applies the chain on its next claim); pass awaitResult=true to have the command's refusal surfaced before returning. See bulk_triage_plans for the many-plan call.")]
+    public static async Task<object> TriagePlan(string planId, string targetStatus, long priority,
+        string blocked, string blockedReason, string waitingOn, string summary, string userImpact,
+        string origin, string sessionId, string by, string note, bool awaitResult,
+        FleetService fleet, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor,
+        ISessionStore sessions, JsonElement? harness = null)
+    {
+        _ = harness; // deprecated: the server resolves the harness from the authenticated caller
+        var sessionText = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim();
+        var harnessText = await CallerHarness.ResolveAsync(accessor.HttpContext, sessions, sessionText);
+        var principal = accessor.HttpContext?.GetPrincipal();
+        by = string.IsNullOrWhiteSpace(by)
+            ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name) ? name : "openclaw"
+            : by;
+        bool? blockedFlag;
+        if (string.IsNullOrWhiteSpace(blocked)) blockedFlag = null;
+        else if (blocked.Trim().Equals("true", StringComparison.OrdinalIgnoreCase)) blockedFlag = true;
+        else if (blocked.Trim().Equals("false", StringComparison.OrdinalIgnoreCase)) blockedFlag = false;
+        else return new { ok = false, error = $"blocked must be true, false, or \"\" (got '{blocked}')" };
+        var patch = TriageMetadataPatch(summary, userImpact, origin);
+        var outcome = await fleet.TriagePlanAsync(planId, targetStatus,
+            priority == long.MinValue ? null : priority, blockedFlag, blockedReason, waitingOn,
+            patch.HasAny ? patch : null, by, sessionText, harnessText,
+            string.IsNullOrWhiteSpace(note) ? null : note.Trim(), awaitResult);
+        return ToTriageResult(outcome);
+    }
+
+    [McpServerTool, Description("Bulk-triage MANY plans in one MCP call: plansJson is a JSON array of {planId, targetStatus, note?, priority?, blocked?, blockedReason?, waitingOn?, summary?, userImpact?, origin?, sessionId?, by?}. Each row is validated and applied like triage_plan: hub-local rows walk the chain immediately; spoke-projected rows validate the reachable path here and enqueue ONE triage command each (enqueue-only, no per-plan wait) — the spoke applies the chain on its next command claim, so one call can reconcile a whole backlog without the 3-5 round trips per plan that individual hops require. blocked is true|false|absent (absent = unchanged); priority is an integer or absent; summary/userImpact/origin are applied as supplied metadata. Top-level sessionId/by/note are defaults; a row may override them. Per-row failures are reported in results[] without aborting the rest; ok is true only when every row was accepted. Returns counts + one result object per row (planId, ok, error, routed, commandId, status).")]
+    public static async Task<object> BulkTriagePlans(string plansJson, string sessionId, string by,
+        string note, FleetService fleet, Microsoft.AspNetCore.Http.IHttpContextAccessor accessor,
+        ISessionStore sessions, JsonElement? harness = null)
+    {
+        _ = harness;
+        var defaultSession = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId.Trim();
+        var harnessText = await CallerHarness.ResolveAsync(accessor.HttpContext, sessions, defaultSession);
+        var principal = accessor.HttpContext?.GetPrincipal();
+        var defaultBy = string.IsNullOrWhiteSpace(by)
+            ? principal is { FromLoopback: false, Username: var name } && !string.IsNullOrEmpty(name) ? name : "openclaw"
+            : by;
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(plansJson) ? "[]" : plansJson); }
+        catch (JsonException ex) { return new { ok = false, error = $"plansJson is not valid JSON: {ex.Message}" }; }
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                return new { ok = false, error = "plansJson must be a JSON array" };
+            var results = new List<object>();
+            var accepted = 0;
+            var failed = 0;
+            foreach (var row in doc.RootElement.EnumerateArray())
+            {
+                if (row.ValueKind != JsonValueKind.Object)
+                {
+                    failed++;
+                    results.Add(new { ok = false, error = "row is not a JSON object" });
+                    continue;
+                }
+                string? Text(string name) =>
+                    row.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+                JsonElement? Element(string name) =>
+                    row.TryGetProperty(name, out var p) ? p : null;
+                var planId = Text("planId");
+                var target = Text("targetStatus");
+                if (string.IsNullOrWhiteSpace(planId) || string.IsNullOrWhiteSpace(target))
+                {
+                    failed++;
+                    results.Add(new { planId, ok = false, error = "planId and targetStatus are required" });
+                    continue;
+                }
+                long? priority = null;
+                if (row.TryGetProperty("priority", out var pr) && pr.ValueKind == JsonValueKind.Number
+                    && pr.TryGetInt64(out var pv)) priority = pv;
+                bool? blockedFlag = ParseTriageBlocked(Element("blocked"), out var blockedError);
+                if (blockedError is not null)
+                {
+                    failed++;
+                    results.Add(new { planId, ok = false, error = blockedError });
+                    continue;
+                }
+                var sessionText = string.IsNullOrWhiteSpace(Text("sessionId")) ? defaultSession : Text("sessionId");
+                var rowBy = string.IsNullOrWhiteSpace(Text("by")) ? defaultBy : Text("by");
+                var rowNote = string.IsNullOrWhiteSpace(Text("note")) ? note : Text("note");
+                var patch = TriageMetadataPatch(Text("summary"), Text("userImpact"), Text("origin"));
+                var outcome = await fleet.TriagePlanAsync(planId!, target!,
+                    priority == long.MinValue ? null : priority, blockedFlag, Text("blockedReason"),
+                    Text("waitingOn"), patch.HasAny ? patch : null, rowBy,
+                    string.IsNullOrWhiteSpace(sessionText) ? null : sessionText, harnessText,
+                    string.IsNullOrWhiteSpace(rowNote) ? null : rowNote.Trim(), awaitResult: false);
+                if (outcome.Ok) accepted++; else failed++;
+                results.Add(new
+                {
+                    planId, ok = outcome.Ok, error = outcome.Error, routed = outcome.Routed,
+                    commandId = outcome.CommandId, status = outcome.Plan?.Status
+                });
+            }
+            return new
+            {
+                ok = failed == 0, total = accepted + failed, accepted, failed, results
+            };
+        }
+    }
+
     [McpServerTool, Description("Claim a plan for implementing (agent-hq-collision-guards): first writer wins. Refused while another session holds a live claim (the error names the holder, the claim time and the release path); your own re-claim refreshes it; a claim older than the TTL (default 30 min, AGENTHQ_CLAIM_TTL_MINUTES) is taken over. worktree/branch default to the plan file's Worktree/Branch header — pass them only to override. The `implement` transition claims through the same rule, so this tool is for claiming before you start or re-claiming with a note. sessionId = the holder of record (pass \"\" to use your authenticated identity); note = \"\" for none. The actor harness is resolved server-side from the authenticated caller (cookie -> human, bearer -> identity harness else username, loopback session -> provider, loopback no session -> local); a client-supplied harness argument is ignored. Hub-local plans apply immediately; spoke-projected plans are checked against the projection first — a live foreign claim is refused immediately (ok=false, naming holder, claim time and release path), otherwise the claim routes to the owning spoke and returns routed=true (the spoke still enforces first-writer-wins on a stale-projection race).")]
     public static async Task<object> ClaimPlan(string planId, string sessionId, string worktree,
         string branch, string note, FleetService fleet,

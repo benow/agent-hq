@@ -117,4 +117,46 @@ public static class PlanStateMachine
     /// <summary>Resolves the single command producing from→to, for history rows on the manual path.</summary>
     public static string? CommandFor(PlanStatus from, PlanStatus to) =>
         Map.FirstOrDefault(kv => kv.Key.From == from && kv.Value == to).Key.Command;
+
+    /// <summary>
+    /// Shortest legal lifecycle path from <paramref name="from"/> to <paramref name="to"/> as
+    /// (To, Command) hops; empty when already there; null when no path exists. Bulk triage
+    /// (triage_plan / bulk_triage_plans) uses this to walk a row to the target state in ONE
+    /// call, still through the legal edges (each hop is re-validated when applied). The
+    /// inactive-before-done → done edge is NOT in this map: callers use the archived-file
+    /// close path for that move.
+    /// </summary>
+    public static IReadOnlyList<(PlanStatus To, string Command)>? PathTo(PlanStatus from, PlanStatus to)
+    {
+        if (from == to) return Array.Empty<(PlanStatus, string)>();
+        var previous = new Dictionary<PlanStatus, (PlanStatus From, string Command)>();
+        var queue = new Queue<PlanStatus>();
+        queue.Enqueue(from);
+        var seen = new HashSet<PlanStatus> { from };
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            foreach (var edge in Map)
+            {
+                if (edge.Key.From != current) continue;
+                var next = edge.Value;
+                if (!seen.Add(next)) continue;
+                previous[next] = (current, edge.Key.Command);
+                if (next == to)
+                {
+                    var path = new List<(PlanStatus To, string Command)>();
+                    for (var at = to; at != from;)
+                    {
+                        var (prior, command) = previous[at];
+                        path.Add((at, command));
+                        at = prior;
+                    }
+                    path.Reverse();
+                    return path;
+                }
+                queue.Enqueue(next);
+            }
+        }
+        return null;
+    }
 }
