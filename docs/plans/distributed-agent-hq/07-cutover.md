@@ -1,5 +1,10 @@
 # 7 — cutover: the hub moves to builds, the laptop flips to a spoke
 
+Summary: Cutover: the Agent HQ hub moves to builds in a container with Postgres, the laptop flips to a spoke, nastv CI retargets, both Lindas prove their routes, and the flip is rolled back in a drill.
+User impact: The Agent HQ board becomes always-on on the LAN and the laptop survives lid-closed days without losing plan state. Internal ops — no NASTV user-facing change.
+Origin: Part 7 of the distributed-agent-hq program (2026-11-15); re-baselined 2026-12-26 because the flip is largely live in fact.
+Status: **Implementing (bulk triage 2026-12-31)** — the flip is live in fact (hub on builds, laptop spoke paired, round trip proven); checkboxes 0/10, 05 build spoke, shadow run, observation window, rollback drill and records open.
+
 Component of: [00-OVERVIEW.md](00-OVERVIEW.md) · Started: 2026-11-15
 
 ## Goal
@@ -91,3 +96,4 @@ pass, plus:
   (04-spoke Status Log, 2026-12-12). Remaining: 05 build spoke, shadow run, Linda V2/V1,
   records, observation window, rollback drill. Owner to re-baseline the checkboxes against
   this evidence before this plan can verify; do not mark done wholesale.
+- 2026-12-31 — Bulk triage: cutover largely live, plan not verified. Built/in fact: hub container + Postgres on builds (01 verified; CI deploy run 43797543767), laptop agent-hq-spoke.service active + paired as legion (04 done 2026-12-12), live submit→routed→spoke→hub round trip proven, Linda V2's OpenClaw MCP points at the hub, Linda V1 external access confirmed (02-auth done). Remaining: re-baseline the 0/10 checkboxes; build spoke live (05); shadow run; records (nastv AGENTS.infrastructure.md build row, agent-hq docs/operations.md topology); observation window (one lid-closed-laptop day); rollback drill (never run); both-Linda transcripts as the cutover record. Priority P2 — live and working, internal tool; verification hygiene + parked 05. Next: owner re-baseline the checkboxes, then run the rollback drill and record it.

@@ -1,5 +1,10 @@
 # 8 — install & onboarding: the `agent-hq` tool, pairing, setup wizard
 
+Summary: Install and onboarding: one dotnet-tool install + browser pairing, a hub setup-code wizard, and repository auto-register on the first explicit /plan command.
+User impact: A fresh machine reaches a working spoke with one command and one browser click; no credential typed by a human or shown to an LLM; repos need no config. Internal ops — no NASTV user-facing change.
+Origin: Part 8 of the distributed-agent-hq program, from the 2026-11-22 design session with Andy.
+Status: **Implementing (bulk triage 2026-12-31)** — pairing routes + dashboard pairing UI built; AgentHQ.Tool, setup-code wizard, auto-register-on-/plan and install docs not built; harness-install piece moot after the ZCode retirement.
+
 Component of: [00-OVERVIEW.md](00-OVERVIEW.md) · Started: 2026-11-22
 Depends on: 2 (auth), 3 (contract/pairing routes), 4 (spoke), 6 (harness artifact)
 Amends: 02 (bootstrap), 03 (SSE/pairing/rules 0, 8–10), 04 (transport, self-update, lazy
@@ -118,3 +123,4 @@ Repository (any, on a paired machine):
   grab a token" refined so nothing is pasted), setup-code wizard (his `docker exec init`
   instinct, browser-first variant), hub-signaled spoke self-update with his SSE amendment,
   and auto-register-on-`/plan` (his simplification) with the bare-prompt guard kept.
+- 2026-12-31 — Bulk triage: partially built (0/6 boxes; pairing landed outside the checkbox pass). Built: pairing routes in WorkerEndpoints.cs (create/approve/poll, admin-session approve, rate limits) + dashboard 'Pair a new spoke' UI in index.html/app.js. Not built: AgentHQ.Tool (install/init/workflow add/uninstall), setup-code wizard + /setup routes (identity bootstrap is env-only), auto-register-on-first-explicit-/plan (no code), dashboard copyable install command, docs/features/install.md (absent). Remaining: rescope (06's harness artifact is moot after the ZCode harness retirement) then build the tool + wizard + auto-register + docs. Priority P2 — internal onboarding ergonomics, no NASTV user-facing surface. Blocked: parked program reactivation decision (Andy) + the rescope.

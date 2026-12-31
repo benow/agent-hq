@@ -1,6 +1,9 @@
 # distributed-agent-hq — Agent HQ becomes hub-and-spoke: the hub on builds, spokes beside the agents
 
-Status: drafted · Umbrella plan · Started: 2026-11-15
+Summary: Agent HQ becomes hub-and-spoke: a hub on builds (API/UI/MCP/Postgres) plus smart spokes beside agents (laptop, builds); one general client, two instances.
+User impact: Linda V2/V1 and Andy get one always-on LAN hub visible from every machine; a laptop survives lid-closed days and agents' /plan work stays local and durable. Internal ops — no NASTV user-facing change.
+Origin: Linda's single-file distributed-hub draft (docs/plans/distributed-hub.md, 2026-11-15) plus the architecture session with Andy that superseded it.
+Status: **Deferred (bulk triage 2026-12-31)** — parts 1–4 live; 5 (build spoke), 7 (cutover verification) and 8 (install/onboarding) open; 6 (ZCode harness adapter) moot after the ZCode harness retirement; parked pending reactivation · Umbrella plan · Started: 2026-11-15
 Owner: Andy (decisions) · Drafted from: Linda's single-file draft (`docs/plans/distributed-hub.md`,
 2026-11-15) plus the architecture session that superseded it
 
@@ -281,3 +284,4 @@ their plan's Status Log when part 5 is approved.
   pending), 03 and 04 done, 05/06/08 submitted and not started, 07 re-baselined (the cutover
   is largely live in fact — see its Status Log). Children carry the remaining work;
   reactivate (`/plan reactivate`) if 05-build-spoke is funded.
+- 2026-12-31 — Bulk triage: program still parked/deferred. Built: parts 01–04 archived done — hub container + Postgres on builds, auth (incl. Linda V2/V1 access), contract + AgentHQ.Client, spoke mode/forwarder/outbox/SSE/pairing; live: hub on builds 192.168.0.178:5317 and laptop agent-hq-spoke.service active + paired as legion (2026-12-12). Not built: 05-build-spoke (no build-ci/build-health handler, no :5318 listener), 06-harness-adapter (ZCode plugin path; the injection pipeline is built, but ZCode is retired — superseded), 08-install-onboarding (pairing route+UI built; no AgentHQ.Tool, setup wizard, auto-register-on-/plan, docs/features/install.md); 07-cutover largely live in fact (checkboxes 0/10, shadow run/records/observation window/rollback drill open). Remaining: reactivate the funded parts (05, 08; 07 re-baseline); 06 dropped. Priority P2 — parked internal program. Blocked: reactivation/funding decision (Andy); 05 is the named trigger.

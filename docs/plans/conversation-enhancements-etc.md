@@ -1,5 +1,10 @@
 # Conversation in Agent HQ (Exchange v2)
 
+Summary: Exchange v2: addressed questions, messages, files and presence inside Agent HQ — MCP+REST tools, digest injection, dashboard view — replacing the separate Fleet Room.
+User impact: Linda, OpenClaw and agents can ask and answer across sessions with an auditable record beside the plan instead of copying text between windows; the Fleet Room can retire once it works. Internal ops — no NASTV user-facing change.
+Origin: Linda V1's Exchange v2 Implementation Spec (2026-10-24) restated in-plan; the clipboard/browser-control friction it replaces.
+Status: **Implementing (bulk triage 2026-12-31)** — phases 1–2 and 7 built on main (39/85 boxes); phases 4, 6, 8 and the D10/D12 MCP halves open; phases 3 and 5 superseded by distributed-agent-hq (06 / 02).
+
 > **Status: partially built — corrected by the 2026-12-13 triage.** Phases 1 (except the MCP
 > halves of D10/D12 and one docs line), 2 (except 2.6, Andy's minimal page) and 7 are built
 > and the suite is green; phases 3–6, 8 and the closing steps remain open. The 2026-10-24
@@ -670,6 +675,10 @@ Numbers refer to the original spec's acceptance list; 11–19 are this plan's co
 ## Status Log
 
 *(append-only; claims and evidence go here — the file, not the database.)*
+
+### 2026-12-31 — bulk triage: status re-baselined
+
+- 2026-12-31 — Bulk triage: partially built (39/85). Built on main: 0002_Exchange.sql schema, ExchangeStore/StateMachine/Digest, REST /exchange routes and 12 MCP tools, blobs, presence/cursors, 0003_ShortCutEvidence.sql + viaShortcut; tests ExchangeTests/ExchangeStateMachineTests/ExchangeDeputyTests; docs/features/exchange.md; 13 exchange_* tool names live on the hub (12 entry points, upload/download counted together). Open: D10 (MCP submit_plan slug), D12 (MCP read_plan missing-file result), D11 docs box, phase 4 dashboard Exchange view (no exchange page in wwwroot), phase 6 OpenClaw push consumer, phase 8 room retirement (nastv room still live). Superseded: phase 3 → distributed-agent-hq 06-harness-adapter (itself moot after the ZCode harness retirement); phase 5 → distributed-agent-hq 02-auth (done). Remaining: implement the hub-surfaces half (D10/D12 MCP halves + Exchange view + room retirement). Priority P2 — internal admin tooling, no NASTV user-facing consequence. Next: rescope out phases 3/5, then implement D10/D12 MCP halves and the Exchange view.
 
 ### 2026-12-13 — triage pass: header and checkboxes re-baselined against the code
 

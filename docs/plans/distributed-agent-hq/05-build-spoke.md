@@ -1,5 +1,10 @@
 # 5 — the build spoke: build integration capability on builds
 
+Summary: Build spoke: a resident Agent HQ spoke on builds declaring build-ci and build-health — CI event ingest, build-estate health, and integration-run observation.
+User impact: CI runs and build-estate health become visible at the Agent HQ hub with no LAN secret and no lost events when the hub is down. Internal ops — no NASTV user-facing change.
+Origin: Part 5 of the distributed-agent-hq program (2026-11-15), absorbing nastv builds-stack plan 4's mechanism.
+Status: **In review (bulk triage 2026-12-31)** — ready to implement; nothing built; parked with the distributed program pending a funding/reactivation decision (05 is the named trigger).
+
 Component of: [00-OVERVIEW.md](00-OVERVIEW.md) · Started: 2026-11-15
 Coordinates with: nastv builds-stack plan 4 — its mechanism steps are absorbed here
 (see the supersession note in the overview); its classifier, views and Linda tooling are not.
@@ -149,3 +154,4 @@ build on builds** — with the topology (which machine runs the hub) as configur
   cannot see the hub; the hub is never exposed for this — the edge stays MCP-only). The
   `history.jsonl` tail/backfill leg stays until workflow adoption demonstrably makes it
   dead for a repo; supersession decided then, not now.
+- 2026-12-31 — Bulk triage: not started, ready to implement. Checked: 0/7 boxes, no Status Log implementation entry; no build-ci/build-health handler, no :5318 listener, no history tail/backfill; only the part-3 hub route POST /ci/events (WorkerEndpoints.cs:171) and the contract capability kinds exist; no notify-agent-hq/agent-hq-actions step in nastv. Remaining: the capability module, health checks, history tail/backfill, hub rendering, nastv notify retarget, builds spoke deploy, tests (criteria 1–6). Priority P2 — internal CI/build visibility; build-estate health already posts via nastv's half-hour check. Blocked: program parked 2026-12-26; reactivate when 05-build-spoke is funded (Andy). Next: obtain the funding/reactivation decision, then implement.

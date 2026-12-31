@@ -1,5 +1,10 @@
 # Sessions/Now truth cluster
 
+Summary: The board's Now chip counts only genuinely active plans, and the Sessions panel is one recency-ordered pulse with status, since-when and plan links.
+User impact: Andy and Linda get a truthful Now view (45 of 439 plans instead of 275 swamped by stale planned rows) and a Sessions panel that reads as a pulse — worker · status · since→ago — not a 22-day-old archive; plan links appear wherever a joinable session ranks in the top 15.
+Origin: Board and Sessions-panel truth defects measured on the live hub 2026-12-12; submitted by Linda via the routed spoke submit path (file docs/plans/sessionsnow-truth-cluster.md, 2026-12-13).
+Status: **Complete (bulk triage 2026-12-31)** — stages A–C and C3 on main (a8f3a3b, 490ff54, 5834e86); V1–V4 PASS and V5 live receipts recorded 2026-12-30; live plan-link receipt deferred to tracked outstanding item agent-hq/sessionsnow-plan-link-live.
+
 ## Goal
 
 The board's "Now" view and the Sessions panel must tell the truth about what is happening
@@ -422,3 +427,5 @@ session in the top-15, a data/cap question already filed, not repairable in this
 plan is verified: the board's Now view and the Sessions panel tell the truth about what is
 happening now. Plan NOT moved to done: D2's "working plan link" receipt in live data remains
 open, and the done gate should only be attempted once the outstanding item resolves.
+
+- 2026-12-31 — Bulk triage: verified complete. Evidence: commits a8f3a3b (Now rule PlanNow.cs + /plans?now=true + /overview merged cap-15 recentSessions + renderer), 490ff54/6fa8c6b (C3 E2E plan-link assertion), 5834e86 (V2 hub+spoke interleaving test), 48e38d2 (verify pass 3) — all ancestors of origin/main on b41e4eb; 2026-12-30 verify: V1–V4 PASS (19/19 named tests; full suite 272/0/4 recorded 2026-12-13 at 33ee872), V5 live receipts — Now chip 45/439, Sessions pulse 15 entries; live plan-link receipt unreproducible in live data. Deferred: V5/D2 live plan-link receipt, tracked as open outstanding item agent-hq/sessionsnow-plan-link-live (nastv docs/outstanding-work/agent-hq-sessionsnow-plan-link-live.md). Archived to done/.

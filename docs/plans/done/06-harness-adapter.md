@@ -1,5 +1,10 @@
 # 6 — harness adapter: ZCode-side delivery as a plugin
 
+Summary: Harness adapter: deliver the ZCode agent harness (command pack, hooks, prompt-time injection) as a ZCode plugin installed at user level by the agent-hq tool.
+User impact: Agents get plan-thread messages injected at prompt time and /plan commands attributed through the spoke. Internal ops — no NASTV user-facing change.
+Origin: Part 6 of the distributed-agent-hq program (2026-11-15), superseding conversation-enhancements-etc phase 3.
+Status: **Abandoned (superseded / no longer required) — bulk triage 2026-12-31** — the ZCode harness is retired (DSH harness migration 2026-12-29); the injection pipeline is built but the plugin delivery targets a retired client.
+
 Component of: [00-OVERVIEW.md](00-OVERVIEW.md) · Started: 2026-11-15
 Supersedes: the never-landed `harness-adapter` split (plan B, 2026-10-31) and
 [conversation-enhancements-etc.md](../conversation-enhancements-etc.md) phase 3 (injection),
@@ -132,3 +137,5 @@ Dead or dangerous (recorded lessons — they bind this part):
   drift for every clone, and the tool install is what makes part 8's one-command
   onboarding possible. The hook's own behaviour is unchanged (loopback spoke, `|| true`
   floor) plus the part 4 lazy-gate semantics.
+
+- 2026-12-31 — Bulk triage: superseded / no longer required. Evidence of the retirement: nastv AGENTS.md 'Harness migration (2026-12-29)' (commit 73672355f) — ZCode automation store frozen (last fire 2026-12-13), DSH is the harness; ZCode web stopped 2026-12-29T20:38Z (zcode-custom state proxy.log) and ~/.zcode/cli/log ends 2026-12-29; the DSH harness runs its own plan-command plugin. Already built and left in code: the part-6 injection leg — PromptDigestService + /hooks/zcode/prompt-digest + /hooks/zcode/prompts (51a662e), plan_messages migrations + IMessageStore (17036fe), the message API + drawer thread (333fa3d), the hook script. Not built: the ZCode plugin artifact, user-level install, zcode-harness capability, installer migration, trust verification, docs. Superseded by: DSH harness migration (no successor plan). Archived to done/.
