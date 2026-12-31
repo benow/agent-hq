@@ -276,6 +276,14 @@ code changes:
 
 - One deploy path: `scripts/agent-hq-deploy.sh`, used by hand and by CI (`STAGE_DIR`). Do not add a
   second way to ship the service.
+- **Hub and spokes deploy separately — deploy the spokes first when a routed payload changes.**
+  CI (`deploy.yml`) builds and swaps the hub container on builds; every spoke (the laptop
+  `agent-hq-spoke` systemd unit) is deployed by hand with `scripts/agent-hq-deploy.sh` from main.
+  An older spoke cannot read a new field on the existing `plan` command kind: the 2026-12-31
+  triage rollout sent `triage:true` to a stale spoke and it failed as
+  `unparseable command ''` (it fell through to the legacy prompt branch). Land, deploy each
+  spoke, then let the hub pick the change up — or make the hub report the required spoke
+  version when it cannot route a payload.
 - Everything the service creates lives under `$AGENTHQ_DATA`; everything the unit needs is in the
   release directory. A deploy must never need to write into the database or the logs.
 - Startup completes its first sync before the port opens; health waits are seconds, not
