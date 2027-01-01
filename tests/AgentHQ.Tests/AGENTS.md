@@ -143,3 +143,15 @@ byte-identically (`sha256sum`) after each mutation.
   repository name** (`worker_repos.repo_name` is UNIQUE — ownership is exclusive), and
   rate-limit-sensitive tests each use their own source IP (the pairing limit is per source,
   like the login limit).
+
+## Plan projection tests (Phase 2b)
+
+- `PlanProjectionServiceTests.cs` + `SpokeProjectionTransportTests.cs` use `ProjectionTestEnv`
+  (`ProjectionTestSupport.cs`): repo-local `.scratch/projection-tests` root, an executable fake
+  `scripts/nastv-plan-state.sh`, and no `/tmp`, network, live hub or real NASTV engine. Keep new
+  projection fixtures on that pattern; `ProjectionTestJson.Run` builds byte-shape v1 payloads.
+- `AgentHqApp.PlanProjection` always passes explicit options (default disabled), so process
+  `AGENTHQ_PLAN_PROJECTION_*` env never enables an engine inside another test.
+- The projection-enabled E2E test pre-registers its repository before the spoke host starts
+  (`DeferStart` then `StartAppAsync`) so the runner resolves the repo and the forwarder
+  advertises `plan-projection` at registration time.
