@@ -367,6 +367,10 @@ public sealed class PlanService
             slugWarning = slugWarningFull,
             warnings = warnings.Count == 0 ? null : warnings
         });
+        // A new plan file is a projection input (identity/plan count/ledger shape). The
+        // watcher sees the bridge's own write and hash-suppresses it, so this explicit
+        // trigger is the only prompt refresh; no synthetic plan.projection_changed event.
+        _projection?.MarkDirty(repo.Id, "plan-submitted");
         _log.Information("plan submitted {Slug} in {Repo}", chosen, repo.Id);
         return (plan, warnings);
     }
@@ -557,6 +561,11 @@ public sealed class PlanService
                 slugWarning = slugWarningFull,
                 warnings = warnings.Count == 0 ? null : warnings
             });
+            // Adoption/registration (watcher drop, adopt CLI, API filePath) is a new plan-file
+            // input. The watcher's unregistered path returns after adoption and emits no
+            // external-change callback, so this explicit trigger is the prompt refresh; no
+            // synthetic plan.projection_changed event.
+            _projection?.MarkDirty(repo.Id, "plan-registered");
             _log.Information("plan {Slug} registered from existing file {File} in {Repo}", chosen, target, repo.Id);
             await RefreshPlanDirectoryAsync(repo, targetDir, plan.Id);
             return (plan, warnings, false);

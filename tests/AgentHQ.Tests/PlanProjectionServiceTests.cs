@@ -1,7 +1,11 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using AgentHQ.Infrastructure.Events;
+using AgentHQ.Infrastructure.Services;
+using AgentHQ.Infrastructure.Stores;
 using AgentHQ.Models;
 using Dapper;
 using Xunit;
@@ -656,7 +660,7 @@ public class PlanProjectionServiceTests
         {
             new PlanSpec("alpha", "docs/plans/alpha.md", "implemented")
         }));
-        env.WriteMode("slowok"); // 600 ms; timestamp written before the sleep
+        env.WriteMode("slowok"); // 600 ms; the fake engine records atomic lock + start/end markers
         var service = env.Service(env.Options(quietSeconds: 0, minRefreshSeconds: 0, timeoutSeconds: 10));
         using var cts = new CancellationTokenSource();
         service.Start(cts.Token);
@@ -667,16 +671,130 @@ public class PlanProjectionServiceTests
             // Dirty the scope while the first child is still running. With quiet=0 and
             // min-refresh=0 the follow-up is due at once, so only single-flight prevents overlap.
             service.MarkDirty(env.Repo.Id, "overlap-test");
-            Assert.True(await WaitUntilAsync(async () => (await env.ReadRunsAsync()).Count >= 2, 8000),
-                "the follow-up run should start after the first child exits");
-            var runs = await env.ReadRunsAsync();
-            Assert.True(runs[1] - runs[0] >= 500,
-                $"children must not overlap (first sleeps 600ms); starts were {runs[1] - runs[0]}ms apart");
+            Assert.True(await WaitUntilAsync(async () =>
+                    (await env.ReadChildrenAsync()).Count(l => l.StartsWith("end ", StringComparison.Ordinal)) >= 2,
+                8000), "both engine children should finish");
+
+            var children = await env.ReadChildrenAsync();
+            var starts = children
+                .Where(l => l.StartsWith("start ", StringComparison.Ordinal))
+                .Select(l => double.Parse(l["start ".Length..], CultureInfo.InvariantCulture))
+                .OrderBy(x => x).ToList();
+            var ends = children
+                .Where(l => l.StartsWith("end ", StringComparison.Ordinal))
+                .Select(l => double.Parse(l[4..], CultureInfo.InvariantCulture))
+                .OrderBy(x => x).ToList();
+            Assert.Equal(2, starts.Count);
+            Assert.Equal(2, ends.Count);
+            // Atomic lock proof: a second concurrently running child would have failed mkdir and
+            // recorded its pid here. No wall-clock threshold or margin is involved.
+            Assert.Empty(await env.ReadOverlapsAsync());
+            // Monotonic /proc/uptime proof: the second child may start only after the first ends.
+            Assert.True(ends[0] <= starts[1],
+                $"children overlapped: first ended at {ends[0]:F2}s, second started at {starts[1]:F2}s");
         }
         finally
         {
             cts.Cancel();
             await service.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task PlanFileWatcher_Adoption_MarksProjectionDirty_AndRefreshesCache()
+    {
+        using var env = new ProjectionTestEnv();
+        var plans = new PlanStore(env.Db);
+        var events = new EventStore(env.Db);
+        var projections = env.Service(env.Options(quietSeconds: 0, minRefreshSeconds: 0, timeoutSeconds: 10));
+        env.WritePayload(ProjectionTestJson.Run(new[]
+        {
+            new PlanSpec("alpha", "docs/plans/alpha.md", "implemented")
+        }));
+        var planService = new PlanService(plans, env.Repos, events, projection: projections);
+        using var cts = new CancellationTokenSource();
+        try
+        {
+            planService.StartWatcher(env.Repo);
+            projections.Start(cts.Token);
+            Assert.True(await WaitUntilAsync(async () =>
+                    (await env.Store.LoadAsync(env.Repo.Id)).Any(r => r.PlanId == "alpha"), 10000),
+                "the initial engine run should populate the cache");
+            // Let the repo-registration/startup follow-up settle before changing the payload.
+            await Task.Delay(700);
+            var runsBefore = (await env.ReadRunsAsync()).Count;
+
+            env.WritePayload(ProjectionTestJson.Run(new[]
+            {
+                new PlanSpec("alpha", "docs/plans/alpha.md", "implemented"),
+                new PlanSpec("beta", "docs/plans/beta.md", "implemented")
+            }));
+            await File.WriteAllTextAsync(Path.Combine(env.PlansDir, "beta.md"),
+                AgentHQApp.PlanMarkdown("beta projection"));
+            Assert.True(await WaitUntilAsync(async () =>
+                    (await plans.GetBySlugAsync(env.Repo.Id, "beta")) is not null, 15000),
+                "the plan watcher should adopt beta.md");
+            Assert.True(await WaitUntilAsync(async () =>
+                    (await env.Store.LoadAsync(env.Repo.Id)).Any(r => r.PlanId == "beta"), 10000),
+                "adoption must mark projection dirty and refresh the cache promptly");
+
+            Assert.True((await env.ReadRunsAsync()).Count > runsBefore,
+                "adoption should trigger a new engine run");
+            var log = await events.ReadSinceAsync(0);
+            Assert.Contains(log, e => e.Type == "plan.created");
+            Assert.DoesNotContain(log, e => e.Type == "plan.projection_changed");
+        }
+        finally
+        {
+            cts.Cancel();
+            await projections.StopAsync();
+            foreach (var watcher in planService.Watchers) watcher.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Submit_MarksProjectionDirty_AndRefreshesCache()
+    {
+        using var env = new ProjectionTestEnv();
+        var plans = new PlanStore(env.Db);
+        var events = new EventStore(env.Db);
+        var projections = env.Service(env.Options(quietSeconds: 0, minRefreshSeconds: 0, timeoutSeconds: 10));
+        env.WritePayload(ProjectionTestJson.Run(new[]
+        {
+            new PlanSpec("alpha", "docs/plans/alpha.md", "implemented")
+        }));
+        var planService = new PlanService(plans, env.Repos, events, projection: projections);
+        using var cts = new CancellationTokenSource();
+        try
+        {
+            projections.Start(cts.Token);
+            Assert.True(await WaitUntilAsync(async () =>
+                    (await env.Store.LoadAsync(env.Repo.Id)).Any(r => r.PlanId == "alpha"), 10000),
+                "the initial engine run should populate the cache");
+            await Task.Delay(300);
+            var runsBefore = (await env.ReadRunsAsync()).Count;
+
+            env.WritePayload(ProjectionTestJson.Run(new[]
+            {
+                new PlanSpec("alpha", "docs/plans/alpha.md", "implemented"),
+                new PlanSpec("submitted", "docs/plans/submitted.md", "implemented")
+            }));
+            var (plan, _) = await planService.SubmitAsync(env.Repo, "submitted",
+                AgentHQApp.PlanMarkdown("submitted projection"));
+            Assert.Equal("submitted", plan.Slug);
+            Assert.True(await WaitUntilAsync(async () =>
+                    (await env.Store.LoadAsync(env.Repo.Id)).Any(r => r.PlanId == "submitted"), 10000),
+                "submit must mark projection dirty and refresh the cache promptly");
+            Assert.True((await env.ReadRunsAsync()).Count > runsBefore,
+                "submit should trigger a new engine run");
+            var log = await events.ReadSinceAsync(0);
+            Assert.Contains(log, e => e.Type == "plan.created");
+            Assert.DoesNotContain(log, e => e.Type == "plan.projection_changed");
+        }
+        finally
+        {
+            cts.Cancel();
+            await projections.StopAsync();
         }
     }
 

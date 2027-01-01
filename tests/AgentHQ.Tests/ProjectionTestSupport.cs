@@ -24,11 +24,29 @@ internal sealed class ProjectionTestEnv : IDisposable
         #!/usr/bin/env bash
         set -u
         here="$(cd "$(dirname "$0")/.." && pwd)"
-        mkdir -p "$here/.fake-engine"
-        printf '%s\n' "$*" >> "$here/.fake-engine/args.log"
-        date +%s%3N >> "$here/.fake-engine/runs.log"
-        mode="$(cat "$here/.fake-engine/mode" 2>/dev/null || echo ok)"
-        payload="$here/.fake-engine/payload.json"
+        dir="$here/.fake-engine"
+        mkdir -p "$dir"
+        printf '%s\n' "$*" >> "$dir/args.log"
+        stamp() { awk '{print $1}' /proc/uptime; }
+        # Atomic single-child detector: a second concurrently running engine cannot take the
+        # lock and records the overlap; the lock is released on exit. Together with the
+        # monotonic /proc/uptime start/end markers this proves the runner's intervals never
+        # overlap without relying on a wall-clock margin.
+        locked=0
+        if mkdir "$dir/active.lock" 2>/dev/null; then
+          locked=1
+        else
+          printf '%s\n' "$$" >> "$dir/overlaps.log"
+        fi
+        finish() {
+          printf 'end %s\n' "$(stamp)" >> "$dir/children.log"
+          if [ "$locked" = 1 ]; then rmdir "$dir/active.lock" 2>/dev/null || true; fi
+        }
+        trap finish EXIT
+        printf 'start %s\n' "$(stamp)" >> "$dir/children.log"
+        printf '%s\n' "$(date +%s%3N)" >> "$dir/runs.log"
+        mode="$(cat "$dir/mode" 2>/dev/null || echo ok)"
+        payload="$dir/payload.json"
         case "$mode" in
           ok) cat "$payload" ;;
           slowok) sleep 0.6; cat "$payload" ;;
@@ -51,6 +69,8 @@ internal sealed class ProjectionTestEnv : IDisposable
     public string ModePath { get; }
     public string ArgsPath { get; }
     public string RunsPath { get; }
+    public string ChildrenPath { get; }
+    public string OverlapsPath { get; }
     public string DbPath { get; }
     public AgentHqDb Db { get; }
     public RepositoryStore Repos { get; }
@@ -70,6 +90,8 @@ internal sealed class ProjectionTestEnv : IDisposable
         ModePath = Path.Combine(ControlDir, "mode");
         ArgsPath = Path.Combine(ControlDir, "args.log");
         RunsPath = Path.Combine(ControlDir, "runs.log");
+        ChildrenPath = Path.Combine(ControlDir, "children.log");
+        OverlapsPath = Path.Combine(ControlDir, "overlaps.log");
         DbPath = Path.Combine(Root, "projection.sqlite");
 
         Directory.CreateDirectory(PlansDir);
@@ -107,6 +129,12 @@ internal sealed class ProjectionTestEnv : IDisposable
             if (long.TryParse(line.Trim(), out var ms)) result.Add(ms);
         return result;
     }
+
+    public async Task<string[]> ReadChildrenAsync() =>
+        File.Exists(ChildrenPath) ? await File.ReadAllLinesAsync(ChildrenPath) : Array.Empty<string>();
+
+    public async Task<string[]> ReadOverlapsAsync() =>
+        File.Exists(OverlapsPath) ? await File.ReadAllLinesAsync(OverlapsPath) : Array.Empty<string>();
 
     public PlanProjectionOptions Options(
         bool enabled = true,

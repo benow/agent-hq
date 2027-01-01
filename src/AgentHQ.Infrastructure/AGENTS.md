@@ -495,6 +495,10 @@ planner actions through `PlanService` — never raw `SetStatusAsync`/`RepointAsy
   event). Program wires `PlanProjectionService.ProjectionChanged` to it and starts the service before
   the forwarder. Options come from `PlanProjectionOptions.FromEnvironment` (`AGENTHQ_PLAN_PROJECTION_*`)
   or explicit `AgentHqOptions.PlanProjection`; tests must pass options explicitly.
+  **Known v1 residual:** the capability is computed only at pairing/registration. A repository
+  registered after pairing starts resolving and produces engine/snapshot data, but the forwarder
+  does not re-advertise `plan-projection` until restart/re-pair (or a hub-404 re-registration), so
+  hub reads may classify rows `capability-missing` until then.
 - Tests: `PlanProjectionServiceTests` (repo-local fake engine fixture under `.scratch/projection-tests`,
   no `/tmp`), `SpokeProjectionTransportTests` (comparison, envelope, WorkerStore/WorkerService,
   SQLite upgrade, snapshot matching, watchers), `SpokeForwarderTests` capability cases, and

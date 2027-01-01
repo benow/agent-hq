@@ -123,3 +123,7 @@ fall back to the owning worker's lesson set.
   rows keep stored status/history unchanged; hub read overlays and comparison counts are the hub
   slice. Engine runs are hard-timeout bounded, validate v1 strictly, preserve last-good rows on
   failure, and log start/finish/exit/fetch/state/error under `Subsystem=projection`.
+  **Known v1 residual:** the capability is computed only at pairing/registration. A repository
+  registered after pairing triggers engine runs and snapshot data, but does not re-advertise
+  `plan-projection` until the spoke restarts/re-pairs (or re-registers after a hub 404), so hub
+  reads may report `capability-missing` for that process until then.
