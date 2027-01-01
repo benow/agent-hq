@@ -153,6 +153,11 @@ byte-identically (`sha256sum`) after each mutation.
   projection fixtures on that pattern; `ProjectionTestJson.Run` builds byte-shape v1 payloads.
 - `AgentHqApp.PlanProjection` always passes explicit options (default disabled), so process
   `AGENTHQ_PLAN_PROJECTION_*` env never enables an engine inside another test.
+- Background-loop min-interval assertions measure service-side `PlanProjectionService.RunStartTimes`
+  (recorded before the child is spawned), not child `runs.log` timestamps: under CI load the first
+  child can write its marker ~1s late and make a correct 1s interval look like an ~11ms breach.
+  Child-marker comparisons remain valid for single-flight overlap proofs (start/end ordering and
+  atomic lock), which do not depend on marker skew.
 - The projection-enabled E2E test pre-registers its repository before the spoke host starts
   (`DeferStart` then `StartAppAsync`) so the runner resolves the repo and the forwarder
   advertises `plan-projection` at registration time.

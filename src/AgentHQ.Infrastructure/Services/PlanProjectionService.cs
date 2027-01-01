@@ -26,6 +26,7 @@ public sealed class PlanProjectionService : IDisposable
     private const int MaxStdoutChars = 8 * 1024 * 1024;
     private const int MaxStderrChars = 512 * 1024;
     private const int MaxErrorChars = 500;
+    private const int MaxRunStartHistory = 64;
 
     private static readonly TimeSpan UnresolvedRetry = TimeSpan.FromSeconds(5);
 
@@ -111,6 +112,7 @@ public sealed class PlanProjectionService : IDisposable
     private readonly object _gate = new();
     private readonly SemaphoreSlim _runGate = new(1, 1);
     private readonly SemaphoreSlim _wake = new(0, 1);
+    private readonly List<DateTimeOffset> _runStarts = new();
 
     private RepositoryRow? _repo;
     private string _lastResolveFailure = "";
@@ -159,6 +161,15 @@ public sealed class PlanProjectionService : IDisposable
     public string LastRunError
     {
         get { lock (_gate) return _lastRunError; }
+    }
+
+    /// <summary>Service-side start timestamps of the most recent runs (oldest→newest, bounded
+    /// to the last 64). Recorded in <see cref="ExecuteRunAsync"/> before the engine child is
+    /// spawned; a diagnostic/test seam for scheduling checks, not wire data. The durable run
+    /// evidence remains the cache's run metadata.</summary>
+    public IReadOnlyList<DateTimeOffset> RunStartTimes
+    {
+        get { lock (_gate) return _runStarts.ToArray(); }
     }
 
     /// <summary>Start the background loop. The first run (once the repo resolves) is immediate;
@@ -500,9 +511,12 @@ public sealed class PlanProjectionService : IDisposable
         CancellationToken ct)
     {
         var stopwatch = Stopwatch.StartNew();
+        var startedAt = DateTimeOffset.UtcNow;
         lock (_gate)
         {
-            _lastRunStart = DateTimeOffset.UtcNow;
+            _lastRunStart = startedAt;
+            _runStarts.Add(startedAt);
+            if (_runStarts.Count > MaxRunStartHistory) _runStarts.RemoveAt(0);
             _firstRunPending = false;
         }
         _log.Information(

@@ -480,7 +480,9 @@ planner actions through `PlanService` — never raw `SetStatusAsync`/`RepointAsy
   changes, repo registration, reconnect, and explicit `MarkDirty`. `GetEffectiveAsync` applies the
   startup (`startup-refresh-pending`) and last-run-failed (`last-run-failed: …`) downgrades to a
   copy; unknown is never upgraded. The cache-of-record tables exist only on SQLite; a PG spoke needs
-  its own twin migration.
+  its own twin migration. `RunStartTimes` is a bounded (last 64) diagnostic/test seam recorded at
+  the actual run start in `ExecuteRunAsync` before spawning the engine child; scheduling tests use
+  it instead of child `runs.log` timestamps, which can lag under CI load.
 - `PlanStateWatcher` (non-recursive, `*.jsonl`, debounced/coalesced, tolerates a missing `.state`
   directory and retries attach) is owned by `PlanService`; `PlanService.Watchers` now yields both
   `PlanDirWatcher` and `PlanStateWatcher` for disposal. Plan-file external changes and archive moves

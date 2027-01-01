@@ -634,16 +634,29 @@ public class PlanProjectionServiceTests
             for (var i = 0; i < 5; i++) service.MarkDirty(env.Repo.Id, "test-during-run");
             Assert.True(await WaitUntilAsync(async () => (await env.ReadRunsAsync()).Count >= 2, 8000),
                 "one follow-up run should start after the min interval");
-            var runs = await env.ReadRunsAsync();
-            Assert.True(runs[1] - runs[0] >= 900,
-                $"second run must respect the 1s min interval; got {runs[1] - runs[0]}ms");
+            // Measure the service-side run starts, not the child's runs.log timestamps: under
+            // CI load the first bash child can write its marker ~1s late while the second is
+            // prompt, which made a marker-gap assertion look like an 11ms min-interval breach
+            // even though the scheduler's own clock respected the 1s wait.
+            var starts = service.RunStartTimes;
+            Assert.True(starts.Count >= 2, $"service should record both run starts; got {starts.Count}");
+            var gap = starts[1] - starts[0];
+            Assert.True(gap >= TimeSpan.FromMilliseconds(900),
+                $"second service run start must respect the 1s min interval; got {gap.TotalMilliseconds:F0}ms");
 
             // A new dirty burst while the second run is in flight coalesces to one third run.
             for (var i = 0; i < 2; i++) service.MarkDirty(env.Repo.Id, "test-during-run-2");
             Assert.True(await WaitUntilAsync(async () => (await env.ReadRunsAsync()).Count >= 3, 8000),
                 "one more follow-up run should start");
+            var startsAfterThird = service.RunStartTimes;
+            Assert.True(startsAfterThird.Count >= 3,
+                $"service should record the third run start; got {startsAfterThird.Count}");
+            var nextGap = startsAfterThird[2] - startsAfterThird[1];
+            Assert.True(nextGap >= TimeSpan.FromMilliseconds(900),
+                $"third service run start must respect the 1s min interval; got {nextGap.TotalMilliseconds:F0}ms");
             await Task.Delay(1400);
             Assert.Equal(3, (await env.ReadRunsAsync()).Count);
+            Assert.Equal(3, service.RunStartTimes.Count);
         }
         finally
         {
