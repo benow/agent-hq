@@ -62,6 +62,10 @@ public class AgentHQApp : IAsyncLifetime
     /// client), and a shortened heartbeat for tests. Spoke mode itself is chosen by the
     /// AGENTHQ_HUB_URL environment, which InitializeAsync sets from SpokeHubUrl.</summary>
     public string? SpokeHubUrl { get; init; }
+    /// <summary>Explicit plan-projection options for this in-memory host; defaults to disabled
+    /// so process environment never enables an engine run inside another test (tests construct
+    /// options explicitly, per contract §E.1).</summary>
+    public AgentHQ.Models.PlanProjectionOptions? PlanProjection { get; init; }
     public Func<string, HttpClient>? SpokeHttpClientFactory { get; init; }
     public TimeSpan? SpokeHeartbeatInterval { get; init; }
     /// <summary>Build the host but do not start it: an unstarted hub answers nothing — the
@@ -115,7 +119,8 @@ public class AgentHQApp : IAsyncLifetime
             AdminUser: AdminUser, AdminPassword: AdminPassword, EdgeToken: EdgeToken,
             SpokeHttpClientFactory: SpokeHttpClientFactory,
             SpokeHeartbeatInterval: SpokeHeartbeatInterval,
-            SpokeHubUrl: SpokeHubUrl), HostLog ?? Log);
+            SpokeHubUrl: SpokeHubUrl,
+            PlanProjection: PlanProjection ?? new AgentHQ.Models.PlanProjectionOptions()), HostLog ?? Log);
         if (DeferStart) return app; // Client connects when StartAppAsync starts the host
         await app.StartAsync();
         return app;

@@ -455,3 +455,48 @@ planner actions through `PlanService` — never raw `SetStatusAsync`/`RepointAsy
 - `PlanReconcileService`'s `plan.reconciled` event stamps `actor="reconcile"`,
   `actorType="reconcile"`, `actorHarness="local"`; reconcile mark-done inherits `local` via
   `TransitionActor("reconcile", null)`.
+
+## Plan projection transport/store (Phase 2b, contract v1)
+
+- Frozen contract: NASTV `dev/scratch/plan-state/projection-contract.md`. Phase 2b is
+  read-only derivation/exposure; it never changes a gate, writer, status/history or predicate.
+- Migrations: SQLite `0019_WorkerPlanProjection.sql` (adds nullable `worker_plans.derived_projection`
+  plus the spoke-local `plan_projection` cache and `plan_projection_run` tables/index) and PG
+  `0017_WorkerPlanProjection.sql` (hub column only). `Columns.WorkerPlan` selects
+  `derived_projection AS DerivedProjection`; both `WorkerStore` and `WorkerStorePg` snapshot inserts
+  include it. `derived_projection` is a JSON **string** — the envelope
+  `{"contractVersion":1,"projection":<engine block>}` — nullable for no derived data.
+- `ProjectionModels.cs` (I/O-free, AgentHQ.Models): typed engine projection/wait/overlays/deploy-fact
+  DTOs (snake_case `[JsonPropertyName]`), `ProjectionEnvelope`/`ProjectionJson` (null-inclusive;
+  parse tolerates additive keys), `PlanDerivedView`, and pure `PlanProjectionComparison`/counts.
+  Engine per-plan JSON is stored **raw** inside the envelope — never re-serialize it through a
+  camelCase model; runtime downgrades change only `freshness`/`error` on a `JsonNode` copy.
+- `PlanProjectionService` (SQLite spoke only): resolves one repo (id or root basename; must have
+  `docs/plans`), runs `engine --repo <root> [--fetch-branches|--no-fetch] shadow --json` single-flight
+  with a hard timeout + process-tree kill, bounded stdout/stderr, validates v1 strictly (version 1,
+  required fields/types, stage/state, at/main identity, duplicate cache plan_ids, 64 KiB envelope /
+  4 MiB cache caps), atomically replaces rows on success and preserves last-good rows on whole-run
+  failure. No skip-cache, no periodic engine run; triggers are startup, `.state`/plan-file/archive
+  changes, repo registration, reconnect, and explicit `MarkDirty`. `GetEffectiveAsync` applies the
+  startup (`startup-refresh-pending`) and last-run-failed (`last-run-failed: …`) downgrades to a
+  copy; unknown is never upgraded. The cache-of-record tables exist only on SQLite; a PG spoke needs
+  its own twin migration.
+- `PlanStateWatcher` (non-recursive, `*.jsonl`, debounced/coalesced, tolerates a missing `.state`
+  directory and retries attach) is owned by `PlanService`; `PlanService.Watchers` now yields both
+  `PlanDirWatcher` and `PlanStateWatcher` for disposal. Plan-file external changes and archive moves
+  call `PlanProjectionService.MarkDirty`; no second plan watcher and no synthetic event.
+- `SpokeSnapshotBuilder` asks the service for effective envelopes (never the raw cache) and attaches
+  `DerivedProjection` only on a unique match for the configured repo: normalized repo-relative path
+  first, then plan_id/slug identity, then slug/stem; ambiguous matches stay NULL and cache rows with
+  no spoke plan row are never attached. Snapshot rows/markdown travel unchanged.
+- `SpokeForwarder` advertises `plan-projection` (`schemaVersion:"1"`, repositories [resolved name])
+  only when enabled and resolved; pairing/reconnect calls `MarkDirtyForScope("reconnect")`; the
+  public `MarkProjectionSnapshotDirty()` marks the existing debounced snapshot loop dirty (no outbox
+  event). Program wires `PlanProjectionService.ProjectionChanged` to it and starts the service before
+  the forwarder. Options come from `PlanProjectionOptions.FromEnvironment` (`AGENTHQ_PLAN_PROJECTION_*`)
+  or explicit `AgentHqOptions.PlanProjection`; tests must pass options explicitly.
+- Tests: `PlanProjectionServiceTests` (repo-local fake engine fixture under `.scratch/projection-tests`,
+  no `/tmp`), `SpokeProjectionTransportTests` (comparison, envelope, WorkerStore/WorkerService,
+  SQLite upgrade, snapshot matching, watchers), `SpokeForwarderTests` capability cases, and
+  `PostgresHubTests.Projection_DerivedColumn_Migrates_AndRoundTrips_On_Postgres` (Skippable without
+  Docker). Hub read overlay (G.3) is not part of this slice.

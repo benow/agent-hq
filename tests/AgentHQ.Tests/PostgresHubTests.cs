@@ -4,10 +4,12 @@ using AgentHQ.Client;
 using AgentHQ.Core.Events;
 using AgentHQ.Core.Plans;
 using AgentHQ.Infrastructure;
+using AgentHQ.Infrastructure.PgStores;
 using AgentHQ.Infrastructure.Services;
 using AgentHQ.Infrastructure.Stores;
 using AgentHQ.Models;
 using Dapper;
+using DbUp;
 using Npgsql;
 using Testcontainers.PostgreSql;
 using Xunit;
@@ -69,6 +71,84 @@ public sealed class PostgresHubTests(PostgresFixture pg) : IClassFixture<Postgre
         var resp = await client.PostAsJsonAsync(url, body);
         resp.EnsureSuccessStatusCode();
         return await resp.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    [SkippableFact]
+    public async Task Projection_DerivedColumn_Migrates_AndRoundTrips_On_Postgres()
+    {
+        // Build a database at the schema BEFORE 0017, seed an existing worker plan row, then
+        // run the real AgentHqPgDb.Migrate() (the SQLite twin 0019 creates the spoke cache
+        // tables; PostgreSQL only gets the hub column). Verifies nullable existing rows and
+        // the WorkerStorePg select/alias parity.
+        var connStr = await pg.NewDatabaseAsync();
+        var asm = typeof(AgentHqPgDb).Assembly;
+        var pre = asm.GetManifestResourceNames()
+            .Where(n => n.Contains(".Migrations.Pg.", StringComparison.Ordinal)
+                        && !n.EndsWith("0017_WorkerPlanProjection.sql", StringComparison.Ordinal))
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .Select(n =>
+            {
+                using var stream = asm.GetManifestResourceStream(n)!;
+                using var reader = new StreamReader(stream);
+                var name = n[(n.IndexOf(".Migrations.Pg.", StringComparison.Ordinal) + ".Migrations.Pg.".Length)..];
+                return new DbUp.Engine.SqlScript(name, reader.ReadToEnd());
+            }).ToList();
+        var preUpgrade = DeployChanges.To.PostgresqlDatabase(connStr)
+            .WithScripts(pre)
+            .JournalToPostgresqlTable("public", "AgentHqPgSchemaVersions")
+            .LogToNowhere()
+            .Build();
+        Assert.True(preUpgrade.PerformUpgrade().Successful);
+
+        await using (var conn = new NpgsqlConnection(connStr))
+        {
+            await conn.OpenAsync();
+            await conn.ExecuteAsync(
+                "INSERT INTO identities (id, username, role, password_hash, created_at) VALUES ('i1','u1','worker','x',1)");
+            await conn.ExecuteAsync(
+                "INSERT INTO workers (id, identity_id, registered_at) VALUES ('w1','i1',1)");
+            await conn.ExecuteAsync(
+                """
+                INSERT INTO worker_plans (worker_id, id, slug, name, repository_id, file_path, status, markdown)
+                VALUES ('w1','p1','alpha','Alpha','r1','/r/alpha.md','implemented','# Alpha')
+                """);
+        }
+
+        var logPath = Path.Combine(ProjectionTestPaths.ScratchRoot,
+            "pg-mig-" + Guid.NewGuid().ToString("N") + ".log");
+        Directory.CreateDirectory(ProjectionTestPaths.ScratchRoot);
+        try
+        {
+            new AgentHqPgDb(connStr).Migrate(logPath);
+        }
+        finally
+        {
+            try { File.Delete(logPath); }
+            catch (IOException) { /* best-effort scratch cleanup */ }
+        }
+
+        var store = new WorkerStorePg(new AgentHqPgDb(connStr));
+        var existing = Assert.Single(await store.ListPlansAsync("w1"));
+        Assert.Null(existing.DerivedProjection);
+        Assert.Equal("implemented", existing.Status);
+
+        var envelope = ProjectionJson.SerializeEnvelope(new EnginePlanProjection
+        {
+            Stage = "implemented", PlanId = "alpha", PlanFile = "docs/plans/alpha.md",
+            Freshness = "fresh", At = ProjectionTestJson.At, Main = ProjectionTestJson.MainSha
+        });
+        await using (var conn = new NpgsqlConnection(connStr))
+        {
+            await conn.OpenAsync();
+            var column = await conn.ExecuteScalarAsync<long>(
+                "SELECT COUNT(1) FROM information_schema.columns WHERE table_name='worker_plans' AND column_name='derived_projection'");
+            Assert.Equal(1, column);
+            await conn.ExecuteAsync(
+                "UPDATE worker_plans SET derived_projection = @envelope WHERE worker_id='w1' AND id='p1'",
+                new { envelope });
+        }
+        var roundTripped = Assert.Single(await store.ListPlansAsync("w1"));
+        Assert.Equal(envelope, roundTripped.DerivedProjection);
     }
 
     [SkippableFact]

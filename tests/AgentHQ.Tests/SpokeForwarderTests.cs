@@ -8,6 +8,7 @@ using AgentHQ.Infrastructure;
 using AgentHQ.Infrastructure.Events;
 using AgentHQ.Infrastructure.Services;
 using AgentHQ.Infrastructure.Stores;
+using AgentHQ.Models;
 using Xunit;
 
 namespace AgentHQ.Tests;
@@ -61,7 +62,7 @@ public class SpokeForwarderTests : IAsyncLifetime
     /// <summary>Starts a forwarder wired to the fake hub with a fast heartbeat, and returns
     /// a poll that waits until <paramref name="until"/> holds (time-boxed, no sleeps).</summary>
     private SpokeForwarder StartForwarder(SpokeOptions options, TimeSpan? interval = null, bool withSnapshotBuilder = true,
-        PlanService? plans = null)
+        PlanService? plans = null, PlanProjectionService? projection = null)
     {
         var builder = withSnapshotBuilder
             ? new SpokeSnapshotBuilder(new PlanStore(_db), new SessionStore(_db), _repos, _events,
@@ -74,7 +75,7 @@ public class SpokeForwarderTests : IAsyncLifetime
         var forwarder = new SpokeForwarder(_events, _workers, _repos, options,
             sinkLogger, interval ?? TimeSpan.FromMilliseconds(50), builder,
             httpClientFactory: () => new HttpClient(_hub) { BaseAddress = new Uri("http://fakehub") },
-            plans: plans);
+            plans: plans, projection: projection);
         forwarder.Start(CancellationToken.None);
         _forwarder = forwarder;
         return forwarder;
@@ -163,6 +164,61 @@ public class SpokeForwarderTests : IAsyncLifetime
             Assert.Equal("tok-fresh", persisted.Token);
             Assert.Equal(["repo-one"], Assert.Single(_hub.Registrations).capabilities
                 .Single(c => c.kind == "plan-engine").repositories);
+            // Projection is disabled in this host: no plan-projection capability.
+            Assert.DoesNotContain(_hub.Registrations.Single().capabilities,
+                c => c.kind == "plan-projection");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AGENTHQ_WORKER_TOKEN", null);
+        }
+    }
+
+    [Fact]
+    public async Task Projection_capability_is_advertised_when_enabled_and_resolved()
+    {
+        Environment.SetEnvironmentVariable("AGENTHQ_WORKER_TOKEN", "tok-projection");
+        try
+        {
+            await _repos.RegisterAsync(Path.Combine(_dir, "proj-repo"), "local", null);
+            var projection = new PlanProjectionService(new PlanProjectionOptions
+            {
+                Enabled = true, Repository = "proj-repo", EnginePath = "scripts/fake.sh",
+                TimeoutSeconds = 5
+            }, _repos, new PlanProjectionStore(_db));
+            StartForwarder(Options(withState: false), projection: projection);
+            await WaitForAsync(() => _hub.Registrations.Count == 1,
+                "registration with the projection capability");
+            var capabilities = _hub.Registrations.Single().capabilities;
+            var planEngine = capabilities.Single(c => c.kind == "plan-engine");
+            Assert.Contains("proj-repo", planEngine.repositories!);
+            var cap = capabilities.Single(c => c.kind == "plan-projection");
+            Assert.Equal(["proj-repo"], cap.repositories);
+            Assert.Equal("1", cap.schemaVersion);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AGENTHQ_WORKER_TOKEN", null);
+        }
+    }
+
+    [Fact]
+    public async Task Projection_capability_is_withheld_when_configured_repo_is_unresolved()
+    {
+        Environment.SetEnvironmentVariable("AGENTHQ_WORKER_TOKEN", "tok-projection-unresolved");
+        try
+        {
+            await _repos.RegisterAsync(Path.Combine(_dir, "some-other-repo"), "local", null);
+            var projection = new PlanProjectionService(new PlanProjectionOptions
+            {
+                Enabled = true, Repository = "missing-repo", EnginePath = "scripts/fake.sh",
+                TimeoutSeconds = 5
+            }, _repos, new PlanProjectionStore(_db));
+            StartForwarder(Options(withState: false), projection: projection);
+            await WaitForAsync(() => _hub.Registrations.Count == 1, "registration without the capability");
+            var capabilities = _hub.Registrations.Single().capabilities;
+            Assert.DoesNotContain(capabilities, c => c.kind == "plan-projection");
+            Assert.Contains(capabilities, c => c.kind == "plan-engine");
         }
         finally
         {

@@ -112,7 +112,7 @@ internal static class Columns
         done_at AS DoneAt, facts_backfilled AS FactsBackfilled,
         depends_on AS DependsOn, unblocks AS Unblocks,
         supersedes AS Supersedes, superseded_by AS SupersededBy,
-        evidence_gaps AS EvidenceGaps
+        evidence_gaps AS EvidenceGaps, derived_projection AS DerivedProjection
         """;
 
     public const string EvidenceGap = """

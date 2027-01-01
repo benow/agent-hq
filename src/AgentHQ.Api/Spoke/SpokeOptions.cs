@@ -11,7 +11,8 @@ namespace AgentHQ.Api.Spoke;
 /// token from pairing/registration); a spoke that has never paired still boots and serves
 /// the hook path, retrying registration in the background.
 /// </summary>
-public sealed record SpokeOptions(string HubUrl, string SpokeName, string StatePath, string Version)
+public sealed record SpokeOptions(string HubUrl, string SpokeName, string StatePath, string Version,
+    AgentHQ.Models.PlanProjectionOptions? PlanProjection = null)
 {
     public static SpokeOptions? FromEnvironment(Func<string, string?> env, string dataDir, string version)
     {
@@ -21,7 +22,8 @@ public sealed record SpokeOptions(string HubUrl, string SpokeName, string StateP
         if (string.IsNullOrWhiteSpace(name))
             name = System.Net.Dns.GetHostName().ToLowerInvariant();
         return new SpokeOptions(hubUrl.TrimEnd('/'), name,
-            Path.Combine(dataDir, "spoke", "worker.json"), version);
+            Path.Combine(dataDir, "spoke", "worker.json"), version,
+            AgentHQ.Models.PlanProjectionOptions.FromEnvironment(env));
     }
 
     /// <summary>The persisted pairing result. Absent file = never paired.</summary>

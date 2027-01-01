@@ -111,3 +111,15 @@ fall back to the owning worker's lesson set.
 - Diagnostics: the forwarder logs under `Subsystem=provider` — pairing, heartbeats, drain
   batches, rewind, recovery are all logged; a hub outage degrades the up-link and never
   blocks prompting.
+- **Plan projection (Phase 2b transport, contract v1):** off by default and SQLite-spoke only.
+  Set `AGENTHQ_PLAN_PROJECTION_ENABLED=true` plus `AGENTHQ_PLAN_PROJECTION_REPOSITORY` (a
+  registered repo id or repo name with a `docs/plans` directory) in `spoke.env`; the remaining
+  `AGENTHQ_PLAN_PROJECTION_*` keys are documented in `ops/spoke.env.example`. The spoke runs
+  `scripts/nastv-plan-state.sh --repo <root> [--fetch-branches|--no-fetch] shadow --json` at
+  startup and on receipt/plan-file/archive/reconnect triggers (no periodic refresh, no skip-cache),
+  caches the last-good envelopes in `plan_projection`/`plan_projection_run`, advertises the
+  `plan-projection` capability (`schemaVersion:"1"`, resolved repo name) alongside `plan-engine`,
+  and attaches `derivedProjection` to snapshot plan rows for the configured repo only. Snapshot
+  rows keep stored status/history unchanged; hub read overlays and comparison counts are the hub
+  slice. Engine runs are hard-timeout bounded, validate v1 strictly, preserve last-good rows on
+  failure, and log start/finish/exit/fetch/state/error under `Subsystem=projection`.

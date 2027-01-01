@@ -14,6 +14,7 @@ using AgentHQ.Infrastructure.Services;
 using AgentHQ.Infrastructure.Stores;
 using AgentHQ.Infrastructure.FeatureWriteups;
 using AgentHQ.Infrastructure.Watching;
+using AgentHQ.Models;
 using AgentHQ.Providers.ZCode;
 using Serilog;
 
@@ -171,7 +172,7 @@ public sealed record AgentHqOptions(string AgentHqDbPath, string ZCodeDbPath, bo
     string? DataDir = null, string? WorktreesRoot = null, string? DbProvider = null, string? PgConnStr = null,
     string? AdminUser = null, string? AdminPassword = null, string? EdgeToken = null,
     Func<string, HttpClient>? SpokeHttpClientFactory = null, TimeSpan? SpokeHeartbeatInterval = null,
-    string? SpokeHubUrl = null);
+    string? SpokeHubUrl = null, PlanProjectionOptions? PlanProjection = null);
 
 /// <summary>
 /// Host composition shared by the real host and the in-memory TestServer: services, endpoint
@@ -200,18 +201,26 @@ public static class AgentHqHost
             ? new Spoke.SpokeOptions(options.SpokeHubUrl,
                 Environment.GetEnvironmentVariable("AGENTHQ_SPOKE_NAME")
                     ?? System.Net.Dns.GetHostName().ToLowerInvariant(),
-                Path.Combine(options.DataDir ?? Program.DataDir, "spoke", "worker.json"), spokeVersion)
+                Path.Combine(options.DataDir ?? Program.DataDir, "spoke", "worker.json"), spokeVersion,
+                options.PlanProjection)
             : Spoke.SpokeOptions.FromEnvironment(Environment.GetEnvironmentVariable,
                 options.DataDir ?? Program.DataDir, spokeVersion);
+        // Phase 2b plan-projection options (§E.1): explicit options win over the environment so
+        // in-memory hosts stay isolated; the service is registered only in spoke mode on
+        // SQLite (the cache-of-record tables are SQLite-only in v1). Disabled is the default.
+        var projectionOptions = options.PlanProjection
+            ?? spoke?.PlanProjection
+            ?? PlanProjectionOptions.FromEnvironment(Environment.GetEnvironmentVariable);
         if (spoke is not null)
         {
             builder.Services.AddSingleton(spoke);
             // The snapshot builder feeds the hub-wipe rebuild (overview criterion 8): the
             // markdown read is the plan FILE read — rows and content travel together.
-            builder.Services.AddSingleton(_ => new Spoke.SpokeSnapshotBuilder(
-                _.GetRequiredService<IPlanStore>(), _.GetRequiredService<ISessionStore>(),
-                _.GetRequiredService<IRepositoryStore>(), _.GetRequiredService<IEventStore>(),
-                path => File.Exists(path) ? File.ReadAllText(path) : null));
+            builder.Services.AddSingleton(sp => new Spoke.SpokeSnapshotBuilder(
+                sp.GetRequiredService<IPlanStore>(), sp.GetRequiredService<ISessionStore>(),
+                sp.GetRequiredService<IRepositoryStore>(), sp.GetRequiredService<IEventStore>(),
+                path => File.Exists(path) ? File.ReadAllText(path) : null,
+                sp.GetService<PlanProjectionService>()));
             // The factory seam lets an in-memory test hub answer the spoke's client;
             // production builds the real HttpClient against the configured hub URL.
             builder.Services.AddSingleton(sp => new Spoke.SpokeForwarder(
@@ -222,7 +231,8 @@ public static class AgentHqHost
                 options.SpokeHttpClientFactory is { } f
                     ? (Func<HttpClient>)(() => f(spoke.HubUrl))
                     : null,
-                sp.GetRequiredService<PlanService>()));
+                sp.GetRequiredService<PlanService>(),
+                sp.GetService<PlanProjectionService>()));
             builder.Services.AddSingleton(sp => new Spoke.PromptDigestService(
                 spoke, Log.Logger,
                 options.SpokeHttpClientFactory is { } pf
@@ -289,6 +299,36 @@ public static class AgentHqHost
             builder.Services.AddSingleton<IBuildStore>(sp => new BuildStore(sp.GetRequiredService<AgentHqDb>()));
             builder.Services.AddSingleton<IFeatureWriteupStore>(sp => new FeatureWriteupStore(sp.GetRequiredService<AgentHqDb>()));
             builder.Services.AddSingleton<IFleetHealthStore>(sp => new FleetHealthStore(sp.GetRequiredService<AgentHqDb>()));
+            // Phase 2b spoke-local projection cache-of-record (SQLite-only; PG twin is out of
+            // scope for v1). Registered in every SQLite host; the service below decides use.
+            builder.Services.AddSingleton<IPlanProjectionStore>(sp =>
+                new PlanProjectionStore(sp.GetRequiredService<AgentHqDb>()));
+        }
+        // Plan projection (Phase 2b): only a spoke with a SQLite cache can run the engine and
+        // register the plan-projection capability. Invalid options fail visibly at startup
+        // (the service is not registered, so no capability is advertised); PG spokes are not
+        // supported in v1 because their cache tables have no PG twin.
+        var projectionErrors = projectionOptions.ValidationErrors();
+        var projectionRegistered = spoke is not null && projectionOptions.Enabled
+                                   && projectionErrors.Count == 0 && dbProvider == "sqlite";
+        if (spoke is not null && projectionOptions.Enabled)
+        {
+            if (projectionErrors.Count > 0)
+                logger.Error(
+                    "plan projection: disabled — invalid options: {Errors}",
+                    string.Join("; ", projectionErrors));
+            else if (dbProvider != "sqlite")
+                logger.Warning(
+                    "plan projection: disabled — Phase 2 cache-of-record tables are SQLite-only (db provider={Provider})",
+                    dbProvider);
+        }
+        if (projectionRegistered)
+        {
+            builder.Services.AddSingleton(sp => new PlanProjectionService(
+                projectionOptions,
+                sp.GetRequiredService<IRepositoryStore>(),
+                sp.GetRequiredService<IPlanProjectionStore>(),
+                logger.ForContext("Subsystem", "projection")));
         }
         builder.Services.AddSingleton(sp => new BuildService(
             sp.GetRequiredService<IBuildStore>(),
@@ -336,7 +376,8 @@ public static class AgentHqHost
             sp.GetRequiredService<IRepositoryStore>(),
             sp.GetRequiredService<IEventStore>(),
             logger.ForContext("Subsystem", "plans"),
-            claimTtl));
+            claimTtl,
+            sp.GetService<PlanProjectionService>()));
         builder.Services.AddSingleton(sp => new IdentityService(
             sp.GetRequiredService<IIdentityStore>(),
             logger.ForContext("Subsystem", "auth")));
@@ -436,6 +477,7 @@ public static class AgentHqHost
         var hub = app.Services.GetRequiredService<SseHub>();
         var events = app.Services.GetRequiredService<IEventStore>();
         Spoke.SpokeForwarder? forwarder = null;
+        PlanProjectionService? projections = null;
         if (spoke is null)
         {
             events.Published += hub.PublishAsync;
@@ -448,6 +490,7 @@ public static class AgentHqHost
             // SQLite file and queried tables while DbUp was migrating them, racing the
             // schema startup (the 2026-12-27 CI spoke failure).
             forwarder = app.Services.GetRequiredService<Spoke.SpokeForwarder>();
+            projections = app.Services.GetService<PlanProjectionService>();
             events.Published += forwarder.OnLocalEventAsync;
         }
 
@@ -498,6 +541,20 @@ public static class AgentHqHost
         {
             foreach (var w in plans.Watchers) w.Dispose();
         });
+        if (projections is not null)
+        {
+            // Explicit projection-change callback (§D.2/§E.2): a completed/failed run marks
+            // the snapshot dirty; the forwarder's existing debounced loop rebuilds. No
+            // synthetic plan.projection_changed event is appended. Start before the forwarder
+            // so the first pairing snapshot sees startup/first-run effective freshness.
+            projections.ProjectionChanged = () =>
+            {
+                forwarder?.MarkProjectionSnapshotDirty();
+                return Task.CompletedTask;
+            };
+            projections.Start(app.Lifetime.ApplicationStopping);
+            app.Lifetime.ApplicationStopping.Register(projections.Dispose);
+        }
         if (forwarder is not null)
         {
             forwarder.Start(app.Lifetime.ApplicationStopping);

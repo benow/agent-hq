@@ -349,6 +349,10 @@ public sealed class WorkerPlanRow
     /// <summary>JSON array of projected evidence gaps ({kind, reason, detail, recordedAt,
     /// recordedBy, actorHarness}) for spoke-owned plans (report-evidence).</summary>
     public string? EvidenceGaps { get; set; }
+    /// <summary>Projection contract v1 envelope (JSON string: contractVersion + engine
+    /// per-plan projection) for a Phase 2b projection; null when no derived data exists
+    /// (old spoke, out-of-scope repo, or no cache row). Additive — never replaces Status.</summary>
+    public string? DerivedProjection { get; set; }
     public string Markdown { get; set; } = "";
 }
 

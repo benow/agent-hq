@@ -54,6 +54,7 @@ public sealed class SpokeForwarder
     private readonly CancellationTokenSource _stop = new();
     private readonly Func<HttpClient> _newHttpClient;
     private readonly PlanService? _plans;
+    private readonly PlanProjectionService? _projection;
     private readonly SemaphoreSlim _commandGate = new(1, 1);
     private string? _token;
     private int _commandsPending;
@@ -68,7 +69,7 @@ public sealed class SpokeForwarder
     public SpokeForwarder(IEventStore events, IWorkerStore workers, IRepositoryStore repos,
         SpokeOptions options, Serilog.ILogger logger, TimeSpan? heartbeatInterval = null,
         SpokeSnapshotBuilder? snapshotBuilder = null, Func<HttpClient>? httpClientFactory = null,
-        PlanService? plans = null)
+        PlanService? plans = null, PlanProjectionService? projection = null)
     {
         _events = events;
         _workers = workers;
@@ -78,6 +79,7 @@ public sealed class SpokeForwarder
         _heartbeatInterval = heartbeatInterval ?? AgentHqContract.HeartbeatInterval;
         _snapshots = snapshotBuilder;
         _plans = plans;
+        _projection = projection;
         // Injectable so tests can serve the hub URL from a fake handler; production builds
         // the real client against the configured hub URL.
         _newHttpClient = httpClientFactory ?? (() => new HttpClient { BaseAddress = new Uri(_options.HubUrl) });
@@ -94,6 +96,18 @@ public sealed class SpokeForwarder
             _projectionsDirtyAt = DateTimeOffset.UtcNow;
         _trigger.Writer.TryWrite(evt.Seq);
         return Task.CompletedTask;
+    }
+
+    /// <summary>Explicit projection-change hook (§D.2/§E.2): Program wires
+    /// <c>PlanProjectionService.ProjectionChanged</c> here so a completed/failed engine run
+    /// re-snapshots through the existing debounced loop. No synthetic outbox event is written;
+    /// event-driven snapshot behavior is unchanged.</summary>
+    public void MarkProjectionSnapshotDirty()
+    {
+        if (_snapshots is null) return;
+        _projectionsDirtyAt = DateTimeOffset.UtcNow;
+        _trigger.Writer.TryWrite(0);
+        _log.Debug("spoke: projection snapshot marked dirty (no event appended)");
     }
 
     public void Start(CancellationToken stopping)
@@ -209,9 +223,29 @@ public sealed class SpokeForwarder
         {
             _mustRegister = false;
             var repos = (await _repos.ListAsync()).Select(r => Path.GetFileName(r.RootPath.TrimEnd('/'))).ToArray();
+            var capabilities = new List<Capability> { new("plan-engine", repositories: repos) };
+            if (_projection is not null && _projection.IsUsable)
+            {
+                // Scope is transport-visible (§C.3/§E.1): advertise the projection capability
+                // only for the resolved configured repository. If the repo is absent/ambiguous
+                // or has a non-docs/plans dir, the capability is withheld (hub reports
+                // not-projected) and ResolveRepositoryAsync has logged the reason.
+                var projectionRepo = await _projection.GetCapabilityRepositoryNameAsync(ct);
+                if (!string.IsNullOrEmpty(projectionRepo))
+                {
+                    capabilities.Add(new Capability("plan-projection",
+                        repositories: [projectionRepo], schemaVersion: "1"));
+                }
+                else
+                {
+                    _log.Warning(
+                        "spoke: plan-projection capability withheld — configured repository could not be resolved; " +
+                        "the hub will report not-projected until it resolves");
+                }
+            }
             var response = await client.RegisterAsync(
                 new RegisterRequest(_options.SpokeName, Environment.MachineName, _options.Version,
-                    [new Capability("plan-engine", repositories: repos)]), ct);
+                    capabilities.ToArray()), ct);
             persisted = new SpokeOptions.WorkerState(response.workerId, token);
             _options.SaveState(persisted);
             _log.Information("spoke: registered with the hub as {WorkerId}", response.workerId);
@@ -219,6 +253,9 @@ public sealed class SpokeForwarder
         _workerId = persisted.WorkerId;
         _token = token;
         _client = client;
+        // Pairing/reconnect is a projection trigger (§E.2): refresh after downtime. This is
+        // an explicit hook, never a synthetic plan.projection_changed event.
+        _projection?.MarkDirtyForScope("reconnect");
     }
 
     // ---- heartbeat + startup reconcile ----

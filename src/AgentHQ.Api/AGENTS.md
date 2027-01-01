@@ -243,3 +243,21 @@ The Agent HQ MCP tools are self-describing; orient with `get_overview`.
   epoch milliseconds (a JSON number fails the SDK binding; docs/description say so explicitly).
   The activity feed's `describe()` marks `plan.reconciled` with `[housekeeping]` like
   bulk/superseded.
+
+## Plan projection wiring (Phase 2b transport)
+
+- `AgentHqOptions.PlanProjection` (explicit) wins over `PlanProjectionOptions.FromEnvironment`; the
+  service is registered only in spoke mode on SQLite (the cache-of-record tables are SQLite-only).
+  Invalid options or a PG spoke log an error/warning and register no service, so no capability is
+  advertised. `SpokeOptions.FromEnvironment` also parses the projection options.
+- Startup order: migrations/backfills → start watchers (which mark the configured repo dirty and
+  create the `.state` watcher) → wire `ProjectionChanged` to `SpokeForwarder.MarkProjectionSnapshotDirty`
+  → start `PlanProjectionService` → start the forwarder. The service's first engine run is async and
+  does not block startup; the first snapshot therefore sees startup-downgraded cached rows.
+- `SpokeSnapshotBuilder` and `SpokeForwarder` receive the service optionally; the forwarder adds the
+  `plan-projection` capability only when the configured repo resolves (missing/ambiguous/non-docs
+  plans dir withholds it and logs). `MarkProjectionSnapshotDirty` pokes the existing debounced loop;
+  do not append a synthetic `plan.projection_changed` event.
+- Disposal: `PlanService.Watchers` includes both watcher kinds; Program disposes them on
+  ApplicationStopping. Tests construct `PlanProjectionOptions` explicitly (`AgentHqApp.PlanProjection`
+  defaults to disabled) so process env never starts an engine in an unrelated test.

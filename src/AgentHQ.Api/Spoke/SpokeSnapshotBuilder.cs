@@ -17,7 +17,8 @@ namespace AgentHQ.Api.Spoke;
 /// same tables), which is why no mapping layer exists here.
 /// </summary>
 public sealed class SpokeSnapshotBuilder(IPlanStore plans, ISessionStore sessions,
-    IRepositoryStore repos, IEventStore events, Func<string, string?> readFile)
+    IRepositoryStore repos, IEventStore events, Func<string, string?> readFile,
+    PlanProjectionService? projections = null)
 {
     /// <summary>The tail rides in the snapshot so the hub's cursor lands exactly where the
     /// drain resumes. The tail and the returned watermark are cut at the same seq on
@@ -27,6 +28,12 @@ public sealed class SpokeSnapshotBuilder(IPlanStore plans, ISessionStore session
     {
         var repoRows = await repos.ListAsync();
         var planRows = await plans.ListAsync();
+        // Phase 2b: effective envelopes are read from the configured repository's cache via
+        // the service (startup/failure downgrade applied there); the builder never runs the
+        // engine and never invents rows. Rows with no unique match stay NULL.
+        var derived = projections is null
+            ? null
+            : await DerivedLookup.LoadAsync(projections, repoRows, ct);
         var gapsByPlan = (await plans.EvidenceGapsAsync())
             .GroupBy(g => g.PlanId, StringComparer.Ordinal)
             .ToDictionary(g => g.Key,
@@ -56,7 +63,8 @@ public sealed class SpokeSnapshotBuilder(IPlanStore plans, ISessionStore session
                 Unblocks = SerializeLinks(await plans.DependentsAsync(p.Id)),
                 Supersedes = SerializeLinks(await plans.SupersessionsAsync(p.Id)),
                 SupersededBy = SerializeLinks(await plans.SupersededByAsync(p.Id)),
-                EvidenceGaps = gapsByPlan.GetValueOrDefault(p.Id)
+                EvidenceGaps = gapsByPlan.GetValueOrDefault(p.Id),
+                DerivedProjection = derived?.Match(p.RepositoryId, p.Slug, p.FilePath)
             };
             planElements.Add(new SnapshotPlan(
                 JsonSerializer.SerializeToElement(w, Dtos.Json), readFile(p.FilePath) ?? ""));
@@ -96,5 +104,94 @@ public sealed class SpokeSnapshotBuilder(IPlanStore plans, ISessionStore session
             && evt.Payload.TryGetProperty("actor", out var a) && a.ValueKind == JsonValueKind.String)
             return a.GetString() ?? "";
         return "";
+    }
+
+    /// <summary>Unique-match attachment (§C.2/§D.2): path first, then plan_id against the hub
+    /// row's id/slug identity, then the hub slug against the engine stem. An ambiguous match
+    /// returns null (no guess). Only rows for the configured repository are eligible.</summary>
+    private sealed class DerivedLookup
+    {
+        private readonly string _repositoryId;
+        private readonly string _repoRoot;
+        private readonly IReadOnlyList<PlanProjectionEffectiveRow> _rows;
+
+        private DerivedLookup(string repositoryId, string repoRoot,
+            IReadOnlyList<PlanProjectionEffectiveRow> rows)
+        {
+            _repositoryId = repositoryId;
+            _repoRoot = repoRoot;
+            _rows = rows;
+        }
+
+        public static async Task<DerivedLookup?> LoadAsync(PlanProjectionService projections,
+            IReadOnlyList<RepositoryRow> repoRows, CancellationToken ct)
+        {
+            var rows = await projections.GetEffectiveAsync(ct);
+            if (rows.Count == 0) return null;
+            var repositoryId = rows[0].RepositoryId;
+            if (string.IsNullOrEmpty(repositoryId)) return null;
+            var repo = repoRows.FirstOrDefault(r => string.Equals(r.Id, repositoryId, StringComparison.Ordinal));
+            if (repo is null || string.IsNullOrWhiteSpace(repo.RootPath)) return null;
+            return new DerivedLookup(repositoryId, repo.RootPath, rows);
+        }
+
+        public string? Match(string repositoryId, string slug, string filePath)
+        {
+            if (!string.Equals(repositoryId, _repositoryId, StringComparison.Ordinal)) return null;
+            var relative = NormalizeRepoRelative(_repoRoot, filePath);
+            if (relative is not null)
+            {
+                var byPath = _rows.Where(r => string.Equals(NormalizeEnginePath(r.PlanFile), relative,
+                    StringComparison.Ordinal)).ToList();
+                if (byPath.Count == 1) return byPath[0].ProjectionJson;
+                if (byPath.Count > 1) return null; // ambiguous path match: never guess
+            }
+
+            if (!string.IsNullOrEmpty(slug))
+            {
+                // The engine's plan_id is the Plan-Id header or unambiguous stem; the hub row's
+                // slug is its stem identity. Match either against plan_id, only when unique.
+                var byIdentity = _rows.Where(r =>
+                    string.Equals(r.PlanId, slug, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (byIdentity.Count == 1) return byIdentity[0].ProjectionJson;
+                if (byIdentity.Count > 1) return null;
+
+                var byStem = _rows.Where(r => string.Equals(EngineStem(r.PlanFile), slug,
+                    StringComparison.OrdinalIgnoreCase)).ToList();
+                if (byStem.Count == 1) return byStem[0].ProjectionJson;
+                if (byStem.Count > 1) return null;
+            }
+            return null;
+        }
+
+        private static string? NormalizeRepoRelative(string repoRoot, string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return null;
+            try
+            {
+                var root = Path.GetFullPath(repoRoot).TrimEnd('/', '\\');
+                var full = Path.GetFullPath(filePath);
+                var relative = Path.GetRelativePath(root, full);
+                if (relative == ".." || relative.StartsWith("../", StringComparison.Ordinal)) return null;
+                return NormalizeEnginePath(relative);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return null;
+            }
+        }
+
+        private static string NormalizeEnginePath(string path)
+        {
+            var normalized = path.Replace('\\', '/');
+            while (normalized.StartsWith("./", StringComparison.Ordinal)) normalized = normalized[2..];
+            return normalized.TrimStart('/');
+        }
+
+        private static string EngineStem(string planFile)
+        {
+            var normalized = NormalizeEnginePath(planFile);
+            return Path.GetFileNameWithoutExtension(normalized);
+        }
     }
 }

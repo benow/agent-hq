@@ -40,7 +40,9 @@ public sealed class PlanService
     private readonly IRepositoryStore _repositories;
     private readonly IEventStore _events;
     private readonly Serilog.ILogger _log;
+    private readonly PlanProjectionService? _projection;
     private readonly Dictionary<string, PlanDirWatcher> _watchers = new();
+    private readonly Dictionary<string, PlanStateWatcher> _stateWatchers = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _pathGates = new(StringComparer.Ordinal);
     private Func<string, Task<bool>>? _hasLinkedWriteup;
 
@@ -55,22 +57,32 @@ public sealed class PlanService
     public TimeSpan ClaimTtl { get; }
 
     public PlanService(IPlanStore plans, IRepositoryStore repositories, IEventStore events,
-        Serilog.ILogger? logger = null, TimeSpan? claimTtl = null)
+        Serilog.ILogger? logger = null, TimeSpan? claimTtl = null,
+        PlanProjectionService? projection = null)
     {
         _plans = plans;
         _repositories = repositories;
         _events = events;
+        _projection = projection;
         _log = (logger ?? Serilog.Log.ForContext<PlanService>()).ForContext("Subsystem", "plans");
         ClaimTtl = claimTtl ?? TimeSpan.FromMinutes(Core.Plans.PlanClaim.DefaultTtlMinutes);
     }
 
-    public IEnumerable<PlanDirWatcher> Watchers => _watchers.Values;
+    /// <summary>Every live filesystem watcher owned by PlanService (plan files and, when
+    /// projection is wired, the receipt/deploy-fact .state watcher) so host disposal is
+    /// complete. Idempotent disposal; both watcher types live in this repository's tables.</summary>
+    public IEnumerable<IDisposable> Watchers =>
+        _watchers.Values.Cast<IDisposable>().Concat(_stateWatchers.Values).ToList();
 
     public void StartWatcher(RepositoryRow repo)
     {
         if (_watchers.ContainsKey(repo.Id)) return;
         var watcher = new PlanDirWatcher(repo, _plans, async plan =>
         {
+            // Plan-file changes are projection inputs (identity, archive shape); this includes
+            // lessons.md because the engine reads the plans tree. Mark before the event append
+            // so the debounced engine run observes the new file state.
+            _projection?.MarkDirty(repo.Id, "plan-file");
             if (Path.GetFileName(plan.FilePath) == "lessons.md")
             {
                 await IndexLessonsAsync(repo);
@@ -86,6 +98,22 @@ public sealed class PlanService
            onUnregisteredFile: path => AdoptUnregisteredFileAsync(repo, path));
         watcher.Start();
         _watchers[repo.Id] = watcher;
+
+        if (_projection is not null && _projection.MatchesConfiguredRepository(repo))
+        {
+            var stateWatcher = new PlanStateWatcher(repo,
+                reason =>
+                {
+                    _projection.MarkDirty(repo.Id, reason);
+                    return Task.CompletedTask;
+                },
+                TimeSpan.FromMilliseconds(_projection.Options.WatchDebounceMilliseconds), _log);
+            stateWatcher.Start();
+            _stateWatchers[repo.Id] = stateWatcher;
+            // Registration/re-discovery is a trigger: a configured repo registered after
+            // startup starts resolving now, and startup coalesces this with its first run.
+            _projection.MarkDirty(repo.Id, "repo-registered");
+        }
     }
 
     /// <summary>
@@ -190,6 +218,8 @@ public sealed class PlanService
     /// through the same validated path the API uses, so the row never goes stale.</summary>
     private async Task HandleArchiveMoveAsync(RepositoryRow repo, string from, string to)
     {
+        // A move between live/done/archive changes the engine's archive/identity inputs.
+        _projection?.MarkDirty(repo.Id, "archive-move");
         var all = await _plans.ListAsync(repoId: repo.Id);
         var plan = all.FirstOrDefault(p => p.FilePath == from)
             ?? all.FirstOrDefault(p =>
