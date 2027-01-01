@@ -481,8 +481,10 @@ public class SpokeE2eTests : IClassFixture<SpokeE2eFixture>
         Directory.CreateDirectory(plansDir);
         Directory.CreateDirectory(scriptsDir);
         Directory.CreateDirectory(controlDir);
+        var projectionAt = DateTimeOffset.UtcNow;
         await File.WriteAllTextAsync(Path.Combine(controlDir, "payload.json"),
-            ProjectionTestJson.Run([new PlanSpec("wipe", "docs/plans/wipe.md")]).ToJsonString());
+            ProjectionTestJson.Run([new PlanSpec("wipe", "docs/plans/wipe.md")],
+                at: projectionAt.ToString("o")).ToJsonString());
         var enginePath = Path.Combine(scriptsDir, "nastv-plan-state.sh");
         await File.WriteAllTextAsync(enginePath, """
             #!/usr/bin/env bash
@@ -551,6 +553,27 @@ public class SpokeE2eTests : IClassFixture<SpokeE2eFixture>
             var cap = Assert.Single(caps, c => c.kind == "plan-projection");
             Assert.Equal("1", cap.schemaVersion);
             Assert.Equal([fx.RepoName], cap.repositories);
+
+            // G.3: the rebuilt hub's required read surfaces overlay the carried projection.
+            // The worker heartbeat is fresh (150 ms loop) and the fake engine timestamp is
+            // current, so the hub-effective freshness is fresh with a normal comparison.
+            var hubList = await fresh.Client.GetFromJsonAsync<JsonElement>("/plans");
+            var hubRow = hubList.EnumerateArray().Single(p => p.GetProperty("id").GetString() == stored.Id);
+            Assert.True(hubRow.TryGetProperty("derived", out var hubDerived),
+                "the rebuilt hub must expose derived on GET /plans");
+            Assert.Equal("fresh", hubDerived.GetProperty("freshness").GetString());
+            Assert.Contains(hubDerived.GetProperty("comparison").GetString(), new[] { "match", "mismatch" });
+            Assert.Equal("implemented", hubDerived.GetProperty("mappedStatus").GetString());
+            Assert.Equal("path", hubDerived.GetProperty("matchedBy").GetString());
+            Assert.True(hubDerived.GetProperty("projection").TryGetProperty("display", out var hubDisplay));
+            Assert.Equal(JsonValueKind.Null, hubDisplay.ValueKind);
+
+            var hubDetail = await fresh.Client.GetFromJsonAsync<JsonElement>($"/plans/{stored.Id}");
+            Assert.True(hubDetail.TryGetProperty("derived", out var hubDetailDerived));
+            Assert.Equal("fresh", hubDetailDerived.GetProperty("freshness").GetString());
+            Assert.Equal(hubDerived.GetProperty("comparison").GetString(),
+                hubDetailDerived.GetProperty("comparison").GetString());
+            Assert.Equal("path", hubDetailDerived.GetProperty("matchedBy").GetString());
         }
         finally
         {

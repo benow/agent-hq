@@ -108,6 +108,43 @@ public class FleetReadTests(FleetFixture app) : IClassFixture<FleetFixture>
     }
 
     [Fact]
+    public async Task ExistingSpokeProjection_CarriesNotProjectedDerived_OnReadSurfaces()
+    {
+        var planId = "spoke-noproj-" + Guid.NewGuid().ToString("N")[..8];
+        var slug = "nastv-noproj";
+        var repoName = "nastv-noproj-" + Guid.NewGuid().ToString("N")[..6];
+        var (workerId, _, _, _) = await SeedSpokeAsync("legion-noproj", repoName, planId, slug,
+            "in_review", "# Spoke plan\n\n## Goal\nNo projection capability here.\n");
+        var list = await app.Client.GetFromJsonAsync<JsonElement>("/plans");
+        var row = list.EnumerateArray().Single(p => p.GetProperty("id").GetString() == planId);
+        Assert.True(row.TryGetProperty("derived", out var derived),
+            "every required read row must carry derived");
+        Assert.Equal("not-projected", derived.GetProperty("comparison").GetString());
+        Assert.Equal("capability-missing", derived.GetProperty("reason").GetString());
+        Assert.Equal("unknown", derived.GetProperty("freshness").GetString());
+        Assert.Equal("in_review", derived.GetProperty("storedStatus").GetString());
+        Assert.Equal("", derived.GetProperty("matchedBy").GetString());
+        var detail = await app.GetPlanAsync(planId);
+        Assert.True(detail.TryGetProperty("derived", out var detailDerived));
+        Assert.Equal("not-projected", detailDerived.GetProperty("comparison").GetString());
+        Assert.Equal("capability-missing", detailDerived.GetProperty("reason").GetString());
+
+        await using var client = await ConnectAsync();
+        using var mcpList = Json(await client.CallToolAsync("list_plans",
+            new Dictionary<string, object?> { ["repo"] = "", ["status"] = "" }));
+        var mcpRow = mcpList.RootElement.EnumerateArray()
+            .Single(p => p.GetProperty("id").GetString() == planId);
+        Assert.Equal("not-projected", mcpRow.GetProperty("derived").GetProperty("comparison").GetString());
+        using var mcpRead = Json(await client.CallToolAsync("read_plan",
+            new Dictionary<string, object?> { ["planId"] = planId }));
+        Assert.Equal("not-projected", mcpRead.RootElement.GetProperty("derived").GetProperty("comparison").GetString());
+
+        var stored = (await app.Get<IWorkerStore>().ListPlansAsync(workerId)).Single(p => p.Id == planId);
+        Assert.Equal("in_review", stored.Status);
+        Assert.Null(stored.DerivedProjection);
+    }
+
+    [Fact]
     public async Task McpListRepositoriesAndPlansSurfaceSpokeProjections()
     {
         var planId = "spoke-plan-" + Guid.NewGuid().ToString("N")[..8];

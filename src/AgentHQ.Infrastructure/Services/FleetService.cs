@@ -36,7 +36,8 @@ public sealed record PlanView(
     IReadOnlyList<PlanDependencyView>? Supersedes = null,
     IReadOnlyList<PlanDependencyView>? SupersededBy = null,
     bool FactsBackfilled = false,
-    IReadOnlyList<PlanEvidenceGapView>? EvidenceGaps = null)
+    IReadOnlyList<PlanEvidenceGapView>? EvidenceGaps = null,
+    PlanDerivedView? Derived = null)
 {
     /// <summary>True when the plan has at least one first-class evidence gap (report-evidence).</summary>
     public bool HasEvidenceGap => EvidenceGaps is { Count: > 0 };
@@ -97,6 +98,10 @@ public sealed class FleetService
     /// healthy; the fallback path can take up to a heartbeat, which is why the wait is
     /// bounded, never unbounded.</summary>
     public TimeSpan RoutedResultWait { get; set; } = TimeSpan.FromSeconds(90);
+    /// <summary>Hub-read clock for projection aging/comparison. Defaults to wall clock; tests
+    /// may pin it to exercise exact 10-minute/15-minute/24-hour boundaries. Stored-status
+    /// predicates and clash TTL keep their own wall-clock behavior.</summary>
+    public Func<DateTimeOffset> ProjectionNow { get; set; } = () => DateTimeOffset.UtcNow;
     private readonly Serilog.ILogger _log;
 
     public FleetService(IRepositoryStore repos, IPlanStore plans, IWorkerStore workers,
@@ -183,19 +188,30 @@ public sealed class FleetService
         var hubRows = await _plans.ListAsync(hubFilter, status, ready, blocked, now);
 
         var claims = await ClaimsAsync();
-        var workers = (await _workers.ListAsync()).ToDictionary(w => w.Id, w => w.Name, StringComparer.Ordinal);
+        var workerRows = await _workers.ListAsync();
+        var workers = workerRows.ToDictionary(w => w.Id, w => w.Name, StringComparer.Ordinal);
         var projections = await _workers.ListPlansAsync();
+        var repoRows = await _repos.ListAsync();
+        var projectionContext = new HubProjectionContext(repoRows, workerRows, claims, projections,
+            ProjectionNow());
         var nowAt = DateTimeOffset.UtcNow;
 
         // Build the FULL view set first: the scope-clash matrix (collision-guards R2) is
         // advisory output for every plan, so a filtered list still names a partner that the
         // filter excluded. One computation site — the board reads the same field.
-        var all = hubRows.Select(ToView).ToList();
+        // Derived overlay is computed before attachments/filters and uses the independent
+        // projection set (including spoke rows hidden by hub-id dedupe).
+        var all = hubRows.Select(p =>
+        {
+            var v = ToView(p);
+            return v with { Derived = HubProjectionRead.ForHubRow(v, projectionContext) };
+        }).ToList();
         var hubIds = all.Select(v => v.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var p in projections)
         {
             if (hubIds.Contains(p.Id)) continue;
-            all.Add(ToView(p, workers.GetValueOrDefault(p.WorkerId, "")));
+            var v = ToView(p, workers.GetValueOrDefault(p.WorkerId, ""));
+            all.Add(v with { Derived = HubProjectionRead.ForSpokeRow(v, p, projectionContext) });
         }
         all = (await AttachRelationsAsync(all)).ToList();
         all = (await AttachEvidenceGapsAsync(all)).ToList();
@@ -294,16 +310,21 @@ public sealed class FleetService
                 EvidenceGaps = gaps.Count == 0 ? null : gaps,
                 Clashes = await ClashesForPlanAsync(view)
             };
+            var hubProjectionContext = await LoadProjectionContextAsync();
+            view = view with { Derived = HubProjectionRead.ForHubRow(view, hubProjectionContext) };
             return new PlanDetailView(view,
                 content.IsFound ? content.Markdown : null,
                 content.IsFound ? null : content.Detail,
                 !content.IsFound, deps, history);
         }
 
-        var projection = (await _workers.ListPlansAsync()).FirstOrDefault(p => p.Id == id);
+        var allProjections = await _workers.ListPlansAsync();
+        var projection = allProjections.FirstOrDefault(p => p.Id == id);
         if (projection is null) return null;
-        var workerName = (await _workers.ListAsync())
-            .FirstOrDefault(w => w.Id == projection.WorkerId)?.Name ?? "";
+        var workerRows = await _workers.ListAsync();
+        var workerName = workerRows.FirstOrDefault(w => w.Id == projection.WorkerId)?.Name ?? "";
+        var projectionContext = new HubProjectionContext(await _repos.ListAsync(), workerRows,
+            await ClaimsAsync(), allProjections, ProjectionNow());
         var spokeHistory = (await _workers.ListHistoryAsync(projection.WorkerId))
             .Where(h => h.PlanId == id)
             .Select(h => new PlanHistoryView(
@@ -311,10 +332,23 @@ public sealed class FleetService
                 string.IsNullOrWhiteSpace(h.ActorHarness) ? "unknown" : h.ActorHarness,
                 h.Command, h.GitHead, h.Note, h.SeparationOfDutiesWarning != 0, h.ViaShortcut != 0, h.At)).ToList();
         var spokeView = ToView(projection, workerName);
-        spokeView = spokeView with { Clashes = await ClashesForPlanAsync(spokeView) };
+        spokeView = spokeView with
+        {
+            Derived = HubProjectionRead.ForSpokeRow(spokeView, projection, projectionContext),
+            Clashes = await ClashesForPlanAsync(spokeView)
+        };
         var spokeDeps = spokeView.DependsOn ?? Array.Empty<PlanDependencyView>();
         return new PlanDetailView(spokeView, projection.Markdown, null,
             false, spokeDeps, spokeHistory);
+    }
+
+    private async Task<HubProjectionContext> LoadProjectionContextAsync()
+    {
+        var repoRows = await _repos.ListAsync();
+        var workerRows = await _workers.ListAsync();
+        var claims = await ClaimsAsync();
+        var projections = await _workers.ListPlansAsync();
+        return new HubProjectionContext(repoRows, workerRows, claims, projections, ProjectionNow());
     }
 
     /// <summary>The clash entries for ONE plan, computed over the full fleet set — the drawer

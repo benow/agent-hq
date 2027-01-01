@@ -137,6 +137,7 @@ byte-identically (`sha256sum`) after each mutation.
   failures — re-run failed classes alone per lessons.md, and restart the hub after.
 
 | `WorkerTests.cs` | The spoke contract (part 3): registration/idempotence, own-id 404, three-case ordering, snapshot + 409 ownership, leased queue + result dedupe, pairing flow + rate limit, contract header gate, role scoping, SSE signal timing, and the conformance kit against the real hub |
+| `HubProjectionReadTests.cs` | G.3 hub-read projection: exact `derived` shape on REST list/detail and MCP list_plans/read_plan/get_overview, hub-row overlay despite id dedupe, path/plan-id/slug matching, ambiguity, capability/scope/version gates, v1 envelope classification, host aging (600/601/86400 s, offline, future skew), F.3 reason tokens, categories/counts partition, unchanged stored status/history/filters/predicates, non-fabricating write responses, excluded surfaces |
 
 - `WorkerFixture` (StartWatchers = false) hosts the spoke-contract tests: the fake spoke is an
   HttpClient loop and adds no watchers. In a shared fixture, **every worker claims a unique
@@ -155,3 +156,12 @@ byte-identically (`sha256sum`) after each mutation.
 - The projection-enabled E2E test pre-registers its repository before the spoke host starts
   (`DeferStart` then `StartAppAsync`) so the runner resolves the repo and the forwarder
   advertises `plan-projection` at registration time.
+- G.3 hub-read coverage lives in `HubProjectionReadTests.cs` (`HubProjectionReadTests` +
+  `HubProjectionReadAgingTests` + `HubProjectionCountsTests`; separate `FleetFixture` instances,
+  unique repo names, `FleetService.ProjectionNow` pinned only for aging/clock cases and restored in
+  `finally`/`using`). `HubProjectionReadSeed` seeds a worker with `plan-projection` v1, hub plan rows,
+  snapshot projections and (optionally) hub-repo registration; it is shared with `PostgresHubTests`.
+  `FleetReadTests` covers a spoke row with no capability (`not-projected`/`capability-missing`),
+  `WorkerTests.SnapshotDerivedProjection_RoundTrips_ToHubReadSurfaces` covers snapshot→read, and
+  `SpokeE2eTests.Wiped_hub_rebuild_carries_derived_projection_from_spoke_snapshot` covers the
+  rebuilt hub's fresh read overlay.

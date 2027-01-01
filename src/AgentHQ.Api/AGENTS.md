@@ -265,3 +265,27 @@ The Agent HQ MCP tools are self-describing; orient with `get_overview`.
 - Disposal: `PlanService.Watchers` includes both watcher kinds; Program disposes them on
   ApplicationStopping. Tests construct `PlanProjectionOptions` explicitly (`AgentHqApp.PlanProjection`
   defaults to disabled) so process env never starts an engine in an unrelated test.
+
+## Plan projection hub-read wiring (G.3)
+
+- `ProjectionWire` (new, `src/AgentHQ.Api/ProjectionWire.cs`) is the single wire mapper for the
+  §D.4 outer `derived` object and the MCP `get_overview` `derivedComparisonCounts`. Outer keys are
+  explicit camelCase; nullable outer members stay nullable (REST `WhenWritingNull` and the MCP SDK
+  omit them; tests normalize absent→null). `PlanDerivedView.Projection` is a `JsonElement?`, so the
+  inner engine block is emitted verbatim (snake_case, explicit nulls preserved) — never re-cased or
+  null-stripped.
+- Required read surfaces carry `derived`: REST `GET /plans` (`PlanListItemJson`), REST
+  `GET /plans/{id}` (detail object), MCP `list_plans` (`PlanRowJson`), MCP `read_plan`, and MCP
+  `get_overview` (its `plans`/`blocked`/`verificationQueue` rows via `PlanRowJson` plus the
+  top-level counts). `FleetService` always populates `PlanView.Derived` for those list/detail rows.
+- `PlanListItemJson` is reused by write responses (`PATCH /plans/{id}`, metadata patch, outcome,
+  close-archived, etc. via `PlanViewOf`); those views have no `Derived`, so the helper omits
+  `derived` and write responses never fabricate `not-projected`. Do not invent derived in writers.
+- Explicitly excluded in Phase 2: REST `/overview`, REST `/dashboard`, MCP `get_dashboard`, and
+  Board wire shapes. Tests assert those surfaces contain no `derived`/`derivedComparisonCounts`.
+- Hub aging/comparison is computed in Infrastructure (`FleetService.ProjectionNow` is the clock
+  seam); the API only serializes. No filter/status/history/write behavior changes.
+- Tests: `HubProjectionReadTests.cs` (REST/MCP exact shape, hub-row overlay, matching, gates,
+  aging, reasons, counts, unchanged state/writes/excluded surfaces), `FleetReadTests` spoke
+  not-projected read, `WorkerTests` snapshot→read round-trip, `SpokeE2eTests` wiped-hub rebuild,
+  `PostgresHubTests.HubRead_DerivedOverlay_RoundTrips_On_Postgres`.

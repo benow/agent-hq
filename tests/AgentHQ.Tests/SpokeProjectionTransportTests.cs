@@ -151,6 +151,28 @@ public class SpokeProjectionTransportTests
         Expect("implemented", "fresh", P("implemented"), "not-projected", null, "ambiguous-match",
             ProjectionAvailability.AmbiguousMatch);
         Expect("implemented", "fresh", null, "not-projected", null, "no-derived-row");
+
+        // G.3: a v1 envelope that failed validation/parse can carry no typed projection and
+        // is classified unknown; only a fresh row with no projection is not-projected.
+        Expect("implemented", "unknown", null, "unknown", null, "projection-error",
+            effectiveReason: "projection-error");
+        Expect("implemented", "unknown", null, "unknown", null, "projection-unknown");
+        Expect("implemented", "fresh", null, "not-projected", null, "no-derived-row");
+
+        // E.5 step 5 order is stage error > ledger > deploy-facts > engine-head > freshness.
+        Expect("implemented", "fresh",
+            P("error", error: "deploy-facts-invalid: x", terminal: true,
+                ledger: [new EngineLedgerError { Line = 1, Message = "bad" }]),
+            "unknown", null, "projection-error");
+        Expect("implemented", "fresh",
+            P("implemented", error: "deploy-facts-invalid: x",
+                ledger: [new EngineLedgerError { Line = 1, Message = "bad" }]),
+            "unknown", null, "ledger-invalid");
+        Expect("implemented", "fresh",
+            P("implemented", error: "deploy-facts-invalid: x engine-head-unknown: y"),
+            "unknown", null, "deploy-facts-invalid");
+        Expect("implemented", "fresh", P("implemented", error: "engine-head-unknown: y"),
+            "unknown", null, "engine-head-unknown");
     }
 
     [Fact]

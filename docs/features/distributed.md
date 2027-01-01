@@ -120,8 +120,16 @@ fall back to the owning worker's lesson set.
   caches the last-good envelopes in `plan_projection`/`plan_projection_run`, advertises the
   `plan-projection` capability (`schemaVersion:"1"`, resolved repo name) alongside `plan-engine`,
   and attaches `derivedProjection` to snapshot plan rows for the configured repo only. Snapshot
-  rows keep stored status/history unchanged; hub read overlays and comparison counts are the hub
-  slice. Engine runs are hard-timeout bounded, validate v1 strictly, preserve last-good rows on
+  rows keep stored status/history unchanged. The **hub read overlay (G.3)** is implemented:
+  REST `GET /plans` / `GET /plans/{id}` and MCP `list_plans` / `read_plan` / `get_overview` carry
+  the exact §D.4 `derived` object (hub rows overlay the spoke projection even when ids collide;
+  capability/scope gates, path/plan-id/slug matching with no guessing, v1 envelope validation,
+  hub aging at 10 min / 15 min offline / 24 h, comparison categories and F.3 reasons), and MCP
+  `get_overview` adds `derivedComparisonCounts` (fresh-only, partitions the set). Stored
+  status/history and the ready/now/status predicates are unchanged; write responses that reuse the
+  list serializer never fabricate `derived`; REST `/overview`, REST `/dashboard`, MCP
+  `get_dashboard` and Board wire shapes stay derived-free (Phase 2 exclusion). Engine runs are
+  hard-timeout bounded, validate v1 strictly, preserve last-good rows on
   failure, and log start/finish/exit/fetch/state/error under `Subsystem=projection`.
   **Known v1 residual:** the capability is computed only when the spoke registers. A repository
   registered after pairing triggers engine runs and snapshot data, but does not re-advertise

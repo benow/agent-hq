@@ -501,8 +501,35 @@ planner actions through `PlanService` — never raw `SetStatusAsync`/`RepointAsy
   recovery requires fresh pairing state (or a hub-404 re-registration); a restart re-advertises
   only when pairing state was not persisted. Until then hub reads may classify rows
   `capability-missing`.
+- **Hub read overlay (G.3)**: `HubProjectionRead` (internal, Infrastructure; `FleetService` calls it
+  for every list/detail row) is pure read evaluation over one `HubProjectionContext` snapshot of
+  repos/workers/claims/projections. `PlanView.Derived` is always populated by FleetService; hub rows
+  overlay the matching spoke projection (never hidden by id dedupe) and spoke rows use their own
+  worker projection. Gates: capability present (`plan-projection`) → `schemaVersion:"1"` → row repo
+  in the capability `repositories` (owner-claim workers first, global capability fallback; hub-only
+  row with no derived → `no-derived-row`). Matching is unique-only: normalized repo-relative path
+  first (absolute hub path resolved via repo root; engine `plan_file` for v1), then plan-id
+  (engine plan_id/fallback row keys vs hub Id/Slug), then slug/stem; >1 hit at any step is
+  `ambiguous-match`, never a guess. Envelope handling: contractVersion != 1 →
+  `contract-mismatch`; malformed/v1 shape violation → `unknown`/`projection-error` with
+  `projection:null`; a v1 envelope with unparseable `at` or >300 s future skew →
+  `unknown`/`projection-unknown`; then E.5 step 5 unknown triggers (`UnknownTrigger`) before
+  aging; `age > 86400` → `aged-out`; worker offline (`AgentHqContract.OfflineAfter`, no heartbeat
+  counts offline) → `stale/worker-offline`; `age > 600` → `stale/fresh-ttl-expired`; spoke-stale
+  reason tokens mapped in F.3 order; else fresh comparison. `FleetService.ProjectionNow` is the
+  aging clock seam (default `UtcNow`; tests pin it for exact boundaries). Stored status/history,
+  ready/now/status predicates and clash behavior are untouched.
+- `ProjectionV1Validator` (AgentHQ.Models) is the hub-side v1 envelope classifier
+  (`Missing`/`ContractMismatch`/`Malformed`/`Valid`) validating the same required §A.3 shape as the
+  spoke runner and cloning the raw snake_case block (explicit nulls preserved) for the wire.
+  `PlanDerivedView.Projection` is a `JsonElement?`; `PlanProjectionComparison.Compare` also
+  classifies a supplied-projection-null unknown row by its supplied reason.
 - Tests: `PlanProjectionServiceTests` (repo-local fake engine fixture under `.scratch/projection-tests`,
   no `/tmp`), `SpokeProjectionTransportTests` (comparison, envelope, WorkerStore/WorkerService,
-  SQLite upgrade, snapshot matching, watchers), `SpokeForwarderTests` capability cases, and
-  `PostgresHubTests.Projection_DerivedColumn_Migrates_AndRoundTrips_On_Postgres` (Skippable without
-  Docker). Hub read overlay (G.3) is not part of this slice.
+  SQLite upgrade, snapshot matching, watchers), `SpokeForwarderTests` capability cases,
+  `HubProjectionReadTests` (+ `HubProjectionReadAgingTests`, `HubProjectionCountsTests`: wire shape,
+  matching, gates, aging, reason order, unchanged state/filters/writes/excluded surfaces, MCP
+  counts), `FleetReadTests` not-projected read coverage, `WorkerTests` snapshot→read round-trip,
+  `SpokeE2eTests` wiped-hub rebuild read overlay, and
+  `PostgresHubTests.Projection_DerivedColumn_Migrates_AndRoundTrips_On_Postgres` +
+  `HubRead_DerivedOverlay_RoundTrips_On_Postgres` (Skippable without Docker).

@@ -354,7 +354,8 @@ public static class ApiEndpoints
                     h.GitHead, h.Note, separationOfDutiesWarning = h.SeparationOfDutiesWarning,
                     viaShortcut = h.ViaShortcut, at = h.At
                 }),
-                writeups = linkedWriteups
+                writeups = linkedWriteups,
+                derived = ProjectionWire.Derived(plan.Derived)
             });
         });
 
@@ -997,7 +998,8 @@ public static class ApiEndpoints
         claimWorktree = p.ClaimWorktree, claimBranch = p.ClaimBranch,
         writeScope = p.WriteScope, clashes = p.Clashes,
         progress = new { checkedCount = p.Checked, total = p.Total },
-        p.Version, updated = p.Updated, repositoryId = p.RepositoryId, worker = p.Worker
+        p.Version, updated = p.Updated, repositoryId = p.RepositoryId, worker = p.Worker,
+        derived = ProjectionWire.Derived(p.Derived)
     };
 
     private static string PlanTitle(PlanRow p) => string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title!;

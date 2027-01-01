@@ -127,7 +127,9 @@ public sealed class PlanDerivedView
 {
     [JsonPropertyName("contractVersion")] public int ContractVersion { get; init; } = 1;
     [JsonPropertyName("freshness")] public string Freshness { get; init; } = "unknown";
-    [JsonPropertyName("projection")] public EnginePlanProjection? Projection { get; init; }
+    /// <summary>Raw §A.3 engine block held as a <see cref="JsonElement"/> so the hub wire keeps
+    /// engine snake_case keys and explicit nulls verbatim (never camelCased or null-stripped).</summary>
+    [JsonPropertyName("projection")] public JsonElement? Projection { get; init; }
     [JsonPropertyName("comparison")] public string Comparison { get; init; } = "unknown";
     [JsonPropertyName("matchesStored")] public bool? MatchesStored { get; init; }
     [JsonPropertyName("reason")] public string Reason { get; init; } = "";
@@ -166,7 +168,16 @@ public static class PlanProjectionComparison
         if (availability != ProjectionAvailability.InScope)
             return NotProjected(availability);
         if (projection is null)
-            return NotProjected(ProjectionAvailability.NoDerivedRow);
+        {
+            // A version-1 envelope can fail validation / parse before a typed projection
+            // exists; the hub still classifies that row unknown (projection-error or another
+            // supplied coarse reason). A fresh row with no projection is the ordinary
+            // no-derived-row not-projected case (also pinned by the transport tests).
+            if (string.Equals(effectiveFreshness, "fresh", StringComparison.Ordinal))
+                return NotProjected(ProjectionAvailability.NoDerivedRow);
+            return new PlanComparisonResult("unknown", null, null,
+                string.IsNullOrEmpty(effectiveReason) ? "projection-unknown" : effectiveReason);
+        }
 
         if (EffectiveIsUnknown(effectiveFreshness, projection))
             return new PlanComparisonResult("unknown", null, null,
@@ -194,21 +205,33 @@ public static class PlanProjectionComparison
 
     private static bool EffectiveIsUnknown(string? freshness, EnginePlanProjection projection) =>
         string.Equals(freshness, "unknown", StringComparison.Ordinal)
-        || string.Equals(projection.Stage, "error", StringComparison.Ordinal)
-        || string.Equals(projection.Stage, "ledger-invalid", StringComparison.Ordinal)
-        || projection.LedgerErrors.Count > 0
-        || projection.Error.StartsWith("deploy-facts-invalid", StringComparison.Ordinal)
-        || projection.Error.StartsWith("engine-head-unknown", StringComparison.Ordinal);
+        || UnknownTrigger(projection) is not null;
 
-    private static string UnknownReason(EnginePlanProjection projection)
+    /// <summary>§E.5 step 5 per-plan unknown trigger (first match wins), or null when the
+    /// projection is not engine-declared unknown (freshness/staleness and aging are the
+    /// caller's concern).</summary>
+    public static string? UnknownTrigger(EnginePlanProjection projection)
     {
+        if (string.Equals(projection.Stage, "error", StringComparison.Ordinal)) return "projection-error";
         if (string.Equals(projection.Stage, "ledger-invalid", StringComparison.Ordinal)
             || projection.LedgerErrors.Count > 0) return "ledger-invalid";
-        if (string.Equals(projection.Stage, "error", StringComparison.Ordinal)) return "projection-error";
         if (projection.Error.StartsWith("deploy-facts-invalid", StringComparison.Ordinal)) return "deploy-facts-invalid";
         if (projection.Error.StartsWith("engine-head-unknown", StringComparison.Ordinal)) return "engine-head-unknown";
-        return "projection-unknown";
+        if (!CanMapFreshProjection(projection)) return "projection-unknown";
+        if (string.Equals(projection.Freshness, "unknown", StringComparison.Ordinal)) return "projection-unknown";
+        return null;
     }
+
+    /// <summary>Coarse reason for a row already classified unknown; a valid but unknown-
+    /// freshness row falls back to projection-unknown.</summary>
+    public static string UnknownReason(EnginePlanProjection projection) =>
+        UnknownTrigger(projection) ?? "projection-unknown";
+
+    private static bool CanMapFreshProjection(EnginePlanProjection projection) =>
+        string.Equals(projection.Stage, "none", StringComparison.Ordinal)
+        || projection.LegacyTerminal
+        || string.Equals(projection.Stage, "archived-incomplete", StringComparison.Ordinal)
+        || MapStatus(projection) is not null;
 
     private static PlanComparisonResult NotProjected(ProjectionAvailability availability) => new(
         "not-projected", null, null, availability switch
@@ -222,7 +245,7 @@ public static class PlanProjectionComparison
         });
 
     /// <summary>§F.2 status mapping. Returns null for an unmapped combination.</summary>
-    private static string? MapStatus(EnginePlanProjection p)
+    public static string? MapStatus(EnginePlanProjection p)
     {
         if (string.Equals(p.Stage, "abandoned", StringComparison.Ordinal) || p.Abandoned) return "abandoned";
         if (string.Equals(p.Stage, "archived", StringComparison.Ordinal) && p.Done) return "done";

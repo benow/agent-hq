@@ -152,6 +152,62 @@ public sealed class PostgresHubTests(PostgresFixture pg) : IClassFixture<Postgre
     }
 
     [SkippableFact]
+    public async Task HubRead_DerivedOverlay_RoundTrips_On_Postgres()
+    {
+        var connStr = await pg.NewDatabaseAsync();
+        var app = await StartAppAsync(connStr);
+        var fleet = app.Get<FleetService>();
+        var previousClock = fleet.ProjectionNow;
+        try
+        {
+            var repoName = "nastv-" + Guid.NewGuid().ToString("N")[..8];
+            var seeded = await HubProjectionReadSeed.WorkerRepoAsync(app, repoName);
+            var fixedNow = DateTimeOffset.UtcNow;
+            fleet.ProjectionNow = () => fixedNow;
+            var planId = "plan-pg-read-" + Guid.NewGuid().ToString("N")[..8];
+            var slug = "pg-derived-read";
+            await HubProjectionReadSeed.HubPlanAsync(app, seeded.RepoId, seeded.RootPath, planId, slug,
+                "implemented");
+            var envelope = HubProjectionReadSeed.Envelope(HubProjectionReadSeed.Projection(
+                "implemented", slug, $"docs/plans/{slug}.md",
+                freshness: "fresh", at: fixedNow.ToString("o")));
+            await HubProjectionReadSeed.ApplySnapshotAsync(app, seeded.WorkerId, repoName,
+                seeded.RootPath,
+                [
+                    HubProjectionReadSeed.SpokePlan(seeded.WorkerId, seeded.RepoId, planId, slug,
+                        "implemented", envelope)
+                ]);
+
+            var list = await app.Client.GetFromJsonAsync<JsonElement>("/plans");
+            var listed = list.EnumerateArray().Single(p => p.GetProperty("id").GetString() == planId);
+            var derived = listed.GetProperty("derived");
+            HubProjectionReadTests.AssertDerivedShape(derived);
+            Assert.Equal("fresh", HubProjectionReadTests.StrOrNull(derived, "freshness"));
+            Assert.Equal("match", HubProjectionReadTests.StrOrNull(derived, "comparison"));
+            Assert.Equal("path", HubProjectionReadTests.StrOrNull(derived, "matchedBy"));
+            Assert.Equal("implemented", HubProjectionReadTests.StrOrNull(derived, "storedStatus"));
+            Assert.Equal("implemented", HubProjectionReadTests.StrOrNull(derived, "mappedStatus"));
+            var projection = derived.GetProperty("projection");
+            Assert.Equal(slug, projection.GetProperty("plan_id").GetString());
+            Assert.True(projection.TryGetProperty("display", out var display));
+            Assert.Equal(JsonValueKind.Null, display.ValueKind);
+
+            var detail = await app.Client.GetFromJsonAsync<JsonElement>($"/plans/{planId}");
+            Assert.True(detail.TryGetProperty("derived", out var detailDerived));
+            HubProjectionReadTests.AssertSameDerived(derived, detailDerived);
+
+            var stored = (await app.Get<IWorkerStore>().ListPlansAsync(seeded.WorkerId))
+                .Single(p => p.Id == planId);
+            Assert.Equal(envelope, stored.DerivedProjection);
+        }
+        finally
+        {
+            fleet.ProjectionNow = previousClock;
+            await app.DisposeAsync();
+        }
+    }
+
+    [SkippableFact]
     public async Task Migrations_Health_And_Overview_Answer_On_Postgres()
     {
         var connStr = await pg.NewDatabaseAsync();

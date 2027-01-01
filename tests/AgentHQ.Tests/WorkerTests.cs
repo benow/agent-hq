@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using AgentHQ.Client;
 using AgentHQ.Client.Conformance;
+using AgentHQ.Core.Plans;
 using AgentHQ.Infrastructure;
 using AgentHQ.Infrastructure.Events;
 using AgentHQ.Infrastructure.Services;
@@ -351,6 +352,68 @@ public class WorkerTests(WorkerFixture app) : IClassFixture<WorkerFixture>
         stored = (await app.Get<IWorkerStore>().ListPlansAsync(workerId))
             .Single(p => p.Id == "plan-derived");
         Assert.Null(stored.DerivedProjection);
+    }
+
+    [Fact]
+    public async Task SnapshotDerivedProjection_RoundTrips_ToHubReadSurfaces()
+    {
+        var (client, _, workerId, username, repo) = await NewWorkerAsync();
+        var workers = app.Get<WorkerService>();
+        var registered = await workers.RegisterAsync(workerId, new RegisterRequest(username,
+            "test-machine", "1.0.0",
+            [
+                new Capability("plan-engine", repositories: [repo]),
+                new Capability("plan-projection", repositories: [repo], schemaVersion: "1")
+            ]));
+        Assert.True(registered.Ok);
+        await workers.HeartbeatAsync(workerId, "1.0.0");
+
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var planId = "derived-read-" + suffix;
+        var slug = "derived-read-" + suffix;
+        var root = "/repos/derived-read-" + suffix;
+        var repoId = PlanSlug.ForRootPath(root);
+        var now = DateTimeOffset.UtcNow;
+        var envelope = ProjectionJson.SerializeEnvelope(new EnginePlanProjection
+        {
+            Stage = "implemented", PlanId = slug, PlanFile = $"docs/plans/{slug}.md",
+            PlanIdSource = "stem", Freshness = "fresh", At = now.ToString("o"),
+            Main = ProjectionTestJson.MainSha
+        });
+        var row = new Dictionary<string, object?>
+        {
+            ["id"] = planId, ["slug"] = slug, ["name"] = "Derived read",
+            ["repositoryId"] = repoId, ["filePath"] = $"docs/plans/{slug}.md",
+            ["status"] = "implemented", ["priority"] = 0L, ["isBlocked"] = 0L,
+            ["contentHash"] = "h", ["checked"] = 0L, ["total"] = 1L, ["version"] = 1L,
+            ["createdAt"] = now.ToUnixTimeMilliseconds() - 1000,
+            ["updatedAt"] = now.ToUnixTimeMilliseconds(),
+            ["derivedProjection"] = envelope
+        };
+        var snapshot = new Snapshot(
+            repos: [new SnapshotRepo(repo, root)],
+            plans: [new SnapshotPlan(JsonSerializer.SerializeToElement(row, Json), "# Derived read\n")],
+            history: [], sessions: [], lessons: [], events: []);
+        var resp = await client.PostAsJsonAsync($"/workers/{workerId}/snapshot", snapshot, Json);
+        resp.EnsureSuccessStatusCode();
+
+        var stored = (await app.Get<IWorkerStore>().ListPlansAsync(workerId)).Single(p => p.Id == planId);
+        Assert.Equal(envelope, stored.DerivedProjection);
+
+        var list = await app.Client.GetFromJsonAsync<JsonElement>("/plans");
+        var listed = list.EnumerateArray().Single(p => p.GetProperty("id").GetString() == planId);
+        Assert.True(listed.TryGetProperty("derived", out var derived));
+        Assert.Equal("fresh", derived.GetProperty("freshness").GetString());
+        Assert.Equal("match", derived.GetProperty("comparison").GetString());
+        Assert.Equal("implemented", derived.GetProperty("storedStatus").GetString());
+        Assert.Equal("implemented", derived.GetProperty("mappedStatus").GetString());
+        Assert.Equal("path", derived.GetProperty("matchedBy").GetString());
+        Assert.Equal(slug, derived.GetProperty("projection").GetProperty("plan_id").GetString());
+
+        var detail = await app.Client.GetFromJsonAsync<JsonElement>($"/plans/{planId}");
+        Assert.True(detail.TryGetProperty("derived", out var detailDerived));
+        Assert.Equal("match", detailDerived.GetProperty("comparison").GetString());
+        Assert.Equal("path", detailDerived.GetProperty("matchedBy").GetString());
     }
 
     [Fact]

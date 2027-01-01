@@ -5,6 +5,7 @@ using AgentHQ.Core.Plans;
 using AgentHQ.Infrastructure.Events;
 using AgentHQ.Infrastructure.Services;
 using AgentHQ.Infrastructure.Stores;
+using AgentHQ.Models;
 using ModelContextProtocol.Server;
 
 namespace AgentHQ.Api.Mcp;
@@ -38,6 +39,8 @@ public static class AgentHqTools
             blocked = all.Where(p => p.IsBlocked).Select(PlanRowJson),
             waitingOn,
             verificationQueue = all.Where(p => p.Status == "implemented").Select(PlanRowJson),
+            derivedComparisonCounts = ProjectionWire.Counts(
+                DerivedComparisonCounts.From(all.Select(p => p.Derived!).ToList())),
             lastEventSeq = await events.LastSeqAsync(),
             build = await build.StatusAsync()
         };
@@ -170,7 +173,8 @@ public static class AgentHqTools
                 viaShortcut = h.ViaShortcut, at = h.At
             }),
             dependencies = detail.Dependencies.Select(d => new { d.Id, d.Slug, d.Status }),
-            writeups = await writeups.ListByPlanAsync(plan.Id)
+            writeups = await writeups.ListByPlanAsync(plan.Id),
+            derived = ProjectionWire.Derived(plan.Derived)
         };
     }
 
@@ -966,7 +970,8 @@ public static class AgentHqTools
         writeScope = p.WriteScope, clashes = p.Clashes,
         checkedCount = p.Checked, total = p.Total,
         progress = new { checkedCount = p.Checked, total = p.Total },
-        version = p.Version, updated = p.Updated, worker = p.Worker
+        version = p.Version, updated = p.Updated, worker = p.Worker,
+        derived = ProjectionWire.Derived(p.Derived)
     };
 
     private static string TitleOf(PlanView p) => string.IsNullOrWhiteSpace(p.Title) ? p.Name : p.Title;
