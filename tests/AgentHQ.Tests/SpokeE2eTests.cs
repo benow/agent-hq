@@ -465,6 +465,105 @@ public class SpokeE2eTests : IClassFixture<SpokeE2eFixture>
         }
     }
 
+    /// <summary>G.2 transport through the real rebuild path: the spoke resolves its
+    /// configured repo before registration, advertises plan-projection schema 1, runs the
+    /// fake engine, and the snapshot that rebuilds a wiped hub carries the derived envelope
+    /// (including explicit engine nulls) into worker_plans.derived_projection.</summary>
+    [Fact]
+    public async Task Wiped_hub_rebuild_carries_derived_projection_from_spoke_snapshot()
+    {
+        var scratchRoot = Path.Combine(ProjectionTestPaths.ScratchRoot,
+            "e2e-" + Guid.NewGuid().ToString("N"));
+        var repoRoot = Path.Combine(scratchRoot, fx.RepoName);
+        var plansDir = Path.Combine(repoRoot, "docs", "plans");
+        var scriptsDir = Path.Combine(repoRoot, "scripts");
+        var controlDir = Path.Combine(repoRoot, ".fake-engine");
+        Directory.CreateDirectory(plansDir);
+        Directory.CreateDirectory(scriptsDir);
+        Directory.CreateDirectory(controlDir);
+        await File.WriteAllTextAsync(Path.Combine(controlDir, "payload.json"),
+            ProjectionTestJson.Run([new PlanSpec("wipe", "docs/plans/wipe.md")]).ToJsonString());
+        var enginePath = Path.Combine(scriptsDir, "nastv-plan-state.sh");
+        await File.WriteAllTextAsync(enginePath, """
+            #!/usr/bin/env bash
+            here="$(cd "$(dirname "$0")/.." && pwd)"
+            cat "$here/.fake-engine/payload.json"
+            """);
+        File.SetUnixFileMode(enginePath,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+            | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+            | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        await File.WriteAllTextAsync(Path.Combine(plansDir, "wipe.md"),
+            AgentHQApp.PlanMarkdown("wipe projection"));
+        var projection = new AgentHQ.Models.PlanProjectionOptions
+        {
+            Enabled = true,
+            Repository = fx.RepoName,
+            EnginePath = "scripts/nastv-plan-state.sh",
+            TimeoutSeconds = 10,
+            QuietSeconds = 0,
+            MinRefreshIntervalSeconds = 0,
+            WatchDebounceMilliseconds = 30
+        };
+        var pair = await fx.CreatePairAsync(preRegisteredRepoRoot: repoRoot, projection: projection);
+        var fresh = new AgentHQApp();
+        await fresh.InitializeAsync();
+        try
+        {
+            var repo = (await pair.Spoke.Get<IRepositoryStore>().ListAsync())
+                .Single(r => string.Equals(Path.GetFullPath(r.RootPath), Path.GetFullPath(repoRoot)));
+            await AdoptSpokePlanAsync(pair, repo.Id, "wipe", "wipe");
+            await WaitForAsync(async () =>
+            {
+                var plan = await pair.Spoke.Get<IPlanStore>().GetBySlugAsync(repo.Id, "wipe");
+                if (plan is null) return false;
+                var rows = await pair.Spoke.Get<PlanProjectionService>().GetEffectiveAsync();
+                return rows.Any(r => r.PlanId == "wipe");
+            }, "the spoke plan and projection cache", seconds: 30);
+
+            await SpokeE2eFixture.SeedPairingAsync(fresh, pair.Username, pair.RawToken);
+            pair.SwitchHub(fresh);
+            await WaitForAsync(async () =>
+                await fresh.Get<IWorkerStore>().RouteByRepoAsync(fx.RepoName) is not null,
+                "the spoke to re-register with the fresh hub", seconds: 30);
+            string? owner = null;
+            await WaitForAsync(async () =>
+            {
+                owner = await fresh.Get<IWorkerStore>().RouteByRepoAsync(fx.RepoName);
+                if (owner is null) return false;
+                var plans = await fresh.Get<IWorkerStore>().ListPlansAsync(owner);
+                return plans.Any(p => p.Slug == "wipe" && !string.IsNullOrEmpty(p.DerivedProjection));
+            }, "the rebuilt hub to carry the derived projection", seconds: 30);
+            owner ??= await fresh.Get<IWorkerStore>().RouteByRepoAsync(fx.RepoName);
+            var stored = (await fresh.Get<IWorkerStore>().ListPlansAsync(owner!))
+                .Single(p => p.Slug == "wipe");
+            Assert.NotNull(stored.DerivedProjection);
+            using var doc = JsonDocument.Parse(stored.DerivedProjection!);
+            Assert.Equal(1, doc.RootElement.GetProperty("contractVersion").GetInt32());
+            Assert.Equal("wipe", doc.RootElement.GetProperty("projection")
+                .GetProperty("plan_id").GetString());
+            // Explicit engine nulls survive the snapshot transport (not dropped by a DTO).
+            Assert.True(doc.RootElement.GetProperty("projection").TryGetProperty("display", out var display));
+            Assert.Equal(JsonValueKind.Null, display.ValueKind);
+
+            var worker = await fresh.Get<IWorkerStore>().GetByIdAsync(owner!);
+            var caps = JsonSerializer.Deserialize<Capability[]>(worker!.Capabilities, Json)!;
+            var cap = Assert.Single(caps, c => c.kind == "plan-projection");
+            Assert.Equal("1", cap.schemaVersion);
+            Assert.Equal([fx.RepoName], cap.repositories);
+        }
+        finally
+        {
+            await CleanupAsync(pair);
+            await fresh.Host.StopAsync();
+            await fresh.DisposeAsync();
+            var allowed = Path.GetFullPath(ProjectionTestPaths.ScratchRoot) + Path.DirectorySeparatorChar;
+            var full = Path.GetFullPath(scratchRoot);
+            if (full.StartsWith(allowed, StringComparison.Ordinal) && Directory.Exists(full))
+                Directory.Delete(full, recursive: true);
+        }
+    }
+
     private static async Task CleanupAsync(SpokeE2eFixture.SpokePair pair)
     {
         await pair.Spoke.DisposeAsync();
@@ -486,7 +585,9 @@ public sealed class SpokeE2eFixture : IAsyncLifetime
 
     /// <summary>Boots a hub + spoke pair: registration, pairing persisted on the spoke's
     /// disk, gate at <paramref name="startUp"/>. Returns the link controls.</summary>
-    public async Task<SpokePair> CreatePairAsync(bool startUp = true, TimeSpan? heartbeat = null)
+    public async Task<SpokePair> CreatePairAsync(bool startUp = true, TimeSpan? heartbeat = null,
+        string? preRegisteredRepoRoot = null,
+        AgentHQ.Models.PlanProjectionOptions? projection = null)
     {
         var link = new LinkState { Up = startUp };
         var hub = new AgentHQApp();
@@ -514,7 +615,9 @@ public sealed class SpokeE2eFixture : IAsyncLifetime
             SpokeHeartbeatInterval = heartbeat ?? TimeSpan.FromMilliseconds(150),
             SpokeHttpClientFactory = _ => new HttpClient(
                 new GateHandler(() => link.Up, () => current), disposeHandler: true)
-            { BaseAddress = new Uri("http://hub-in-memory") }
+            { BaseAddress = new Uri("http://hub-in-memory") },
+            PlanProjection = projection,
+            DeferStart = preRegisteredRepoRoot is not null
         };
         var statePath = Path.Combine(spoke.RootDir, "data", "spoke", "worker.json");
         Directory.CreateDirectory(Path.GetDirectoryName(statePath)!);
@@ -522,6 +625,13 @@ public sealed class SpokeE2eFixture : IAsyncLifetime
             JsonSerializer.Serialize(new { workerId = worker.Id, token = raw },
                 new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
         await spoke.InitializeAsync();
+        if (preRegisteredRepoRoot is not null)
+        {
+            // The repository must exist before the host starts: the projection runner resolves
+            // it and the forwarder advertises the plan-projection capability at registration.
+            await spoke.Get<IRepositoryStore>().RegisterAsync(preRegisteredRepoRoot, "local", null);
+            await spoke.StartAppAsync();
+        }
         return new SpokePair(hub, spoke, worker.Id, username, raw, link, n => current = n);
     }
 

@@ -106,7 +106,8 @@ public class AgentHQApp : IAsyncLifetime
         // fallback 202 snappy for every other test.
         Host.Services.GetRequiredService<AgentHQ.Infrastructure.Services.FleetService>()
             .RoutedResultWait = TimeSpan.FromMilliseconds(700);
-        Client ??= Host.GetTestClient();
+        // A deferred host has not started its TestServer yet; StartAppAsync creates the client.
+        if (!DeferStart) Client ??= Host.GetTestClient();
     }
 
     public async Task<WebApplication> StartAsync(string? worktreesRoot = null)

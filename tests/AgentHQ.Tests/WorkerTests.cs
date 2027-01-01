@@ -315,6 +315,45 @@ public class WorkerTests(WorkerFixture app) : IClassFixture<WorkerFixture>
     }
 
     [Fact]
+    public async Task SnapshotRoundTripsDerivedProjectionAndReplacesIt()
+    {
+        var (client, _, workerId, _, repo) = await NewWorkerAsync();
+        const string envelope = """
+            {"contractVersion":1,"freshness":"fresh","projection":{"plan_id":"plan-derived","plan_file":"docs/plans/derived.md","waits":null}}
+            """;
+        JsonElement PlanRow(string? derived)
+        {
+            var row = new Dictionary<string, object?>
+            {
+                ["id"] = "plan-derived", ["slug"] = "derived", ["name"] = "Derived",
+                ["repositoryId"] = "repo-derived", ["filePath"] = "docs/plans/derived.md",
+                ["status"] = "implemented", ["priority"] = 0L, ["isBlocked"] = 0L,
+                ["contentHash"] = "h", ["checked"] = 0L, ["total"] = 1L, ["version"] = 1L,
+                ["createdAt"] = 1000L, ["updatedAt"] = 2000L
+            };
+            if (derived is not null) row["derivedProjection"] = derived;
+            return JsonSerializer.SerializeToElement(row, Json);
+        }
+        Snapshot SnapshotOf(string? derived) => new(
+            repos: [new SnapshotRepo(repo, "/repos/derived")],
+            plans: [new SnapshotPlan(PlanRow(derived), "# Derived\n")],
+            history: [], sessions: [], lessons: [], events: []);
+
+        var resp = await client.PostAsJsonAsync($"/workers/{workerId}/snapshot", SnapshotOf(envelope), Json);
+        resp.EnsureSuccessStatusCode();
+        var stored = (await app.Get<IWorkerStore>().ListPlansAsync(workerId))
+            .Single(p => p.Id == "plan-derived");
+        Assert.Equal(envelope, stored.DerivedProjection);
+
+        // A later snapshot without the field must not leave the old overlay behind.
+        resp = await client.PostAsJsonAsync($"/workers/{workerId}/snapshot", SnapshotOf(null), Json);
+        resp.EnsureSuccessStatusCode();
+        stored = (await app.Get<IWorkerStore>().ListPlansAsync(workerId))
+            .Single(p => p.Id == "plan-derived");
+        Assert.Null(stored.DerivedProjection);
+    }
+
+    [Fact]
     public async Task SnapshotRepoOwnedByAnotherWorkerConflicts()
     {
         var (clientA, _, workerA, _, repoA) = await NewWorkerAsync();
