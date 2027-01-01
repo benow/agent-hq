@@ -258,8 +258,10 @@ The Agent HQ MCP tools are self-describing; orient with `get_overview`.
   `plan-projection` capability only when the configured repo resolves (missing/ambiguous/non-docs
   plans dir withholds it and logs). `MarkProjectionSnapshotDirty` pokes the existing debounced loop;
   do not append a synthetic `plan.projection_changed` event. Known v1 residual: capability is
-  computed only at pairing/registration; a repository registered after pairing refreshes
-  engine/snapshot data but is not re-advertised until restart/re-pair (or a hub-404 re-registration).
+  computed only when the spoke registers; a repository registered after pairing refreshes
+  engine/snapshot data but is not re-advertised on an ordinary restart with persisted pairing state.
+  Recovery requires fresh pairing state (or hub-404 re-registration); a restart re-advertises only
+  when pairing state was not persisted.
 - Disposal: `PlanService.Watchers` includes both watcher kinds; Program disposes them on
   ApplicationStopping. Tests construct `PlanProjectionOptions` explicitly (`AgentHqApp.PlanProjection`
   defaults to disabled) so process env never starts an engine in an unrelated test.
