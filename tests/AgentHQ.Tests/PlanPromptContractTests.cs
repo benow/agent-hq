@@ -417,6 +417,41 @@ public class PlanPromptContractTests
     }
 
     [Fact]
+    public void DoneTemplates_CleanupRunsOnBothPathsAndQuietPendingStateIsReported()
+    {
+        foreach (var path in new[]
+                 {
+                     Path.Combine(CommandsDir, "done.md"),
+                     Path.Combine(WorkflowsDir, "done.md")
+                 })
+        {
+            var name = Path.GetFileName(path);
+            var content = Collapse(File.ReadAllText(path));
+
+            Require(name, content,
+                "Recording `archived` while `next` names `deployed` is the single authorized exception to the \"record only the printed RECORD\" rule",
+                "`next`/receipt state is authoritative",
+                "Clean up the worktree and branch on both paths, after land and archive",
+                "on the quiet archive path too, before stopping",
+                "Never wait for `deployed`/`done`",
+                "Only the legacy HQ close waits for `done`",
+                "do not close it at a quiet stop",
+                "Store-close is NOT automated",
+                "`## Finishes` findings, problems, and features stay pending until a session runs",
+                "Never claim zero leftovers while a `## Finishes` item is still open",
+                "half-hour build-health auto-repair closes archived+verified HQ rows",
+                "Report leftovers precisely: worktree/branch gone ✓; legacy HQ close and `## Finishes` store-close pending when the quiet path stopped before the deploy fact settled");
+
+            Forbid(name, content,
+                "Then remove the worktree and branch; confirm the leftovers are gone",
+                "store-close and the legacy board close wait for the deploy fact",
+                "leave store-close for when the deploy fact settles",
+                "Clean up the worktree and branch after land.",
+                "leftover check: worktree gone ✓ branch gone ✓ · legacy board closed ✓ · store-close done gate ✓");
+        }
+    }
+
+    [Fact]
     public void Forbid_MatchesStalePhrasesSplitAcrossLineBreaks()
     {
         var ex = Assert.ThrowsAny<Exception>(() =>
@@ -461,6 +496,17 @@ public class PlanPromptContractTests
         "derives `done` with no session",
         "Do not record a false `deployed` receipt",
         "never claim done before the deploy fact",
+        // Quiet path cleanup, authorized exception, and honest pending leftovers.
+        "Recording `archived` while `next` names `deployed` is the single authorized exception to the \"record only the printed RECORD\" rule",
+        "`next`/receipt state is authoritative",
+        "Clean up the worktree and branch on both paths, after land and archive",
+        "on the quiet archive path too, before stopping",
+        "Never wait for `deployed`/`done`",
+        "Only the legacy HQ close waits for `done`",
+        "Store-close is NOT automated",
+        "Never claim zero leftovers while a `## Finishes` item is still open",
+        "half-hour build-health auto-repair closes archived+verified HQ rows",
+        "Report leftovers precisely: worktree/branch gone ✓; legacy HQ close and `## Finishes` store-close pending when the quiet path stopped before the deploy fact settled",
         "Do not hand-write the archive commit or run `git mv`",
         "never pre-write `Status:`",
         "mechanical `Status:`",

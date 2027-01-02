@@ -43,8 +43,10 @@ Ownership split (do not recreate the old split):
   `done` metadata (`Summary:`, `User impact:`, `Origin:`), the land actor/exit-21/`--base`
   recovery, `content-identity-changed` re-verify, the derived deploy-fact rule (below), the
   normal `landed → deployed → archived` order with the quiet archive path open (after the write-up
-  gate while `deployed` is unmet), store-close, `record archived`, and the abandon
-  `--reason --cleanup` engine-archive contract.
+  gate while `deployed` is unmet), store-close (NOT automated — `## Finishes` items stay pending
+  until a session runs `scripts/nastv-store-close.sh done-gate --plan <name>`), `record archived`,
+  cleanup on both paths before stopping (worktree/branch removed after land+archive, never gated
+  on done), and the abandon `--reason --cleanup` engine-archive contract.
 - The receipt-driven `verify` prompts carry the report-evidence link: the `feature_writeup_record`
   instruction passes this plan's `planId` and a short `howToView` operator line (how to see the
   delivered behavior), so the write-up links to the plan's Evidence tab and daily digest. The
@@ -77,9 +79,15 @@ Ownership split (do not recreate the old split):
   in Agent HQ", local-only main commits, a false `deployed` receipt or a done claim before the
   deploy fact, the old "`next` names `deployed` and reports whether the ledger already has the
   fact" wording, the watcher-records-archive claim, `/plan implemented` as a separate transition,
-  or hook instructions. The quiet archive path is legitimate: `record archived` after the
-  write-up gate while `deployed` is unmet shows `archived-incomplete (not done)` until the later
-  deploy fact derives `done`.
+  or hook instructions. The quiet archive path is legitimate: `record archived` while `next` names
+  `deployed` is the single authorized exception to the "record only the printed RECORD" rule; the
+  plan shows `archived-incomplete (not done)` until the later deploy fact derives `done`, and
+  `next`/receipt state is authoritative over the archived file header. Worktree/branch cleanup
+  runs on both paths after land+archive before the session stops; only the legacy HQ close waits
+  for done (half-hour build-health auto-repair or a resumed session once the deploy fact
+  settles). Store-close is NOT automated: `## Finishes` items stay pending until a session runs
+  `scripts/nastv-store-close.sh done-gate --plan <name>`; never claim zero leftovers while a
+  `## Finishes` item is still open.
 
 ## The workflow pack (WorkflowCommands/)
 
@@ -124,9 +132,15 @@ reported as warnings and the run exits `2` (installer/sync partial), or `1` for 
   `record archived` (engine moves the plan; no manual `git mv`, never a pre-written `Status:`).
   The normal order stays `landed → deployed → archived`; the quiet archive path is open — a
   session stopping after land before the deploy fact settles may `record archived` after the
-  write-up gate while `deployed` is unmet. `next` then shows `archived-incomplete (not done)`
-  (archived awaiting deploy) with `NEXT GATE: deployed`; a later green/undeployable-by-design
-  fact derives `done` with no session. Never fake `deployed` or claim done before the fact; a
+  write-up gate while `deployed` is unmet (the single authorized exception to the printed-RECORD
+  rule). `next` then shows `archived-incomplete (not done)` with `NEXT GATE: deployed` and is
+  authoritative over the archived file header; a later green/undeployable-by-design fact derives
+  `done` with no session. The session removes the worktree and branch after land+archive before
+  stopping on both paths; only the legacy HQ close waits for done (half-hour build-health
+  auto-repair or a resumed session once the deploy fact settles). Store-close is NOT automated:
+  `## Finishes` items stay pending until a session runs
+  `scripts/nastv-store-close.sh done-gate --plan <name>`; never claim zero leftovers while a
+  `## Finishes` item is still open. Never fake `deployed` or claim done before the fact; a
   red/partial fact is a visible wait/incident.
 - Legacy hub MCP calls are never the transition or evidence; where a repo's plan workflow includes
   a labelled legacy board refresh, the prompt points to it after the receipt.

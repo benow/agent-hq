@@ -31,11 +31,14 @@ This command does the done work and records the done chain: `landed` (auto-recor
 actor), `deployed`, and `archived`. Typing `/plan:done` records nothing; the receipt does.
 
 The verify gate's far side: this runs only after verification passed. A plan may land as complete,
-or complete with acknowledged deferrals — never as a silent partial. It leaves zero leftovers:
-worktree gone, branch gone, code on main and pushed, plan archived in `docs/plans/done/`. Two
-things this command must never do: re-litigate defects verify repaired (those are finished
-evidence), or stop short of the merge and push. Read and execute the repository's `/plan:done`
-workflow (normally `.zcode/commands/plan/done.md`) for the full steps.
+or complete with acknowledged deferrals — never as a silent partial. On both the normal and quiet
+paths the worktree and branch are removed after land+archive, before the session stops: worktree
+gone, branch gone, code on main and pushed, plan archived in `docs/plans/done/`. On the quiet path
+the legacy HQ close and `## Finishes` store-close may still be pending; never claim zero leftovers
+while a `## Finishes` item is still open. Two things this command must never do: re-litigate
+defects verify repaired (those are finished evidence), or stop short of the merge and push. Read
+and execute the repository's `/plan:done` workflow (normally `.zcode/commands/plan/done.md`) for
+the full steps.
 
 ## 1. Feature write-up send gate
 
@@ -97,20 +100,27 @@ fact is a visible wait/incident, never faked — fix and redeploy. A red or queu
 
 **Quiet archive path.** A session that must stop after land before the deploy fact settles may,
 once the write-up gate is satisfied, run `record archived <plan>` while `deployed` is unmet (the
-engine allows it). `next` then shows `archived-incomplete (not done)` — archived awaiting deploy —
-with `NEXT GATE: deployed`; a later green/undeployable-by-design fact derives `done` with no
-session. Never fake `deployed` or claim done before the fact; a red/partial fact leaves the
-quiet-archived plan a visible wait/incident to resolve.
+engine allows it). Recording `archived` while `next` names `deployed` is the single authorized
+exception to the "record only the printed RECORD" rule; every other receipt follows the printed
+`RECORD:`. `next` then shows `archived-incomplete (not done)` — archived awaiting deploy — with
+`NEXT GATE: deployed`; `next`/receipt state is authoritative — the archived file header does not
+make it done. A later green/undeployable-by-design fact derives `done` with no session. Before
+stopping, clean up the worktree and branch (§6) — never wait for `deployed`/`done`. Never fake
+`deployed` or claim done before the fact; a red/partial fact leaves the quiet-archived plan a
+visible wait/incident to resolve.
 
 ## 5. Store-close and archive
 
 On the normal path, run the repository's store-close done gate (NASTV:
-`scripts/nastv-store-close.sh done-gate`), then record the archive via `next` and the printed
-`RECORD:` — normally `record archived <plan>`. On the quiet archive path, archive after the
-write-up gate and leave store-close for when the deploy fact settles. This is the archive actor:
-the engine moves the plan to `docs/plans/done/<Plan-Id>.md`, sets the mechanical `Status:`, and
-lands the receipt. Do not hand-write the archive commit or run `git mv`; never pre-write `Status:`.
-The legacy file watcher's archive/done adoption is board bookkeeping, never a substitute for this
+`scripts/nastv-store-close.sh done-gate --plan <name>`), then record the archive via `next` and the
+printed `RECORD:` — normally `record archived <plan>`. On the quiet archive path, archive after the
+write-up gate and stop without waiting for store-close. Store-close is NOT automated: `## Finishes`
+findings, problems, and features stay pending until a session runs
+`scripts/nastv-store-close.sh done-gate --plan <name>`, even after the deploy fact derives `done`.
+Never claim zero leftovers while a `## Finishes` item is still open. This is the archive actor: the
+engine moves the plan to `docs/plans/done/<Plan-Id>.md`, sets the mechanical `Status:`, and lands
+the receipt. Do not hand-write the archive commit or run `git mv`; never pre-write `Status:`. The
+legacy file watcher's archive/done adoption is board bookkeeping, never a substitute for this
 receipt. The normal order stays `landed → deployed → archived`. Do not record a false `deployed`
 receipt, and never claim done before the deploy fact.
 
@@ -121,18 +131,32 @@ receipt exactly as that workflow describes. It is board bookkeeping for the Agen
 never the transition and never evidence; a hub error does not undo the receipt. Do not add
 hub-only transitions.
 
-## 6. Legacy HQ close and cleanup
+## 6. Cleanup
+
+**Clean up the worktree and branch on both paths, after land and archive** — on the quiet archive
+path too, before stopping. The code is on main and the branch is merged; use the repository's
+cleanup verb (NASTV: `scripts/nastv-workspace.sh remove <name>`) and confirm the worktree and
+branch are gone. Never wait for `deployed`/`done` or the legacy HQ close to clean up.
+
+## 7. Legacy HQ close
 
 Only after the receipt chain is done (and the deploy fact has settled — a quiet-archived plan is
 not done until then), close the legacy Agent HQ board as the repository's done workflow describes
 (NASTV: `scripts/nastv-hq-close.sh close`, re-read and fail loudly if the board is not `done`). It
-is transitional bookkeeping, never the transition; never close it at a quiet stop or before
-land/deploy/archive (a later green/undeployable-by-design fact derives `done` with no session).
-Then remove the worktree and branch; confirm the leftovers are gone.
+is transitional bookkeeping, never the transition; do not close it at a quiet stop or before
+land/deploy/archive. Only the legacy HQ close waits for `done`. On the quiet path the later
+green/undeployable-by-design fact derives `done` with no session; the half-hour build-health
+auto-repair closes archived+verified HQ rows once the deploy has settled (or a resumed
+`/plan:done` closes it).
 
-## 7. Report
+## 8. Report
 
-One block: completion outcome (complete / with N acknowledged deferrals, one line each) · commits
-landed and push sha · deploy run and probe · receipt chain from `next` (landed, deployed, archived,
-or the real next state) · plan archived at `docs/plans/done/<Plan-Id>.md` · leftover check: worktree
-gone ✓ branch gone ✓ · legacy board closed ✓ · store-close done gate ✓.
+Report leftovers precisely: worktree/branch gone ✓; legacy HQ close and `## Finishes` store-close
+pending when the quiet path stopped before the deploy fact settled. Never claim zero leftovers
+while a `## Finishes` item is still open. One block: completion outcome (complete / with N
+acknowledged deferrals, one line each) · commits landed and push sha · deploy run and probe ·
+receipt chain from `next` (landed, deployed, archived, or the real next state) · plan archived at
+`docs/plans/done/<Plan-Id>.md` · leftover check: worktree gone ✓ branch gone ✓ · legacy HQ close:
+done ✓ or pending at a quiet stop (half-hour build-health auto-repair or a resumed session once
+the deploy fact settles) · store-close done gate: passed ✓ or pending for `## Finishes` items (not
+automated — run `scripts/nastv-store-close.sh done-gate --plan <name>`).

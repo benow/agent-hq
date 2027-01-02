@@ -69,9 +69,16 @@ Record-only aliases and no-receipt prompts:
   `Status:`; no manual `git mv`, no watcher substitute). The normal order stays `landed → deployed
   → archived`; the quiet archive path is open — a session stopping after land before the deploy
   fact settles may `record archived` after the write-up gate while `deployed` is unmet. `next`
-  then shows `archived-incomplete (not done)` (archived awaiting deploy); a later
-  green/undeployable-by-design fact derives `done` with no session. Never fake `deployed` or
-  claim done before the fact; a red/partial fact is a visible wait/incident. On the legacy Agent HQ
+  then shows `archived-incomplete (not done)` (archived awaiting deploy), and `next`/receipt state
+  is authoritative — the archived file header does not make it done; a later
+  green/undeployable-by-design fact derives `done` with no session. On the quiet path the session
+  removes the worktree and branch after land+archive before stopping (never wait for done). The
+  legacy HQ close is then performed by the half-hour build-health auto-repair (or a resumed
+  session) once the deploy fact has settled. `## Finishes` store-close is NOT automated:
+  findings/problems/features stay pending until a session runs
+  `scripts/nastv-store-close.sh done-gate --plan <name>`, and no one may claim zero leftovers
+  while a `## Finishes` item is still open. Never fake `deployed` or claim done before the
+  fact; a red/partial fact is a visible wait/incident. On the legacy Agent HQ
   board, the done
   gate still needs `User impact:`/`Origin:`, and facts recorded after a done transition are the
   flagged backfill exception — but that hub transition is never the receipt.
