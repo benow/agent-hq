@@ -38,34 +38,28 @@ bare `--repair` is refused.
 
 ## Feature write-up send gate
 
-Capture/record the feature write-up on the proving UAT/implement-hub surface — never capture on
-live NASTV, production, or the TV. Hold the lease until the send or named skip; do not run
-`nastv-uat.sh down` before the send. Write a title plus 2–6 user-perspective sentences (max 800
-characters) and a demo video of the proved surface. Record the write-up and upload the video per
-the repository's documented write-up tools, then publish and use the `link` it returns. Mail is
-optional and is not the send; do not invent a new publisher.
+The `/plan pass` alias uses the same write-up send gate as `/plan verify`: capture/record on the
+proving UAT/implement-hub surface — never on live NASTV, production, or the TV — hold the lease
+until the send or named skip, write a title plus 2–6 user-perspective sentences (max 800
+characters) and a demo video, and record the write-up via `feature_writeup_record` with this
+plan's `planId` and a short `howToView` operator line (how to see the delivered behavior) so it
+links to the plan's Evidence tab and daily report. Publish and use the returned `link`; mail is optional and is not the send.
+Do not invent a new publisher. Do not print a hub token.
 
-Append exactly `FEATURE_WRITEUP: published id=<uuid> link=<url>`, then send Andy that generated
-`/summary` URL unsolicited, then append `FEATURE_WRITEUP: sent link=<url>`. The sent token means
-the URL appears in the message Andy reads for this session, in this same session; a Project worker
-puts the URL in the coordinator message and the coordinator must put it in the user-facing Project
-reply in the same turn. "On request" and prose without the sent token are not the send.
-
-A named skip is allowed only for one of: `not-user-visible`; `tools-missing` — only for a feature
-verified before the HQ write-up tools existed, so a current verify must not use it; or
-`capture-unreachable` — after one logged retry of the capture surface. Log the named skip, tell
-Andy, then append `FEATURE_WRITEUP: sent skip reason=<same>`.
-
-Refuse `verified` while the Status Log has neither `FEATURE_WRITEUP: sent link=` nor
-`FEATURE_WRITEUP: sent skip reason=`. Capture or publication alone is not the pass. Do not print
-a hub token.
+Append `FEATURE_WRITEUP: published id=<uuid> link=<url>`, send Andy the generated `/summary` URL
+unsolicited (a Project worker's coordinator message is not the send unless the coordinator puts
+the URL in the user-facing Project reply in the same turn), then append
+`FEATURE_WRITEUP: sent link=<url>`. A named skip is allowed only for `not-user-visible`;
+`tools-missing` (only for a feature verified before the HQ write-up tools existed); or
+`capture-unreachable` (after one logged retry of the capture surface): append
+`FEATURE_WRITEUP: skip reason=<same>`, tell Andy, then append
+`FEATURE_WRITEUP: sent skip reason=<same>`.
 
 Refuse the receipt when the Status Log has neither `FEATURE_WRITEUP: sent link=` nor
 `FEATURE_WRITEUP: sent skip reason=`. Wait until Andy has been sent the generated `/summary` URL
 unsolicited, or a named skip (`not-user-visible`, `tools-missing`, or `capture-unreachable`) was
-logged and Andy was told. A Project worker's coordinator message is not the send unless the
-coordinator puts the URL in the user-facing Project reply in the same turn. There is no
-`verifiedBy`/`verifiedAt` hub-MCP path — the receipt is the evidence.
+logged and Andy was told. There is no `verifiedBy`/`verifiedAt` hub-MCP path — the receipt is the
+evidence.
 
 ## Legacy board refresh (Phase 2; removed when the projection lands)
 

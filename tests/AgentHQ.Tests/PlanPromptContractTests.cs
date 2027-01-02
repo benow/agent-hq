@@ -183,7 +183,7 @@ public class PlanPromptContractTests
                 $"{name}: contains a hub MCP transition call");
             // verifiedBy/verifiedAt may only appear as an explicit negation (pass.md).
             if (content.Contains("verifiedBy", StringComparison.OrdinalIgnoreCase))
-                Assert.Contains("no\n`verifiedBy`/`verifiedAt` hub-MCP path", content);
+                Assert.Contains("no `verifiedBy`/`verifiedAt` hub-MCP path", Collapse(content));
         }
     }
 
@@ -226,17 +226,19 @@ public class PlanPromptContractTests
                 "**not** `--criterion`",
                 "record verified <plan> --criterion \"<criterion → test>\" --mutation \"<mutation-check result>\" --verifier \"<verifier>\" --verdict pass --writeup \"sent: <write-up link>\" --sod \"different-actor\" --implemented-by \"<implementer>\"",
                 "--writeup \"skip: <reason>\"", "--repair \"<what was repaired>\"",
-                "bare `--repair` is refused", "FEATURE_WRITEUP: sent link=",
+                "bare `--repair` is refused", "feature_writeup_record", "planId", "howToView",
+                "FEATURE_WRITEUP: skip reason=", "FEATURE_WRITEUP: sent link=",
                 "FEATURE_WRITEUP: sent skip reason=", "not-user-visible", "tools-missing",
                 "capture-unreachable", "coordinator", "No hub-only `fixing` transition",
                 "different-actor", "same-actor"
             },
             ["pass.md"] = new[]
             {
-                "record-only state alias", "record verified <plan>", "FEATURE_WRITEUP: sent link=",
-                "FEATURE_WRITEUP: sent skip reason=", "not-user-visible", "tools-missing",
-                "capture-unreachable", "coordinator", "`verifiedBy`/`verifiedAt` hub-MCP path",
-                "Do not print a hub token."
+                "record-only state alias", "record verified <plan>", "feature_writeup_record",
+                "planId", "howToView", "FEATURE_WRITEUP: skip reason=",
+                "FEATURE_WRITEUP: sent link=", "FEATURE_WRITEUP: sent skip reason=",
+                "not-user-visible", "tools-missing", "capture-unreachable", "coordinator",
+                "`verifiedBy`/`verifiedAt` hub-MCP path", "Do not print a hub token."
             },
             ["fail.md"] = new[]
             {
@@ -305,7 +307,8 @@ public class PlanPromptContractTests
                 "**not** `--criterion`",
                 "record verified <plan> --criterion \"<criterion → test>\" --mutation \"<mutation-check result>\" --verifier \"<verifier>\" --verdict pass --writeup \"sent: <write-up link>\" --sod \"different-actor\" --implemented-by \"<implementer>\"",
                 "--writeup \"skip: <reason>\"", "--repair \"<what was repaired>\"",
-                "bare `--repair` is refused", "FEATURE_WRITEUP: sent link=",
+                "bare `--repair` is refused", "feature_writeup_record", "planId", "howToView",
+                "FEATURE_WRITEUP: skip reason=", "FEATURE_WRITEUP: sent link=",
                 "FEATURE_WRITEUP: sent skip reason=", "not-user-visible", "tools-missing",
                 "capture-unreachable", "coordinator", "No hub-only `fixing` transition",
                 "different-actor", "same-actor", "mutation-check"
@@ -345,10 +348,51 @@ public class PlanPromptContractTests
         }
     }
 
+    [Fact]
+    public void DoneTemplates_StateDerivedDeployFactsAndManualGreenOnly()
+    {
+        foreach (var path in new[]
+                 {
+                     Path.Combine(CommandsDir, "done.md"),
+                     Path.Combine(WorkflowsDir, "done.md")
+                 })
+        {
+            var name = Path.GetFileName(path);
+            var content = Collapse(File.ReadAllText(path));
+
+            // Affirmative contract: the ledger owns the deploy result; manual deployed is green-only.
+            Require(name, content,
+                "docs/plans/.state/_deploy-facts.jsonl",
+                "green/undeployable-by-design/red/partial",
+                "land actor records no-run",
+                "The gate reads that derived fact",
+                "never hand-assert `--result undeployable-by-design` or `--result no-run`",
+                "the engine refuses both as manual results",
+                "Manual `record deployed` is a green fallback only",
+                "with a real run and live probe",
+                "red or partial fact is a visible wait/incident, never faked");
+
+            // Any manual --result for a fact-derived result outside the explicit refusal is the
+            // old bug: the engine refuses those inputs.
+            var withoutRefusal = content.Replace(
+                "never hand-assert `--result undeployable-by-design` or `--result no-run`", "");
+            Assert.DoesNotContain("--result undeployable-by-design", withoutRefusal);
+            Assert.DoesNotContain("--result no-run", withoutRefusal);
+
+            Forbid(name, content,
+                "use `--result undeployable-by-design`",
+                "use `--result no-run`",
+                "only per the real classification",
+                "`undeployable-by-design`/`no-run` are the real classifications");
+        }
+    }
+
     private static string[] DoneRequired() => new[]
     {
         "automatically records the `landed` receipt",
-        "call `record landed` as the normal path",
+        // Negated forms: a bare "call record landed" / "run git mv" would also match the
+        // sentence that forbids it, so flipping "Do not" to "Do" must fail these pins.
+        "not call `record landed` as the normal path",
         "`LAND: plan-receipt=FAILED` / exit 21",
         "record-landed ... --base ...",
         "bash scripts/nastv-land.sh",
@@ -358,17 +402,25 @@ public class PlanPromptContractTests
         "Manual fallback only",
         "record landed <plan> --classification deployable",
         "record landed <plan> --classification docs-only",
+        // Deploy facts are derived from the committed ledger; manual deployed is green-only.
+        "docs/plans/.state/_deploy-facts.jsonl",
+        "green/undeployable-by-design/red/partial",
+        "land actor records no-run",
+        "The gate reads that derived fact",
+        "never hand-assert `--result undeployable-by-design` or `--result no-run`",
+        "the engine refuses both as manual results",
+        "Manual `record deployed` is a green fallback only",
         "record deployed <plan> --result green --run \"<run id>\" --probe \"<live probe result>\"",
-        "undeployable-by-design",
-        "no-run",
+        "real run and live probe",
+        "red or partial fact is a visible wait/incident, never faked",
         "record archived <plan>",
         "scripts/nastv-store-close.sh done-gate",
         "scripts/nastv-hq-close.sh close",
         "do not archive before deploy",
-        "run `git mv`",
-        "hand-write the archive",
+        "Do not hand-write the archive commit or run `git mv`",
         "never pre-write `Status:`",
         "mechanical `Status:`",
+        "FEATURE_WRITEUP: skip reason=",
         "FEATURE_WRITEUP: sent link=",
         "FEATURE_WRITEUP: sent skip reason=",
         "coordinator",
@@ -385,7 +437,7 @@ public class PlanPromptContractTests
         "record abandoned <plan> --reason \"<why>\" --cleanup \"<worktree/branch cleanup fact>\"",
         "Status: Abandoned",
         "engine archives",
-        "run `git mv`",
+        "Do not run `git mv`",
         "never pre-write `Status:`",
         "no hub-only abandoned",
         "legacy unbaselined",

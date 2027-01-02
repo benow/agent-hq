@@ -38,14 +38,23 @@ Ownership split (do not recreate the old split):
   `verifiedAt` facts) as the transition or evidence.** The receipt is the transition; the legacy
   board refresh is optional, labelled, and subordinate.
 - Preserve the write-up send/skip gate content rules (`FEATURE_WRITEUP: sent link=` /
-  `sent skip reason=`, named skips, capture surface, no hub token, coordinator caveat) in
-  `verify`, `pass`, and `done`. Keep the `done` metadata (`Summary:`, `User impact:`, `Origin:`),
-  the land actor/exit-21/`--base` recovery, `content-identity-changed` re-verify, deployed
-  green/no-run/undeployable rules, store-close and `record archived` order, and the abandon
-  `--reason --cleanup` engine-archive contract.
-- The receipt-driven `verify` prompt omits the `planId`/`howToView` detail that the v5 source
-  carried: the NASTV repo pack (v4, authoritative) does not include it, and the two surfaces must
-  not diverge.
+  `sent skip reason=`, the intermediate `FEATURE_WRITEUP: skip reason=<reason>`, named skips,
+  capture surface, no hub token, coordinator caveat) in `verify`, `pass`, and `done`. Keep the
+  `done` metadata (`Summary:`, `User impact:`, `Origin:`), the land actor/exit-21/`--base`
+  recovery, `content-identity-changed` re-verify, the derived deploy-fact rule (below),
+  store-close and `record archived` order, and the abandon `--reason --cleanup` engine-archive
+  contract.
+- The receipt-driven `verify` prompts carry the report-evidence link: the `feature_writeup_record`
+  instruction passes this plan's `planId` and a short `howToView` operator line (how to see the
+  delivered behavior), so the write-up links to the plan's Evidence tab and daily digest. The
+  NASTV repo pack (v4, authoritative) carries the same instruction, and both surfaces keep the
+  same sent/skip tokens.
+- **Deploy facts are derived, not agent-asserted.** Green/undeployable-by-design/red/partial are
+  written by the deploy workflow actor and no-run by the land no-run actor into
+  `docs/plans/.state/_deploy-facts.jsonl`; the `deployed` gate reads that derived fact. Manual
+  `record deployed` is a **green fallback only** with a real `--run` and live `--probe`; never pass
+  `--result undeployable-by-design` or `--result no-run` manually (the engine refuses both). A
+  red/partial fact is a visible wait/incident, never faked.
 
 ## Command template format
 
@@ -102,7 +111,11 @@ reported as warnings and the run exits `2` (installer/sync partial), or `1` for 
 - Done evidence is the receipt chain: land auto-records `landed` (exit 21 prints the strict
   `record-landed ... --base ...` recovery + land re-run; `content-identity-changed` re-verifies;
   `no-receipts` is unbaselined; manual `record landed --classification` only for actor-less/legacy
-  land), `record deployed` (`--result`, `--run`/`--probe` for green), store-close, and
+  land), the derived deploy fact from the committed `docs/plans/.state/_deploy-facts.jsonl` ledger
+  (green/undeployable-by-design/red/partial from the deploy workflow actor; no-run from the land
+  no-run actor; manual `record deployed` is a green fallback only with `--result green`, real
+  `--run` and live `--probe`; never pass a manual `--result` for derived no-run or
+  undeployable-by-design; a red/partial fact is an incident, never faked), store-close, and
   `record archived` (engine moves the plan; no manual `git mv`, never a pre-written `Status:`).
   Do not archive before deploy until the deploy-fact actor is proven.
 - Legacy hub MCP calls are never the transition or evidence; where a repo's plan workflow includes

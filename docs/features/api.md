@@ -1,7 +1,8 @@
 # API reference
 
 JSON is camelCase; null fields are omitted. Requests arriving on **loopback are trusted** — no
-credentials (the ZCode hook keeps its no-token contract). The live hub container publishes
+credentials (the dormant legacy ZCode hook endpoint keeps its no-token contract; the installed hook
+entry is removed in v6). The live hub container publishes
 `:5317`; a host curl to `127.0.0.1:5317` arrives from the Docker bridge, so that published
 port is **not** loopback-trusted. Everything else — the LAN bind, the published port, the
 external MCP point — requires a **bearer token or session cookie on every route**: REST, SSE,

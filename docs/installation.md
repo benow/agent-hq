@@ -44,8 +44,9 @@ ss -ltn | grep 5317 || echo "free"
 ```
 
 To use a different port, export `AGENTHQ_PORT` **before every deploy and install** — the
-installed unit bakes the port in, and the hook URL written by the ZCode integration has to match
-it. A custom port is also part of the unit file, so changing it later means reinstalling.
+installed unit bakes the port in, so changing it later means reinstalling. The ZCode integration
+writes no hook URL, so its prompt pack needs no port (`install-zcode --port` is accepted for
+compatibility and has no effect).
 
 ### A2. Deploy and install
 
@@ -207,8 +208,9 @@ loginctl disable-linger "$USER"
 
 Hub stop (volumes kept): `scripts/agent-hq-deploy.sh container down`.
 
-To undo the worker-agent side, remove `~/.zcode/commands/plan/` and the `agent-hq`-tagged hook
-entry from `~/.zcode/settings.json` — see [The ZCode integration](features/zcode-integration.md#undoing-the-installation).
+To undo the worker-agent side, remove `~/.zcode/commands/plan/` and, if present, the `agent-hq`-tagged
+hook entry from `~/.zcode/settings.json`. A v6 install writes no hook; only a legacy install may
+still have one — see [The ZCode integration](features/zcode-integration.md#undoing-the-installation).
 
 ## Troubleshooting a first install
 

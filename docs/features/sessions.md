@@ -170,5 +170,5 @@ health semantics — while plans, the lifecycle and the event stream stay unchan
 - [Events](events.md) — `session.created` / `session.updated` and the activity feed
 - [MCP tools](mcp.md) — how the project-manager agent reads sessions
 - [API reference](api.md#sessions) — request and response shapes
-- [The ZCode integration](zcode-integration.md) — the hook that attributes `/plan` commands to
-  a session
+- [The ZCode integration](zcode-integration.md) — the receipt-led `/plan` prompts, and the
+  legacy hook feed they disable

@@ -66,9 +66,12 @@ verdict or missing evidence refuses.
 Capture/record the feature write-up on the proving UAT/implement-hub surface — never capture on
 live NASTV, production, or the TV. Hold the lease until the send or named skip; do not run
 `nastv-uat.sh down` before the send. Write a title plus 2–6 user-perspective sentences (max 800
-characters) and a demo video of the proved surface. Record the write-up and upload the video per
-the repository's documented write-up tools, then publish and use the `link` it returns. Mail is
-optional and is not the send; do not invent a new publisher.
+characters) and a demo video of the proved surface. Record it via `feature_writeup_record` with
+this plan's `planId` and a short `howToView` operator line — how to see the delivered behavior,
+≤ 400 chars — so it links to the plan's Evidence tab and daily report. Both fields are optional at
+the tool, but a plan verify supplies them. Upload the video per the repository's documented
+write-up tools, then publish and use the `link` it returns. Mail is optional and is not the send;
+do not invent a new publisher.
 
 Append exactly `FEATURE_WRITEUP: published id=<uuid> link=<url>`, then send Andy that generated
 `/summary` URL unsolicited, then append `FEATURE_WRITEUP: sent link=<url>`. The sent token means
@@ -78,8 +81,9 @@ reply in the same turn. "On request" and prose without the sent token are not th
 
 A named skip is allowed only for one of: `not-user-visible`; `tools-missing` — only for a feature
 verified before the HQ write-up tools existed, so a current verify must not use it; or
-`capture-unreachable` — after one logged retry of the capture surface. Log the named skip, tell
-Andy, then append `FEATURE_WRITEUP: sent skip reason=<same>`.
+`capture-unreachable` — after one logged retry of the capture surface. Log the named skip by
+appending `FEATURE_WRITEUP: skip reason=<same>`, tell Andy, then append
+`FEATURE_WRITEUP: sent skip reason=<same>`.
 
 Refuse `verified` while the Status Log has neither `FEATURE_WRITEUP: sent link=` nor
 `FEATURE_WRITEUP: sent skip reason=`. Capture or publication alone is not the pass. Do not print

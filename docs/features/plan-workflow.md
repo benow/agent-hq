@@ -47,7 +47,10 @@ Record-only aliases and no-receipt prompts:
   criterion→test map or mutation check, and a dishonest `--sod`/`--implemented-by` are refused. The
   write-up send gate (`FEATURE_WRITEUP: sent link=` / `sent skip reason=`) is a precondition of
   `verified`; the named skips are `not-user-visible`, `tools-missing` (only for a feature verified
-  before the write-up tools existed) and `capture-unreachable` (after one logged retry).
+  before the write-up tools existed) and `capture-unreachable` (after one logged retry). The
+  `feature_writeup_record` instruction passes the plan's `planId` and a short `howToView` operator
+  line, linking the write-up to the plan's Evidence tab and the daily report/digest.
+  The log records `FEATURE_WRITEUP: skip reason=<reason>` before the `sent skip reason=` token.
 - **Write-up gaps are legacy-board data.** On the legacy Agent HQ board, the Status Log's
   `FEATURE_WRITEUP:` tokens are still read at done time and exposed as `evidenceGaps`
   (`writeup-capture-unreachable` / `writeup-missing`). The receipt-led path keeps the same token
@@ -56,11 +59,15 @@ Record-only aliases and no-receipt prompts:
   (`User impact: No user impact — engineering only` for engineering-only work). The land actor
   automatically records `landed`; an exit-21/`plan-receipt=FAILED` result prints the strict
   `record-landed ... --base ...` recovery and the land re-run, while `content-identity-changed`
-  requires re-verification and `no-receipts` is an unbaselined plan. `record deployed` requires
-  `--result` (`green` needs a real `--run` and `--probe`; `undeployable-by-design`/`no-run` are the
-  real classifications) and `record archived` is the archive actor (the engine moves the plan and
-  sets the mechanical `Status:`; no manual `git mv`, no watcher substitute). **Do not archive
-  before deploy** until the deploy-fact actor is proven. On the legacy Agent HQ board, the done
+  requires re-verification and `no-receipts` is an unbaselined plan. **Deploy facts are derived,
+  not agent-asserted:** green/undeployable-by-design/red/partial are written by the deploy workflow
+  actor and no-run by the land no-run actor into `docs/plans/.state/_deploy-facts.jsonl`; the
+  `deployed` gate reads that derived fact (never pass `--result undeployable-by-design` or
+  `--result no-run` manually). Manual `record deployed` is a green fallback only, with a real
+  `--run` and live `--probe`; a red/partial fact is a visible wait/incident, never faked.
+  `record archived` is the archive actor (the engine moves the plan and sets the mechanical
+  `Status:`; no manual `git mv`, no watcher substitute). **Do not archive before deploy** until the
+  deploy-fact actor is proven. On the legacy Agent HQ board, the done
   gate still needs `User impact:`/`Origin:`, and facts recorded after a done transition are the
   flagged backfill exception — but that hub transition is never the receipt.
 - The template version marker is `<!-- agent-hq v6 -->` for both the state and workflow packs.

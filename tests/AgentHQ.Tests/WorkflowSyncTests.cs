@@ -118,6 +118,20 @@ public class WorkflowSyncTests : IDisposable
         Assert.False(File.Exists(Path.Combine(DestDir, "start.md")));
     }
 
+    [Fact]
+    public void RefusesRepoWhenForkMarkerHasLeadingWhitespace()
+    {
+        Directory.CreateDirectory(DestDir);
+        // Leading blank lines/spaces before the fork marker must still be recognized (TrimStart).
+        File.WriteAllText(Path.Combine(DestDir, "start.md"),
+            "\n  \n\t<!-- agent-hq-fork nastv v4 -->\n# authoritative fork pack\n");
+        var before = Snapshot();
+
+        Assert.Equal(1, WorkflowSync.Run(_repo, force: true));
+        Assert.Equal(before, Snapshot());
+        Assert.False(File.Exists(Path.Combine(DestDir, "review.md")));
+    }
+
     private string[] Snapshot() => Directory.GetFiles(DestDir, "*", SearchOption.AllDirectories)
         .OrderBy(p => p, StringComparer.Ordinal)
         .Select(p => $"{p}:{File.ReadAllText(p).GetHashCode().ToString()}")

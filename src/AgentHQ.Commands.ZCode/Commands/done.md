@@ -35,10 +35,10 @@ evidence, not debt to re-litigate.
 Refuse close unless the Status Log has `FEATURE_WRITEUP: sent link=` or
 `FEATURE_WRITEUP: sent skip reason=`. Missing send and missing named skip → stop. If the log shows
 `FEATURE_WRITEUP: published` without send, send that already generated `/summary` link
-unsolicited, append `FEATURE_WRITEUP: sent link=`, then continue. If the log shows a named skip
-(`not-user-visible`, `tools-missing`, or `capture-unreachable`) without
-`FEATURE_WRITEUP: sent skip reason=`, send Andy one line that no write-up was published and why,
-log the sent-skip token, then continue. Done does not invent a new publisher or recapture unless
+unsolicited, append `FEATURE_WRITEUP: sent link=`, then continue. If the log shows
+`FEATURE_WRITEUP: skip reason=` (`not-user-visible`, `tools-missing`, or `capture-unreachable`)
+without `FEATURE_WRITEUP: sent skip reason=`, send Andy one line that no write-up was published and
+why, append `FEATURE_WRITEUP: sent skip reason=<same>`, then continue. Done does not invent a new publisher or recapture unless
 the skip token is `capture-unreachable` and the surface is reachable again. A Project worker's
 coordinator message is not the send unless the coordinator puts the URL in the user-facing
 Project reply in the same turn. Do not print a hub token.
@@ -65,11 +65,17 @@ Project reply in the same turn. Do not print a hub token.
      `record landed <plan> --classification docs-only` forms are only for an actor-less/legacy
      land; `next` still prints them. They are not the strict content-identity gate and must not
      override an actor `FAILED`/skip result.
-3. Await the deploy and probe. `next` should name `deployed`. Record it via the printed `RECORD:`
-   — normally `record deployed <plan> --result green --run "<run id>" --probe "<live probe result>"`.
-   Green requires a real run and probe; use `--result undeployable-by-design` or `--result no-run`
-   only per the real classification. A red or queued deploy gets no `deployed` receipt; a quiet
-   stop leaves the plan active and `next` still names `deployed`.
+3. Await the deploy fact and probe. `next` names `deployed` and reports whether the committed
+   `docs/plans/.state/_deploy-facts.jsonl` ledger already has the fact: the deploy workflow actor
+   records green/undeployable-by-design/red/partial, and the land actor records no-run for
+   no-trigger pushes. The gate reads that derived fact — never hand-assert
+   `--result undeployable-by-design` or `--result no-run`; the engine refuses both as manual
+   results. Manual `record deployed` is a green fallback only: use the printed `RECORD:` — normally
+   `record deployed <plan> --result green --run "<run id>" --probe "<live probe result>"` — with a
+   real run and live probe. A missing run for deployable content means await it (or land/dispatch
+   a component-bearing change); a red or partial fact is a visible wait/incident, never faked —
+   fix and redeploy. A red or queued deploy gets no `deployed` receipt; a quiet stop leaves the
+   plan active and `next` still names `deployed`.
 4. Run the repository's store-close done gate (NASTV: `scripts/nastv-store-close.sh done-gate`).
 5. **Archive** with `record archived <plan>` via `next` and the printed `RECORD:`. This is the
    archive actor: the engine moves the plan to `docs/plans/done/<Plan-Id>.md`, sets the mechanical

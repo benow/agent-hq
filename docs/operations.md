@@ -474,7 +474,8 @@ hostname is outside this documentation's install path.
 ## Security and limits
 
 Agent HQ is built for a **single-user machine**: by default it binds only to `127.0.0.1`, where
-requests are trusted without credentials (the hook, local curl). Everything beyond loopback —
+requests are trusted without credentials (local curl, and the dormant legacy hook endpoint).
+Everything beyond loopback —
 once the bind is widened (`AGENTHQ_URL`) — requires a token on every route; there is no
 anonymous anything on non-loopback.
 
@@ -486,9 +487,9 @@ What that means, concretely:
 - It stores hashed passwords and token hashes only, and mirrors no message content into its own
   database — session transcripts are read from ZCode's index on demand. Logs can still contain
   plan slugs, session titles and rejected prompts (truncated).
-- The hook endpoint validates that `cwd` resolves under a registered repository, so it cannot
-  be used to move plans belonging to unknown paths through attribution; it is loopback-trusted
-  by the perimeter, and non-loopback hook calls need a `ci` credential.
+- The dormant legacy hook endpoint validates that `cwd` resolves under a registered repository,
+  so it cannot be used to move plans belonging to unknown paths through attribution; it is
+  loopback-trusted by the perimeter, and non-loopback hook calls need a `ci` credential.
 
 **Do not widen the bind without the identities above.** `AGENTHQ_URL` beyond loopback is a
 deliberate decision, not a configuration tweak — and the external MCP point additionally needs
@@ -512,7 +513,7 @@ the recorded edge decision.
 | `check` warns "running X but current → Y" | The running process is not the current release (crash restart of an older one, or a raced stop) | `restart`, then `check` again |
 | Service not restarted after deploy | The unit is installed for a different base directory (`BASE_DIR`) | Install from the checkout that owns the unit, or remove the unit and reinstall |
 | Health OK but no sessions | `providerSchema` not `ok` | See [Sessions](features/sessions.md#when-zcode-is-missing) |
-| `/plan` command did nothing | Hook rejected, or service/port mismatch | See [The ZCode integration](features/zcode-integration.md#diagnosing-i-ran-plan-and-nothing-happened) |
+| `/plan` command did nothing | By design, typing a prompt records nothing; the receipt engine (or the documented board path) records stage state, and the legacy hook feed is disabled | Run the repository's `next`/receipt command; see [The ZCode integration](features/zcode-integration.md#diagnosing-i-ran-plan-and-nothing-happened) |
 | Activity panel stale | Stream down; polling should be running | Check the top-bar `events` indicator; if `offline`, the service is not reachable |
 | Service dies at logout | Lingering is off | `loginctl enable-linger "$USER"` |
 | `dotnet test` aborts with no output right after a build | Known .NET 10 harness quirk | Re-run |
