@@ -419,8 +419,9 @@ The test harness occasionally aborts before running any test immediately after a
 ## Identities and authentication
 
 Since the auth part of distributed-agent-hq (2026-11-16), the perimeter is: **loopback trusted,
-everything else authenticated**. The ZCode hook keeps its no-token, `|| true` contract because it
-arrives on loopback. Non-loopback requests (LAN bind, external MCP point) need a bearer token or
+everything else authenticated**. The dormant legacy ZCode hook endpoint keeps its no-token,
+`|| true` contract because it arrives on loopback. Non-loopback requests (LAN bind, external MCP
+point) need a bearer token or
 session cookie on every route — REST, SSE, MCP and static UI alike. Endpoint reference:
 [API → Authentication](features/api.md#authentication).
 

@@ -60,8 +60,9 @@ public class PlanPromptContractTests
 
     private static void Forbid(string file, string content, params string[] needles)
     {
+        var collapsed = Collapse(content);
         foreach (var needle in needles)
-            Assert.False(content.Contains(needle, StringComparison.OrdinalIgnoreCase),
+            Assert.False(collapsed.Contains(needle, StringComparison.OrdinalIgnoreCase),
                 $"{file}: contains forbidden stale text: {needle}");
     }
 
@@ -206,7 +207,7 @@ public class PlanPromptContractTests
             ["sendback.md"] = new[]
             {
                 "No receipt stage", "`sendback` records nothing", "Do not record `reviewed`",
-                "re-review", "hub-only sendback transition"
+                "re-review", "no hub-only sendback transition"
             },
             ["implement.md"] = new[]
             {
@@ -257,7 +258,7 @@ public class PlanPromptContractTests
             {
                 "record unblocked <plan> --reason \"<what resolved the wait>\"",
                 "`--repair` only for a false hold or invalid link", "linked record",
-                "No auto-unblock on a deadline", "hub-only"
+                "No auto-unblock on a deadline", "no hub-only clear"
             },
             ["defer.md"] = new[]
             {
@@ -387,6 +388,42 @@ public class PlanPromptContractTests
         }
     }
 
+    [Fact]
+    public void DoneTemplates_OpenQuietArchivePathWithoutAFalseDoneClaim()
+    {
+        foreach (var path in new[]
+                 {
+                     Path.Combine(CommandsDir, "done.md"),
+                     Path.Combine(WorkflowsDir, "done.md")
+                 })
+        {
+            var name = Path.GetFileName(path);
+            var content = Collapse(File.ReadAllText(path));
+
+            Require(name, content,
+                "normal order stays `landed → deployed → archived`",
+                "Quiet archive path",
+                "`record archived <plan>` while `deployed` is unmet",
+                "archived-incomplete (not done)",
+                "derives `done` with no session",
+                "Do not record a false `deployed` receipt");
+
+            Forbid(name, content,
+                "do not archive before deploy",
+                "until the deploy-fact actor is proven",
+                "leaves the plan active and `next` still names `deployed`",
+                "next names `deployed` and reports whether");
+        }
+    }
+
+    [Fact]
+    public void Forbid_MatchesStalePhrasesSplitAcrossLineBreaks()
+    {
+        var ex = Assert.ThrowsAny<Exception>(() =>
+            Forbid("synthetic", "stale\nphrase", "stale phrase"));
+        Assert.Contains("forbidden stale text", ex.Message);
+    }
+
     private static string[] DoneRequired() => new[]
     {
         "automatically records the `landed` receipt",
@@ -416,7 +453,14 @@ public class PlanPromptContractTests
         "record archived <plan>",
         "scripts/nastv-store-close.sh done-gate",
         "scripts/nastv-hq-close.sh close",
-        "do not archive before deploy",
+        // Quiet archive path is open; the normal order and the false-done guard stay.
+        "normal order stays `landed → deployed → archived`",
+        "Quiet archive path",
+        "while `deployed` is unmet",
+        "archived-incomplete (not done)",
+        "derives `done` with no session",
+        "Do not record a false `deployed` receipt",
+        "never claim done before the deploy fact",
         "Do not hand-write the archive commit or run `git mv`",
         "never pre-write `Status:`",
         "mechanical `Status:`",

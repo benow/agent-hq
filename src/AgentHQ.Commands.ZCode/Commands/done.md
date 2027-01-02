@@ -43,7 +43,7 @@ the skip token is `capture-unreachable` and the surface is reachable again. A Pr
 coordinator message is not the send unless the coordinator puts the URL in the user-facing
 Project reply in the same turn. Do not print a hub token.
 
-### Normal order (until the deploy-fact actor (Phase 2b) is proven)
+### Normal order
 
 1. The write-up gate above is satisfied, and the plan header carries non-empty `Summary:`,
    `User impact:`, and `Origin:` (`User impact: No user impact — engineering only` when the work
@@ -51,7 +51,7 @@ Project reply in the same turn. Do not print a hub token.
 2. **Land** from the plan's workspace using the repository's land verb (NASTV:
    `scripts/nastv-land.sh`; otherwise the repository's documented land/push path). The land actor
    automatically records the `landed` receipt. Do not call `record landed` as the normal path.
-   Keep the workspace until after land; do not archive before deploy.
+   Keep the workspace until after land.
    - `LAND: plan-receipt=FAILED` / exit 21 means the code IS on main but the receipt was NOT
      recorded. Run the exact printed strict `record-landed ... --base ...` recovery (it carries
      `--branch`, `--head`, `--base`, and the real `--classification`), then the printed
@@ -65,32 +65,42 @@ Project reply in the same turn. Do not print a hub token.
      `record landed <plan> --classification docs-only` forms are only for an actor-less/legacy
      land; `next` still prints them. They are not the strict content-identity gate and must not
      override an actor `FAILED`/skip result.
-3. Await the deploy fact and probe. `next` names `deployed` and reports whether the committed
-   `docs/plans/.state/_deploy-facts.jsonl` ledger already has the fact: the deploy workflow actor
-   records green/undeployable-by-design/red/partial, and the land actor records no-run for
-   no-trigger pushes. The gate reads that derived fact — never hand-assert
-   `--result undeployable-by-design` or `--result no-run`; the engine refuses both as manual
-   results. Manual `record deployed` is a green fallback only: use the printed `RECORD:` — normally
-   `record deployed <plan> --result green --run "<run id>" --probe "<live probe result>"` — with a
-   real run and live probe. A missing run for deployable content means await it (or land/dispatch
-   a component-bearing change); a red or partial fact is a visible wait/incident, never faked —
-   fix and redeploy. A red or queued deploy gets no `deployed` receipt; a quiet stop leaves the
-   plan active and `next` still names `deployed`.
-4. Run the repository's store-close done gate (NASTV: `scripts/nastv-store-close.sh done-gate`).
-5. **Archive** with `record archived <plan>` via `next` and the printed `RECORD:`. This is the
-   archive actor: the engine moves the plan to `docs/plans/done/<Plan-Id>.md`, sets the mechanical
-   `Status:`, and lands the receipt. Do not hand-write the archive commit or run `git mv`; never
-   pre-write `Status:`. The legacy file watcher's archive/done adoption is board bookkeeping, never
-   a substitute for this receipt.
+3. Await the deploy fact and probe. The committed `docs/plans/.state/_deploy-facts.jsonl` ledger
+   is the source: while `next` names `deployed`, its `MISSING:`/`WORK:` lines explain the unmet or
+   red fact. The deploy workflow actor records green/undeployable-by-design/red/partial, and the
+   land actor records no-run for no-trigger pushes. The gate reads that derived fact — never
+   hand-assert `--result undeployable-by-design` or `--result no-run`; the engine refuses both as
+   manual results. Manual `record deployed` is a green fallback only: use the printed `RECORD:` —
+   normally `record deployed <plan> --result green --run "<run id>" --probe "<live probe result>"` —
+   with a real run and live probe. A missing run for deployable content means await it (or
+   land/dispatch a component-bearing change); a red or partial fact is a visible wait/incident,
+   never faked — fix and redeploy. A red or queued deploy gets no `deployed` receipt.
+   **Quiet archive path:** a session that must stop after land before the deploy fact settles may,
+   once the write-up gate above is satisfied, run `record archived <plan>` while `deployed` is
+   unmet (the engine allows it). `next` then shows `archived-incomplete (not done)` — archived
+   awaiting deploy — with `NEXT GATE: deployed`; a later green/undeployable-by-design fact derives
+   `done` with no session. Never fake `deployed` or claim done before the fact; a red/partial fact
+   leaves the quiet-archived plan a visible wait/incident to resolve.
+4. Run the repository's store-close done gate (NASTV: `scripts/nastv-store-close.sh done-gate`) on
+   the normal path after deploy; a quiet-archived session stops after the write-up gate, and
+   store-close and the legacy board close wait for the deploy fact.
+5. **Archive** with `record archived <plan>` via `next` and the printed `RECORD:` (normally after
+   the deploy fact and store-close; on the quiet archive path directly after the write-up gate).
+   This is the archive actor: the engine moves the plan to `docs/plans/done/<Plan-Id>.md`, sets the
+   mechanical `Status:`, and lands the receipt. Do not hand-write the archive commit or run
+   `git mv`; never pre-write `Status:`. The legacy file watcher's archive/done adoption is board
+   bookkeeping, never a substitute for this receipt.
 6. **Legacy board refresh (Phase 2; removed when the projection lands):** only after the receipt
-   chain is done, close the legacy Agent HQ board as the repository's done workflow describes
-   (NASTV: `scripts/nastv-hq-close.sh close`, re-read and fail loudly if the board is not `done`).
-   It is transitional bookkeeping, never the transition; do not close it before
-   land/deploy/archive.
+   chain is done (a quiet-archived plan is not done until the deploy fact derives `done`), close
+   the legacy Agent HQ board as the repository's done workflow describes (NASTV:
+   `scripts/nastv-hq-close.sh close`, re-read and fail loudly if the board is not `done`). It is
+   transitional bookkeeping, never the transition; do not close it at a quiet stop or before
+   land/deploy/archive. A quiet-archived plan's later green/undeployable-by-design fact derives
+   `done` with no session.
 7. Clean up the worktree and branch after land.
 
-Do not archive before deploy. A quiet stop leaves the plan active and `next` names `deployed` — do
-not record a false `deployed` receipt.
+The normal order stays `landed → deployed → archived`. Do not record a false `deployed` receipt,
+and never claim done before the deploy fact (a quiet archive shows `archived-incomplete`).
 
 ## Legacy board refresh (Phase 2; removed when the projection lands)
 

@@ -41,9 +41,10 @@ Ownership split (do not recreate the old split):
   `sent skip reason=`, the intermediate `FEATURE_WRITEUP: skip reason=<reason>`, named skips,
   capture surface, no hub token, coordinator caveat) in `verify`, `pass`, and `done`. Keep the
   `done` metadata (`Summary:`, `User impact:`, `Origin:`), the land actor/exit-21/`--base`
-  recovery, `content-identity-changed` re-verify, the derived deploy-fact rule (below),
-  store-close and `record archived` order, and the abandon `--reason --cleanup` engine-archive
-  contract.
+  recovery, `content-identity-changed` re-verify, the derived deploy-fact rule (below), the
+  normal `landed → deployed → archived` order with the quiet archive path open (after the write-up
+  gate while `deployed` is unmet), store-close, `record archived`, and the abandon
+  `--reason --cleanup` engine-archive contract.
 - The receipt-driven `verify` prompts carry the report-evidence link: the `feature_writeup_record`
   instruction passes this plan's `planId` and a short `howToView` operator line (how to see the
   delivered behavior), so the write-up links to the plan's Evidence tab and daily digest. The
@@ -73,8 +74,12 @@ Ownership split (do not recreate the old split):
 - Wording is behaviour here: the templates are where the receipt contract, evidence requirements,
   write-up send gate, separation of duties and no-self-verification rules actually get enforced.
   Do not reintroduce "typing already recorded", "hub is the single status authority", "Status lives
-  in Agent HQ", local-only main commits, archive-before-deploy, the watcher-records-archive claim,
-  `/plan implemented` as a separate transition, or hook instructions.
+  in Agent HQ", local-only main commits, a false `deployed` receipt or a done claim before the
+  deploy fact, the old "`next` names `deployed` and reports whether the ledger already has the
+  fact" wording, the watcher-records-archive claim, `/plan implemented` as a separate transition,
+  or hook instructions. The quiet archive path is legitimate: `record archived` after the
+  write-up gate while `deployed` is unmet shows `archived-incomplete (not done)` until the later
+  deploy fact derives `done`.
 
 ## The workflow pack (WorkflowCommands/)
 
@@ -117,7 +122,12 @@ reported as warnings and the run exits `2` (installer/sync partial), or `1` for 
   `--run` and live `--probe`; never pass a manual `--result` for derived no-run or
   undeployable-by-design; a red/partial fact is an incident, never faked), store-close, and
   `record archived` (engine moves the plan; no manual `git mv`, never a pre-written `Status:`).
-  Do not archive before deploy until the deploy-fact actor is proven.
+  The normal order stays `landed → deployed → archived`; the quiet archive path is open — a
+  session stopping after land before the deploy fact settles may `record archived` after the
+  write-up gate while `deployed` is unmet. `next` then shows `archived-incomplete (not done)`
+  (archived awaiting deploy) with `NEXT GATE: deployed`; a later green/undeployable-by-design
+  fact derives `done` with no session. Never fake `deployed` or claim done before the fact; a
+  red/partial fact is a visible wait/incident.
 - Legacy hub MCP calls are never the transition or evidence; where a repo's plan workflow includes
   a labelled legacy board refresh, the prompt points to it after the receipt.
 

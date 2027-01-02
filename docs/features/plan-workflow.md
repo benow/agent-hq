@@ -66,8 +66,13 @@ Record-only aliases and no-receipt prompts:
   `--result no-run` manually). Manual `record deployed` is a green fallback only, with a real
   `--run` and live `--probe`; a red/partial fact is a visible wait/incident, never faked.
   `record archived` is the archive actor (the engine moves the plan and sets the mechanical
-  `Status:`; no manual `git mv`, no watcher substitute). **Do not archive before deploy** until the
-  deploy-fact actor is proven. On the legacy Agent HQ board, the done
+  `Status:`; no manual `git mv`, no watcher substitute). The normal order stays `landed → deployed
+  → archived`; the quiet archive path is open — a session stopping after land before the deploy
+  fact settles may `record archived` after the write-up gate while `deployed` is unmet. `next`
+  then shows `archived-incomplete (not done)` (archived awaiting deploy); a later
+  green/undeployable-by-design fact derives `done` with no session. Never fake `deployed` or
+  claim done before the fact; a red/partial fact is a visible wait/incident. On the legacy Agent HQ
+  board, the done
   gate still needs `User impact:`/`Origin:`, and facts recorded after a done transition are the
   flagged backfill exception — but that hub transition is never the receipt.
 - The template version marker is `<!-- agent-hq v6 -->` for both the state and workflow packs.
