@@ -1,15 +1,99 @@
-<!-- agent-hq v5 -->
+<!-- agent-hq v6 -->
 ---
-description: Adversarially verify an implemented plan
+description: Verify the plan — repair evident defects, record evidence, deliver a verdict
 ---
-Adversarial verification, not re-implementation: $ARGUMENTS.
+Verify this implemented plan: $ARGUMENTS.
 
-Read the Verification Criteria, the Status Log evidence, and the lessons. Work through each criterion: run the tests and commands yourself; inspect the recorded commits' diffs. Run in a different session than the one that ran `/plan implemented`, or act as OpenClaw's judge.
+## Receipt contract
 
-**Gates before verdicts.** First enumerate every criterion that has no recorded evidence in the Status Log. If one is gated on a human action (a push, a credential, a decision the code cannot make), do not burn a fail cycle on it: ask the operator the one specific question that unblocks it, flag the plan blocked (`/plan block <file> <reason>`), and keep `verifying` until it is answered. Reserve `/plan fail` for what the implementation can actually fix — missing tests, false claims, unrecorded deviations.
+Run `scripts/nastv-plan-state.sh next <plan>` first. `NEXT GATE` is authoritative;
+follow its `WORK:` / `RECORD:` / `WAIT:` / `ALT:` / `ADMIN:` lines. Do not do work ahead
+of the gate and do not record a stage the gate did not name. Work first, then record with
+the printed `RECORD:` and real evidence. A missed receipt is recorded late from the printed
+command; receipts are idempotent — never hand-write `.state/<Plan-Id>.jsonl` and never
+fabricate evidence. When `WAIT:` is printed, resolve the linked record and run the printed
+`unblocked` or `reactivated`; never stage work or use an override while a wait is open.
+Never write a `Status:` line; the engine sets the mechanical `Status:` only when it archives
+the plan. The receipt ledger on main is the authority; Agent HQ remains the board until the
+Phase 3 projection. Any hub section is transitional and labelled “Legacy board refresh
+(Phase 2)”; it is never the transition. Typing this prompt records nothing; the receipt does.
 
-This command only enters verification; it never moves the plan out of `verifying` itself. When every criterion PASSes, do **not** record `/plan pass` at the criterion verdict alone. After criteria pass, this same session records the feature write-up and demo on the proving UAT slot or implement-hub, uploads the video with `POST /api/feature-writeups/{id}/video`, calls `feature_writeup_record` (passing this plan's `planId` and a `howToView` line so the completion evidence links from the drawer) then `feature_writeup_publish`, and **sends Andy the generated `/summary` link unsolicited**. A Project worker puts the URL in the coordinator message and requires the coordinator to put that URL in the user-facing Project reply in the same turn. A coordinator-only worker report is not the send. "On request" is not the send. Hold the proving lease until send or named skip. Do not run `scripts/nastv-uat.sh down` before that. Do not print a hub token. Do not capture on live NASTV, production, or the TV.
+If this repository has no `scripts/nastv-plan-state.sh`, the receipt path is unavailable:
+follow that repository's AGENTS.md and plan command docs and its documented board path; never
+write hub state directly.
 
-Allowed named skips, each logged: `not-user-visible`; `tools-missing` (only for a feature verified before those tools existed — they exist now, so a current verify must not use this skip); `capture-unreachable` after one logged retry. A skip still sends Andy one line that no write-up was published and why.
+## What this command owns
 
-Status Log tokens, exactly one path: `FEATURE_WRITEUP: published id=<uuid> link=<url>` then `FEATURE_WRITEUP: sent link=<url>`; or `FEATURE_WRITEUP: skip reason=<not-user-visible|tools-missing|capture-unreachable>` then `FEATURE_WRITEUP: sent skip reason=<same>`. `/plan pass` waits until Andy has been sent the generated `/summary` URL, or a named skip was logged and Andy was told. Pass `verifiedBy` / `verifiedAt` in the transition entering `verified` where known (`update_plan_status` with `status: "verified"` plus the facts, or `record_plan_outcome` with `status: "verified"` and the facts); the bare hook-fed `/plan pass` carries none. Then run `/plan pass <file>` or `/plan fail <file> <reason>`. The workflow `/plan:done` is a workflow prompt, not a state transition: HQ stays `verified` while the plan lands and is closed done with facts via `update_plan_status` / `record_plan_outcome` in the transition entering done.
+This prompt owns the verification chain: `verification-started`, `verify-failed`, and `verified`.
+Read and execute the repository's `/plan:verify` workflow (normally
+`.zcode/commands/plan/verify.md`). Verification is adversarial **and** corrective: run every check
+yourself, read the diffs, probe the live system, and when something is wrong and the fix is
+evident, repair it in this pass and re-prove it. Never bend the contract to the code: change code
+to match a recorded decision, never amend a decision to match the code. Run in a different session
+than the one that ran `/plan implement`; record the honest separation-of-duties fact
+(`--sod "different-actor"` or `--sod "same-actor"`; same-actor is flagged).
+
+### Start verification
+
+Run `next`, then record the start marker:
+`record verification-started <plan> --verifier "<verifier>"`. It binds the implemented head, opens
+the repair window, and is required before `verify-failed`.
+
+### Failures not repaired in pass
+
+For a §3.2 failure that you cannot or must not repair, run `next` and the printed `RECORD:`
+(normal form: `record verify-failed <plan> --failed "<failing criterion/test>" --verifier "<verifier>"`;
+`--failed` is repeatable, **not** `--criterion`; optional `--note "<punch list>"`). Classify each
+failure: foreseeable oversight → draft a lesson entry in `docs/plans/lessons.md`; genuinely novel →
+note only. Follow `next`: a same-head repair re-verifies in the repair window with `--repair`; a
+code change at a new head needs a new `implemented` first. No hub-only `fixing` transition.
+
+### Passing
+
+Only after every criterion PASSes, the criterion→test map exists, the mutation check has run, any
+repair is re-proven, and the write-up gate below is satisfied, run `next` and the printed
+`RECORD:`. The normal form is:
+
+`record verified <plan> --criterion "<criterion → test>" --mutation "<mutation-check result>" --verifier "<verifier>" --verdict pass --writeup "sent: <write-up link>" --sod "different-actor" --implemented-by "<implementer>"`
+
+Repeat `--criterion` for each criterion; use `--writeup "skip: <reason>"` for a named skip; use the
+real `--sod` (`different-actor` or `same-actor`); add `--repair "<what was repaired>"` when the
+head was repaired. A bare `--repair` is refused. The write-up evidence is required; a failing
+verdict or missing evidence refuses.
+
+## Feature write-up send gate (required before `verified`)
+
+Capture/record the feature write-up on the proving UAT/implement-hub surface — never capture on
+live NASTV, production, or the TV. Hold the lease until the send or named skip; do not run
+`nastv-uat.sh down` before the send. Write a title plus 2–6 user-perspective sentences (max 800
+characters) and a demo video of the proved surface. Record the write-up and upload the video per
+the repository's documented write-up tools, then publish and use the `link` it returns. Mail is
+optional and is not the send; do not invent a new publisher.
+
+Append exactly `FEATURE_WRITEUP: published id=<uuid> link=<url>`, then send Andy that generated
+`/summary` URL unsolicited, then append `FEATURE_WRITEUP: sent link=<url>`. The sent token means
+the URL appears in the message Andy reads for this session, in this same session; a Project worker
+puts the URL in the coordinator message and the coordinator must put it in the user-facing Project
+reply in the same turn. "On request" and prose without the sent token are not the send.
+
+A named skip is allowed only for one of: `not-user-visible`; `tools-missing` — only for a feature
+verified before the HQ write-up tools existed, so a current verify must not use it; or
+`capture-unreachable` — after one logged retry of the capture surface. Log the named skip, tell
+Andy, then append `FEATURE_WRITEUP: sent skip reason=<same>`.
+
+Refuse `verified` while the Status Log has neither `FEATURE_WRITEUP: sent link=` nor
+`FEATURE_WRITEUP: sent skip reason=`. Capture or publication alone is not the pass. Do not print
+a hub token.
+
+## Record aliases
+
+`/plan pass` and `/plan fail` are record-only aliases for the same `verified` / `verify-failed`
+gates, never separate transitions. Do not treat a hub `verified`/`fixing` write as the transition:
+the receipt is the evidence.
+
+## Legacy board refresh (Phase 2; removed when the projection lands)
+
+If the repository's plan workflow includes a labelled legacy board refresh, perform it after the
+receipt exactly as that workflow describes. It is board bookkeeping for the Agent HQ UI only —
+never the transition and never evidence; a hub error does not undo the receipt. Do not add
+hub-only transitions.

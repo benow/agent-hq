@@ -1,105 +1,84 @@
-<!-- agent-hq v5 -->
+<!-- agent-hq v6 -->
 ---
 name: plan:start
-description: Start a plan — draft it on main, create its namesake worktree, keep Agent HQ tracking it
+description: Start a plan — draft it on main, create its namesake worktree, record `started`
 argument-hint: <name> [title words...]
 ---
 
 # /plan:start — open a plan (worktree isolation)
 
-One identifier everywhere: the plan name is the worktree name, the branch
-`zcode/<name>`, and the plan file `docs/plans/<name>.md` (single file) or
-`docs/plans/<name>/00-OVERVIEW.md` (multi-file plan: the overview is the plan of
-record, parts are `01-…md`, `02-…md` beside it). THE PLAN LIVES ON
-MAIN (committed locally, pushed only at /plan:done) — it is the source of
-truth and the durable record even if the plan is later abandoned. CODE lives
-in the worktree. Never write the plan file inside the worktree.
+Start or adopt this plan: $ARGUMENTS.
 
-Agent HQ records the state; this command does the work. Typing
-`/plan:start <name>` already recorded `submitted → refining` for a registered
-plan. If Agent HQ did not record it (a brand-new plan is not registered yet —
-the hub shows a `hook.rejected` event), register it first (the hub UI, or your
-project manager via `submit_plan`), then run `/plan start docs/plans/<name>.md`
-to record it. The hub database — not any header line — is the single status
-authority: never write a `Status:` line into the plan file.
+## Receipt contract
 
-## 1. Parse `$ARGUMENTS`
-- Name-shaped first word (kebab-case: letters/digits/`.`/`_`/`-`): that is the
-  plan name; remaining words are the title. Otherwise slugify the whole input,
-  show it, let the user correct it. No input: ask — do not auto-generate.
+Run `scripts/nastv-plan-state.sh next <plan>` first. `NEXT GATE` is authoritative;
+follow its `WORK:` / `RECORD:` / `WAIT:` / `ALT:` / `ADMIN:` lines. Do not do work ahead
+of the gate and do not record a stage the gate did not name. Work first, then record with
+the printed `RECORD:` and real evidence. A missed receipt is recorded late from the printed
+command; receipts are idempotent — never hand-write `.state/<Plan-Id>.jsonl` and never
+fabricate evidence. When `WAIT:` is printed, resolve the linked record and run the printed
+`unblocked` or `reactivated`; never stage work or use an override while a wait is open.
+Never write a `Status:` line; the engine sets the mechanical `Status:` only when it archives
+the plan. The receipt ledger on main is the authority; Agent HQ remains the board until the
+Phase 3 projection. Any hub section is transitional and labelled “Legacy board refresh
+(Phase 2)”; it is never the transition. Typing this prompt records nothing; the receipt does.
 
-## 2. Pre-flight
-- Confirm `.zcode/worktree.json` sets `"autoSession": false`. If not, warn:
-  this flow edits and commits main's plan file, which an auto-session cannot
-  do (main checkout is read-only there). Continue only if the user accepts.
-- Call the git-worktrees `worktrees_list` tool. A worktree named `<name>` or
-  branch `zcode/<name>` with a `plan:` task already exists → offer to resume
-  it (/plan:review) instead.
-- `docs/plans/<name>.md`, `docs/plans/<name>/`, or `docs/plans/done/<name>.md`
-  exists on main → name collision; ask for a different name.
+If this repository has no `scripts/nastv-plan-state.sh`, the receipt path is unavailable:
+follow that repository's AGENTS.md and plan command docs and its documented board path; never
+write hub state directly.
 
-## 3. Draft the plan ON MAIN
-Single file at `<main-checkout>/docs/plans/<name>.md`, or — for a plan big
-enough to gate part-by-part — a directory `docs/plans/<name>/` whose
-`00-OVERVIEW.md` carries the decision, architecture, part index with gates,
-program criteria and Status Log, and whose part files (`01-…md` …) each carry
-Goal/Context/Decisions/Steps/Verification Criteria/Documentation/Status Log of
-their own. Either way, in the file(s):
-- Header block first: `Worktree: <name> · Branch: zcode/<name> · Started:
-  <date>` — mechanical facts only; status lives in Agent HQ.
-- In the same header block (before the first `## ` section), write the author
-  metadata Agent HQ parses deterministically into the plan record — no model
-  writes these, and empty means unstated:
-  - `Summary: <one sentence, ≤240 chars>`
-  - `User impact: <1–2 sentences, ≤400 chars>`
-  - `Origin: <provenance ≤240 chars>` (e.g. `QA finding F63.2`, `feature request #123`, `Andy request 2026-12-27`, `agent discovery`)
-  - optional `Depends on: <slug-or-id>, <slug-or-id>` (or a bullet list under `## Dependencies`)
-  - optional `Supersedes: <slug-or-id>` / `Superseded by: <slug-or-id>`
-  - optional `Waiting on: andy|agent|external`
-  The plan's Title is its first `# ` H1 (falling back to the plan name).
-- Then the standard sections: `## Goal`, `## Context`, `## Decision` (what we
-  have now, what this changes, what it is worth, the decision asked,
-  recommendation), `## Steps` (markdown checkboxes — they drive Agent HQ's
-  progress count), `## Dependencies`, `## Verification Criteria` (concrete
-  checks /plan:verify will audit), `## Documentation`, `## Status Log`.
-  Open questions listed explicitly. In a multi-file plan, checkboxes in every
-  part file count toward the overview plan's progress; a part file may later be
-  registered as its own plan when its gate opens, and then tracks itself.
-- Commit locally with an explicit pathspec — never push, never a bare commit:
-  `git -C <main> commit -m "plan: <name> — draft, <title>" -- docs/plans/<name>.md`
-  (or `-- docs/plans/<name>/` for a directory plan)
+This command does the start work and records the `started` receipt. Typing `/plan:start <name>`
+records nothing; the receipt does.
 
-## 4. Create the worktree
-Call the git-worktrees `worktrees_create` tool with `{name: "<name>"}` —
-nothing else: no `agentId`, no `sessionId`, no `task` on create (the plan is
-worked by THIS conversation; an agentId would lock the worktree). Default base
-unless the user asked otherwise. On `isError`: show the message, stop — never
-fall back to raw `git worktree` commands.
+## 1. Identify the plan
 
-## 5. Label it
-Call `worktrees_set_task` with `{name, task: "plan: <title>"}` — task only,
-no agentId. This label is the reverse-lookup registry for /plan:review,
-/plan:implement, /plan:verify, /plan:done and /plan:abandon.
+One identifier everywhere: the plan name is the worktree name, the branch `zcode/<name>`, and the
+plan file `docs/plans/<name>.md` (single-file; for a multi-file/directory plan follow the
+repository's documented plan shape). `$ARGUMENTS` begins with the name or path; the rest are title
+words.
 
-## 6. Keep Agent HQ in the loop
-If the plan is not registered yet, register it now so progress and state are
-tracked from the first draft. A drafted file (single or directory plan) is
-REGISTERED, not rewritten: hub UI, or `POST /plans` with
-`{"repo": "<repo>", "name": "<name>", "filePath": "docs/plans/<name>.md"}`
-(for a directory plan, the overview file's path) — the hub adopts the file
-as-is; `submit_plan` (markdown) is for plans that do not exist on disk yet.
-Re-registering the same path is a no-op. Discoveries that change the plan
-update MAIN's plan file with a local pathspec commit as they land.
+## 2. The plan lives on main
 
-## 7. Scope it with the user
-Walk the draft; record every decision in the plan file as it lands, each
-refinement its own local pathspec commit on main. If the worktree will need
-gitignored env files, mention `copyFiles` in `.zcode/worktree.json` (never
-copy secrets manually).
+Draft or adopt the plan ON MAIN through the repository's documented docs lane (NASTV: a docs-mode
+workspace, landed with `scripts/nastv-land.sh`; the shared checkout never commits). Never write the
+plan only inside the worktree or leave it unlanded. The header carries `Worktree:`, `Branch:`,
+`Started:`, and the report metadata `Summary:` (≤240 chars), `User impact:` (≤400 chars), `Origin:`
+(≤240 chars), plus `Depends on:` / `Supersedes:` / `Waiting on:` where known. The title is the
+first `# ` H1; Steps are checkboxes; Verification Criteria are concrete and testable. Adoption: a
+plan drafted elsewhere with no live labeled worktree is a handoff, not a name collision — adopt the
+file, stamp the header, and bind/reuse the foreign branch if it carries the plan.
 
-## 8. Report
-One block, one line each: plan file (main, copyable path) · worktree path ·
-branch · hub state · reminder: plan edits = local commits on main; code =
-commits on `zcode/<name>` ·
-`Next: /plan review docs/plans/<name>.md` ·
-`/plan abandon docs/plans/<name>.md` to give up.
+## 3. Workspace and branch
+
+Create or bind the namesake workspace/worktree on branch `zcode/<name>` and push the branch. Label
+the worktree task `plan: <title>` where the repository's worktree tooling supports it; do not lock
+it to another agent/task. Plan edits land on main; code lives on the worktree.
+
+## 4. Record `started`
+
+For a brand-new plan: land the plan doc first, then run `scripts/nastv-plan-state.sh next <plan>`
+and the printed `RECORD:` — normally `record started <plan>`. For an adoption or existing plan, run
+`next` first and follow it. A `next` lookup failure before a brand-new plan is landed is expected,
+not a gate failure. For a legacy or unbaselined plan, follow a printed `record baseline` action.
+Never record `started` for a plan that is not on main. If the plan is already `started` and the ask
+is refinement, no new receipt: refine the plan on main via the docs lane and follow `next` (usually
+`reviewed`).
+
+## Legacy board refresh (Phase 2; removed when the projection lands)
+
+If the repository's plan workflow includes a labelled legacy board refresh, perform it after the
+receipt exactly as that workflow describes. It is board bookkeeping for the Agent HQ UI only —
+never the transition and never evidence; a hub error does not undo the receipt. Do not add
+hub-only transitions.
+
+## 5. Scope with the user, then hand off
+
+Walk the draft; record every decision in the plan file as it lands through the docs lane. You are
+drafting and scoping, not implementing code. Hand off to `/plan review` in a different session.
+
+## 6. Report
+
+One block, one line each: plan file on main (copyable path) · workspace path · branch · receipt
+state from `next` (and the legacy board state if refreshed) · reminder: plan edits are landed on
+main through the docs lane, code commits live on `zcode/<name>` · `Next: /plan review
+docs/plans/<name>.md` · `/plan abandon docs/plans/<name>.md` to give up.

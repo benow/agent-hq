@@ -94,8 +94,10 @@ tools, and the orientation rhythm: [MCP tools](features/mcp.md). Addressed quest
 
 ## 6. Optional: the ZCode pack
 
-ZCode is the shipped session adapter. Without it, plans, the UI, REST, and MCP still work; you
-lose automatic `/plan` attribution and session digests from ZCode's index.
+ZCode is the shipped session adapter. Its integration installs the receipt-led `/plan` prompt pack
+and removes the legacy prompt-feed hook entry; typing a prompt records nothing, if the repository
+has the receipt engine the prompted agent records the receipt. Without the pack, plans, the UI,
+REST, and MCP still work.
 
 ```bash
 ./scripts/install-zcode-integration.sh --repo /path/to/your/project

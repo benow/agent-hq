@@ -1,93 +1,124 @@
 # AgentHQ.Commands.ZCode — feature knowledge
 
-The `/plan` command pack (`Commands/*.md`) and the installer (`Installer.cs`, `Runner.cs`) that puts
-it, and the hook, into a ZCode installation.
+The `/plan` command packs (`Commands/*.md` 14 user-scope prompts, `WorkflowCommands/*.md` 6
+project-scope workflow commands), the installer (`Installer.cs`, `Runner.cs`) that puts the prompt
+pack into a ZCode installation, and `WorkflowSync.cs` that syncs the generic workflow pack into a
+repository.
 
 Behaviour is documented in [docs/features/zcode-integration.md](../../docs/features/zcode-integration.md)
-and the command meanings in [docs/features/plan-lifecycle.md](../../docs/features/plan-lifecycle.md#the-plan-command-reference).
-This file records the format constraints.
+and the command contract in [docs/features/plan-workflow.md](../../docs/features/plan-workflow.md).
+This file records the format and ownership constraints.
 
-## Command templates
+## Receipt-led contract (v6)
+
+Every template is **receipt-led**. It carries the shared receipt preamble (in this exact wording,
+see any template): run `scripts/nastv-plan-state.sh next <plan>` first; `NEXT GATE` is
+authoritative; follow its `WORK:` / `RECORD:` / `WAIT:` / `ALT:` / `ADMIN:` lines; do not do work
+ahead of the gate or record a stage the gate did not name; work first, then record with the printed
+`RECORD:` and real evidence; a missed receipt is recorded late and receipts are idempotent — never
+hand-write `.state/<Plan-Id>.jsonl` or fabricate evidence; resolve `WAIT:` with the printed
+`unblocked`/`reactivated` and never stage work or use an override while a wait is open; never write
+a `Status:` line (the engine sets the mechanical field only when archiving); the receipt ledger on
+main is the authority and Agent HQ remains the board until the Phase 3 projection; any hub section
+is transitional and labelled "Legacy board refresh (Phase 2)"; typing the prompt records nothing.
+Every template also carries the explicit fallback: when the repository has no
+`scripts/nastv-plan-state.sh`, follow that repository's AGENTS.md and plan command docs and its
+documented board path; never write hub state directly.
+
+Ownership split (do not recreate the old split):
+
+- `start` owns `started`; `review` owns `reviewed`; `implement` owns `implementation-started`
+  (optional) and `implemented` — `/plan implemented` is a record/recovery **alias**, not a separate
+  stage; `verify` owns `verification-started`, `verify-failed` and `verified` — `/plan pass` and
+  `/plan fail` are record aliases; `sendback` has **no receipt**; `done` owns the done chain
+  (`landed` auto-recorded by the land actor, `deployed`, `archived`); `abandon` owns `abandoned`;
+  `block`/`unblock`/`defer`/`reactivate` own typed waits and resolvers.
+- **Never present a hub MCP write (`update_plan_status`, `record_plan_outcome`,
+  `set_plan_metadata`, `close_archived_plan`, `triage_plan`, `bulk_triage_plans`, `verifiedBy`/
+  `verifiedAt` facts) as the transition or evidence.** The receipt is the transition; the legacy
+  board refresh is optional, labelled, and subordinate.
+- Preserve the write-up send/skip gate content rules (`FEATURE_WRITEUP: sent link=` /
+  `sent skip reason=`, named skips, capture surface, no hub token, coordinator caveat) in
+  `verify`, `pass`, and `done`. Keep the `done` metadata (`Summary:`, `User impact:`, `Origin:`),
+  the land actor/exit-21/`--base` recovery, `content-identity-changed` re-verify, deployed
+  green/no-run/undeployable rules, store-close and `record archived` order, and the abandon
+  `--reason --cleanup` engine-archive contract.
+- The receipt-driven `verify` prompt omits the `planId`/`howToView` detail that the v5 source
+  carried: the NASTV repo pack (v4, authoritative) does not include it, and the two surfaces must
+  not diverge.
+
+## Command template format
 
 - One file per command, named `<subcommand>.md` — the filename is what ZCode turns into
-  `/plan <subcommand>`. An orphan file (a template with no state-machine entry) installs fine and
-  then always fails at ingest; a missing file means the command does not exist.
+  `/plan <subcommand>`.
 - **The first line must be the version marker** `<!-- agent-hq v<N> -->`. The installer uses it to
   decide what it may overwrite: a file whose first line lacks the marker is treated as user-edited
   and left alone. Do not put anything above it, and do not remove it.
 - Body: a `---` front-matter block with `description:`, then the prompt text. `$ARGUMENTS` receives
-  whatever the user typed after the command, which is how `<file>` (and the optional `<reason>`)
-  reaches Agent HQ — the hook posts the *expanded* prompt, and `PlanCommand.TryParse` reads the
-  first whitespace token as the file.
-- **The reason request must match `PlanCommand.TakesReason`** (`sendback`, `fail`, `block`,
-  `defer`, `abandon`). A template that asks for a reason under another command loses it silently.
-- **A template must not claim a transition it cannot cause.** `/plan verify` only enters
-  verification; `/plan pass` and `/plan fail` close it. `/plan implement` must explicitly tell the
-  agent to run `/plan implemented` afterwards. This split is what keeps the claims auditable.
-- Wording is behaviour here: the templates are where the evidence requirements (commits, test
-  results, lessons consulted, no self-verification) actually get enforced.
+  whatever the user typed after the command. For `Commands/*.md` (user scope) do **not** add
+  `name: plan:<verb>` — the file name is the subcommand and a colon name would create duplicates;
+  the `WorkflowCommands/*.md` pack carries `name: plan:<verb>` because it is project scope.
+- The reason request must match `PlanCommand.TakesReason` (legacy hub path: `sendback`, `fail`,
+  `block`, `defer`, `abandon`). In the receipt contract, reasons are the typed wait/abandon flags
+  documented in the prompt and in `docs/app/plan-stage-commands.md` (NASTV repo).
+- Wording is behaviour here: the templates are where the receipt contract, evidence requirements,
+  write-up send gate, separation of duties and no-self-verification rules actually get enforced.
+  Do not reintroduce "typing already recorded", "hub is the single status authority", "Status lives
+  in Agent HQ", local-only main commits, archive-before-deploy, the watcher-records-archive claim,
+  `/plan implemented` as a separate transition, or hook instructions.
 
 ## The workflow pack (WorkflowCommands/)
 
-The `/plan:*` workflow commands (six files, `name: plan:<verb>` frontmatter — the colon
-spelling comes from the project-scope `plan/` subdirectory) are mastered here in
-`WorkflowCommands/` and synced into target repositories with
-`AgentHQ.Api sync-workflow --repo <dir>` (`WorkflowSync.cs`). Same format constraints as the
-state pack: version marker first line, `$ARGUMENTS` after the command, exit `2` for a visible
-partial install. `--force` overwrites unmarked files — that is the documented cutover for a
-repository whose pack predates the marker (nastv's original `plan:abort` pack was cut over this
-way; `abort` became `abandon`).
+The six `/plan:*` workflow commands (project scope, `name: plan:<verb>` frontmatter) are mastered
+here in `WorkflowCommands/` and are generic receipt-aware guidance (not the full NASTV contract).
+They mirror the repo workflow at the receipt level: `next` first, work, printed `RECORD:`; they
+remove the old prompt-time hook claims and local-only main commit rules. Target repositories sync
+them with `AgentHQ.Api sync-workflow --repo <dir>` (`WorkflowSync.cs`). Same format constraints as
+the state pack: version marker first line, `$ARGUMENTS`, exit `2` for a visible partial install,
+`--force` overwrites an unmarked generic file.
 
-Workflow templates additionally must:
-
-- **Never write a `Status:` line into the plan file.** The hub is the single status authority;
-  the header block carries `Worktree:` / `Branch:` / `Started:` only.
-- **End with the state command that records the phase** (space form), and say which transition
-  typing the colon command already recorded at prompt time — both spellings parse to the same
-  transition (`PlanCommand` accepts `/plan:<verb>` and `/plan <verb>`), **except `/plan:done`**:
-  the colon form is a workflow prompt the hook ignores (`matched:false`, applies
-  `PlanCommand.Colon`), so HQ stays `verified` until the workflow closes done with a
-  facts-carrying call (`update_plan_status`/`record_plan_outcome` status `done` + facts), after
-  archive/merge/push. The space-form `/plan done` remains the explicit no-facts state command
-  (a later outcome is the flagged backfill).
-- **Register before state moves**: a brand-new plan must be registered (hub UI or
-  `submit_plan`) before `/plan start` can record it; the hook rejects unregistered plans
-  visibly (`hook.rejected`).
+**Repository-specific fork packs are authoritative and never overwritten.** A repo-specific pack
+marks its files on line one with `<!-- agent-hq-fork <repo> v<N> -->` (NASTV:
+`<!-- agent-hq-fork nastv v4 -->`). If any destination `.md` carries a fork marker,
+`WorkflowSync.Run` refuses the whole sync with exit `1`, writes nothing, and not even `--force`
+bypasses it. Never sync the generic Agent HQ templates over the NASTV pack. Do not treat the fork
+marker as a managed `<!-- agent-hq vN -->` marker; the fork guard is the structural protection.
 
 ## Versioning a change
 
-Bump `Installer.CommandVersion` **and** the markers in the changed templates together. Files that
-still have to be left alone because the user edited them are reported as warnings and the installer
-exits `2` (not an error — a deliberate, visible partial install).
+Bump `Installer.CommandVersion` **and** the markers in all 20 templates together (currently `6`).
+Files that are left alone because the user edited them (or because they are a fork pack) are
+reported as warnings and the run exits `2` (installer/sync partial), or `1` for the fork refusal.
 
-## Report evidence in the templates (v5)
+## Report evidence in the templates (v6)
 
-- Every `Commands/*.md` and `WorkflowCommands/*.md` marker is `<!-- agent-hq v5 -->`;
-  `Installer.CommandVersion` and `WorkflowSync.CommandVersion` are `"5"`. Tests assert every
-  marker starts with the configured version, so bump all files together.
-- `done.md` and `WorkflowCommands/done.md` require non-empty `User impact:` and `Origin:` in the
-  header before close (engineering-only uses `No user impact — engineering only`); the hub
-  refuses otherwise and the template says to fix the header and retry. `WorkflowCommands/done.md`
-  says `/plan:done` does not move the hub (step 7.1 closes verified→done with facts);
-  `Commands/done.md` documents the space form as the explicit no-facts fallback.
-- Native done facts (`landedSha`/`deployedSha`/`deployRunId`/`verifiedBy`/`verifiedAt`/`doneAt`)
-  are passed on the transition that enters `done` (`update_plan_status`,
-  `record_plan_outcome(status: "done")`, `close_archived_plan`). A later
-  `record_plan_outcome` on an already-done plan is the flagged backfill exception.
-- `verify.md`/`pass.md` pass `verifiedBy`/`verifiedAt` in the transition entering `verified`
-  where known; the bare hook-fed `/plan pass` carries none. Write-up tokens stay as documented
-  (`FEATURE_WRITEUP: published id=… link=…` / `sent link=…` / `skip reason=…`); the hub records
-  `capture-unreachable` and missing write-ups as evidence gaps at done time.
+- Every `Commands/*.md` and `WorkflowCommands/*.md` marker is `<!-- agent-hq v6 -->`;
+  `Installer.CommandVersion` and `WorkflowSync.CommandVersion` are `"6"`.
+- `done` templates require the write-up send/skip token; the header must carry non-empty `Summary:`,
+  `User impact:` and `Origin:` (engineering-only uses `No user impact — engineering only`).
+- Verify evidence is the receipt flags (`--criterion`, `--mutation`, `--verifier`, `--verdict pass`,
+  `--writeup "sent: <link>"|"skip: <reason>"`, `--sod`, `--implemented-by`, optional `--repair`);
+  `verify-failed` uses `--failed` repeatable, not `--criterion`.
+- Done evidence is the receipt chain: land auto-records `landed` (exit 21 prints the strict
+  `record-landed ... --base ...` recovery + land re-run; `content-identity-changed` re-verifies;
+  `no-receipts` is unbaselined; manual `record landed --classification` only for actor-less/legacy
+  land), `record deployed` (`--result`, `--run`/`--probe` for green), store-close, and
+  `record archived` (engine moves the plan; no manual `git mv`, never a pre-written `Status:`).
+  Do not archive before deploy until the deploy-fact actor is proven.
+- Legacy hub MCP calls are never the transition or evidence; where a repo's plan workflow includes
+  a labelled legacy board refresh, the prompt points to it after the receipt.
 
 ## The installer
 
-1. Copies `Commands/*.md` from `AppContext.BaseDirectory/Commands` to `~/.zcode/commands/plan/`
+1. Removes Agent HQ's managed `hooks.UserPromptSubmit` entry from `~/.zcode/settings.json` **before**
+   copying the command pack, matching a command whose URL targets `/hooks/zcode/prompts` as a whole
+   path segment (so an unrelated similar URL is preserved). It never adds a hook, never creates
+   `settings.json` just to hold one, and writes the file only when an entry was removed. Unrelated
+   keys, hooks, and user hook entries are preserved. The `/hooks/zcode/prompts` endpoint and
+   `HookFeedService` stay dormant until Phase 3 removes them.
+2. Copies `Commands/*.md` from `AppContext.BaseDirectory/Commands` to `~/.zcode/commands/plan/`
    (user scope, so the commands exist in every project). Writes only when the destination is absent,
    carries a marker, or is a legacy-name file whose body is unchanged.
-2. Merges the hook into `~/.zcode/settings.json` under `hooks.UserPromptSubmit`. The entry is
-   identified by its exact command string; re-running is a no-op. Unrelated keys and hooks are
-   preserved — the merge must never rewrite the whole file from a partial parse. `|| true` at the
-   end of the command guarantees a stopped Agent HQ never blocks prompting.
 3. Appends the `<!-- agent-hq -->` section to the repository's `AGENTS.md`, once.
 
 **That snippet is shipped in two places** — `Installer.cs` and this repository's root `AGENTS.md`
@@ -103,6 +134,14 @@ This is the one place besides the deploy script where the old name is allowed to
 
 ## Testing
 
-`InstallerTests` runs the installer against a fake `HOME` twice: the second run must change nothing,
-`settings.json` must keep unrelated keys, and edited templates must be preserved. Any new install
-behaviour needs a case there.
+- `InstallerTests`: command pack installed with v6 markers; no hook added and no `settings.json`
+  created when absent; an existing managed hook entry removed while unrelated keys/hooks/user hook
+  entries survive (including a merely similar URL); unrelated settings are not rewritten; second
+  run is a no-op; edited templates preserved; legacy marker upgrade.
+- `WorkflowSyncTests`: generic install/upgrade/idempotence; fork-marked packs refused with exit 1
+  and no writes, even with `--force` (the sync-guard mutation check: remove the guard and the
+  force-refusal test fails because the generic pack overwrites the fork).
+- `PlanPromptContractTests`: pins the 20 templates' marker/frontmatter/$ARGUMENTS conventions,
+  shared receipt preamble + fallback, per-stage flags/evidence, `next`-before-receipt ordering, and
+  forbidden stale hub-authority/hook/watcher/typing claims.
+Any new install, sync, or prompt-contract behaviour needs a case there.

@@ -1,72 +1,75 @@
-<!-- agent-hq v5 -->
+<!-- agent-hq v6 -->
 ---
 name: plan:review
-description: Review the plan — hunt gaps, inconsistencies and trip hazards, rewrite it with fixes
+description: Review the plan — hunt gaps, inconsistencies and trip hazards, rewrite it with fixes, record `reviewed`
 argument-hint: [plan path or name]
 ---
 
 # /plan:review — harden the plan
 
-The plan's canonical copy lives ON MAIN at `docs/plans/<name>.md` (header
-block carries `Worktree:` / `Branch:` / `Started:`). Review edits that copy;
-the worktree holds code only — never write the plan inside the worktree.
-Status lives in Agent HQ — never write a `Status:` line into the file.
+Review this plan: $ARGUMENTS.
 
-Typing `/plan:review <file>` already recorded `refining → in_review`.
+## Receipt contract
 
-## 1. Pick the target
-- `$ARGUMENTS` contains `/` or ends `.md` → it is a path; plan name is the
-  basename without `.md`. Otherwise it is the name directly.
-- No argument: scan main's `docs/plans/*.md` (NOT `done/`) for files with a
-  `Worktree:` header — those are this flow's in-flight plans. Exactly one →
-  use it. Several → list them (name · hub status · title) and ask. None →
-  suggest /plan:start.
-- Cross-check with the git-worktrees `worktrees_list` tool: a `plan:` task
-  with no matching main plan file is an orphaned worktree — flag it, do not
-  adopt it silently.
+Run `scripts/nastv-plan-state.sh next <plan>` first. `NEXT GATE` is authoritative;
+follow its `WORK:` / `RECORD:` / `WAIT:` / `ALT:` / `ADMIN:` lines. Do not do work ahead
+of the gate and do not record a stage the gate did not name. Work first, then record with
+the printed `RECORD:` and real evidence. A missed receipt is recorded late from the printed
+command; receipts are idempotent — never hand-write `.state/<Plan-Id>.jsonl` and never
+fabricate evidence. When `WAIT:` is printed, resolve the linked record and run the printed
+`unblocked` or `reactivated`; never stage work or use an override while a wait is open.
+Never write a `Status:` line; the engine sets the mechanical `Status:` only when it archives
+the plan. The receipt ledger on main is the authority; Agent HQ remains the board until the
+Phase 3 projection. Any hub section is transitional and labelled “Legacy board refresh
+(Phase 2)”; it is never the transition. Typing this prompt records nothing; the receipt does.
 
-## 2. Load context
-- Read the plan file from main — missing or unreadable: stop and report, do
-  not scan for substitutes. Check the plan's status in Agent HQ (hub, MCP
-  `get_overview`) so you review the state the hub says it is in.
-- From the header's `Worktree:` name, call `worktrees_status`: recent commits
-  and dirty state show how much implementation already exists — review against
-  that reality, not a blank slate.
-- If the header names a worktree that no longer exists, say so explicitly:
-  the plan survived on main — that is the design — but re-creating the
-  worktree is the user's call, not yours.
+If this repository has no `scripts/nastv-plan-state.sh`, the receipt path is unavailable:
+follow that repository's AGENTS.md and plan command docs and its documented board path; never
+write hub state directly.
 
-## 3. Hunt
-Read as a skeptical junior dev about to implement this. Check, in order:
-- **Gaps** — unstated prerequisites, missing steps, files or APIs the plan
-  names that do not exist (verify with quick greps; a plan referencing a
-  nonexistent file is the classic trip hazard), unowned edge cases.
-- **Inconsistencies** — sections that contradict each other; plan vs repo
-  reality (naming, paths, current behavior).
-- **Ambiguity** — any instruction readable two ways; vague quantifiers
-  ("some", "handle errors", "etc."); undefined terms.
-- **Repo trip hazards** — the cross-cutting AGENTS.md rules and the relevant
-  `AGENTS.{feature}.md` for every area the plan touches; read the
-  repository's `docs/plans/lessons.md` and check the plan against every
-  relevant lesson.
-- **Verification** — the plan must state how to prove done: a
-  **Verification Criteria** section listing the checks (tests to run,
-  device/browser checks, live-verification steps) that /plan:verify and
-  /plan:done will audit. If it does not exist, write it.
+This command does the review work and records the `reviewed` receipt. Typing `/plan:review`
+records nothing; the receipt does.
 
-## 4. Rewrite — on main
-Apply every fix directly in the main checkout's plan file, preserving its
-structure and header block. Questions you cannot settle from the repo or the
-conversation go in an explicit **Open questions** section — ask them now (they
-block implementation), do not guess.
-Commit locally with an explicit pathspec, never push:
-`git -C <main> commit -m "plan: <name> — review, <one-line summary>" -- docs/plans/<name>.md`
+## 1. Pick the target and load context
+
+Resolve the plan name or path against main's `docs/plans/`. The plan's canonical copy lives ON
+MAIN; review edits that copy through the repository's docs lane — never write the plan inside the
+worktree and never leave plan edits as local-only commits. Read the plan from main, AGENTS.md,
+`docs/plans/lessons.md`, and the relevant code. Run in a different session than the one that ran
+`/plan start`.
+
+## 2. Review and rewrite
+
+Hunt gaps, inconsistencies, ambiguities, and trip hazards for a junior implementer who has no
+context beyond the plan and the repository. List findings explicitly and append them to the plan's
+Status Log so each is addressed; apply the fixes and rewrite the plan through the docs lane. Check
+the plan against every relevant lesson. Keep the header and report metadata current and the
+Verification Criteria concrete and testable.
+
+## 3. Verdict
+
+Conclude with a verdict: `approved` (ready for `/plan implement`), or `needs-author` (refine or
+sendback, then re-review). A `needs-author` verdict records no `reviewed` receipt.
+
+## 4. Record `reviewed`
+
+After the review edits land on main, run `scripts/nastv-plan-state.sh next <plan>` and use the
+printed `RECORD:`. The normal form is:
+
+`record reviewed <plan> --reviewer "<reviewer>" --note "<review note>" --verdict approved`
+
+The receipt binds the reviewed contract; if the contract changes, re-review and re-record it.
+`next` keeps naming `reviewed` until a later approved review.
+
+## Legacy board refresh (Phase 2; removed when the projection lands)
+
+If the repository's plan workflow includes a labelled legacy board refresh, perform it after the
+receipt exactly as that workflow describes. It is board bookkeeping for the Agent HQ UI only —
+never the transition and never evidence; a hub error does not undo the receipt. Do not add
+hub-only transitions.
 
 ## 5. Report
-- findings applied: N, grouped by class (gap / inconsistency / ambiguity /
-  hazard / verification)
-- open questions for the user, if any — verbatim, blocking
-- code-side snapshot from `worktrees_status`: commits so far, dirty state
-- `Next: /plan implement docs/plans/<name>.md` — ideally a different session
-  from the one that ran /plan:start; the same path handed to a fresh session
-  resumes the work.
+
+findings grouped by class (gap / inconsistency / ambiguity / hazard / verification) · open
+questions for the user, verbatim and blocking · code-side snapshot (commits so far, dirty state) ·
+`Next: /plan implement docs/plans/<name>.md` in a different session.

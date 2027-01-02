@@ -1,155 +1,120 @@
-<!-- agent-hq v5 -->
+<!-- agent-hq v6 -->
 ---
 name: plan:done
-description: Finish a verified plan — audit completeness, archive it, merge the worktree branch, push once, clean up every trace
+description: Finish a verified plan — write-up gate, land, await deploy, record deployed, archive, clean up
 argument-hint: <plan path or name>
 ---
 
 # /plan:done — land the plan
 
-The verify gate's far side: this runs only after verification passed. A plan
-may land as complete, or complete with acknowledged deferrals — never as a
-silent partial. It leaves zero leftovers: worktree gone, branch gone, code on
-main and pushed, plan archived in `docs/plans/done/`.
+Finish this verified plan: $ARGUMENTS.
 
-Typing `/plan:done <file>` does **not** move the hub: the colon form is a
-workflow prompt and HQ stays `verified` until the facts-carrying close at
-step 7.1. If the plan is not `verified`, stop and run /plan:verify first. The
-close records the done facts in the same transition that enters done:
-`update_plan_status` (`status: "done"` plus the facts) or `record_plan_outcome`
-(`status: "done"` plus the facts); `close_archived_plan` with the facts is for
-an already-archived file. A bare space-form `/plan done <file>` enters done
-immediately with no facts, so facts added later are the flagged backfill
-exception (`backfill: true`, plan `factsBackfilled: true`) — use the space
-form only as an explicit fallback, and never as the normal workflow close.
+## Receipt contract
 
-## 1. Identify the plan
-- Path-or-name: `/` or `.md` in `$ARGUMENTS` → path, name = basename minus
-  `.md`; otherwise the name. Resolve on main; require the `Worktree:` header.
-  Check the hub: status `verified` → proceed. Anything else → confirm with
-  the user before proceeding (and expect the hub to have flagged it).
+Run `scripts/nastv-plan-state.sh next <plan>` first. `NEXT GATE` is authoritative;
+follow its `WORK:` / `RECORD:` / `WAIT:` / `ALT:` / `ADMIN:` lines. Do not do work ahead
+of the gate and do not record a stage the gate did not name. Work first, then record with
+the printed `RECORD:` and real evidence. A missed receipt is recorded late from the printed
+command; receipts are idempotent — never hand-write `.state/<Plan-Id>.jsonl` and never
+fabricate evidence. When `WAIT:` is printed, resolve the linked record and run the printed
+`unblocked` or `reactivated`; never stage work or use an override while a wait is open.
+Never write a `Status:` line; the engine sets the mechanical `Status:` only when it archives
+the plan. The receipt ledger on main is the authority; Agent HQ remains the board until the
+Phase 3 projection. Any hub section is transitional and labelled “Legacy board refresh
+(Phase 2)”; it is never the transition. Typing this prompt records nothing; the receipt does.
 
-## 1.1 Feature write-up send gate
-Re-read the plan Status Log on main before archive. `/plan:done` refuses close
-unless the log has `FEATURE_WRITEUP: sent link=` or
-`FEATURE_WRITEUP: sent skip reason=`. Prose without those tokens is not the
-send. Do not print a hub token. Do not invent a new publisher. Mail is not
-the send.
+If this repository has no `scripts/nastv-plan-state.sh`, the receipt path is unavailable:
+follow that repository's AGENTS.md and plan command docs and its documented board path; never
+write hub state directly.
 
-- Missing send and missing named skip → stop. Do not archive, land, or close HQ.
-- The log shows `FEATURE_WRITEUP: published` without `FEATURE_WRITEUP: sent link=`
-  → send that already generated `/summary` URL to Andy unsolicited, append
-  `FEATURE_WRITEUP: sent link=<url>`, then continue. A Project worker puts the
-  URL in the coordinator message and requires the coordinator to put that URL
-  in the user-facing Project reply in the same turn. A coordinator-only worker
-  report is not the send.
-- The log shows `FEATURE_WRITEUP: skip reason=` (`not-user-visible`,
-  `tools-missing`, or `capture-unreachable`) without
-  `FEATURE_WRITEUP: sent skip reason=` → send Andy one line that no write-up
-  was published and why, append `FEATURE_WRITEUP: sent skip reason=<same>`,
-  then continue.
-- Done does not recapture, except when the skip token is `capture-unreachable`
-  and the capture surface is reachable again: then record, video-upload,
-  publish, and send as `/plan:verify` §5.1 requires, logging the published and
-  sent tokens, before archive.
-- User-scope `/plan done` carries the same refuse.
+This command does the done work and records the done chain: `landed` (auto-recorded by the land
+actor), `deployed`, and `archived`. Typing `/plan:done` records nothing; the receipt does.
 
-## 2. Pre-flight on main
-- `git status --porcelain` — staged files you did not stage are not yours to
-  commit (shared checkout). Foreign staged content → stop and report.
-- `git fetch origin`, then `git log --oneline origin/main..HEAD`: every local
-  commit must be a `plan: <name> —` commit of THIS plan or explicitly
-  intended. Anything else (another agent's local work) → stop, show the list,
-  coordinate — never sweep silently.
+The verify gate's far side: this runs only after verification passed. A plan may land as complete,
+or complete with acknowledged deferrals — never as a silent partial. It leaves zero leftovers:
+worktree gone, branch gone, code on main and pushed, plan archived in `docs/plans/done/`. Two
+things this command must never do: re-litigate defects verify repaired (those are finished
+evidence), or stop short of the merge and push. Read and execute the repository's `/plan:done`
+workflow (normally `.zcode/commands/plan/done.md`) for the full steps.
 
-## 3. Final commit in the worktree
-Using `git -C "<worktree-path>"` (its index is private to this plan):
-- `git status --porcelain` → review what is uncommitted; eyeball the diff
-  (`git diff --stat`, untracked list) for junk: build outputs, caches,
-  anything secret. Remove/exclude junk, then stage the reviewed remainder
-  (`git add -A` is acceptable INSIDE the worktree, only after this review).
-- Commit with a real message. Nothing left → skip.
-- `git log --oneline main...HEAD` — capture the branch's commit list for the
-  report.
+## 1. Feature write-up send gate
 
-## 4. Audit completeness — the deferral gate
-Build the completion ledger from the plan itself: every commitment (each
-phase, deliverable, Verification Criterion) → implemented / partial / not
-implemented, evidenced against the branch. If a **Verification Evidence**
-section exists (from /plan:verify), cite it per criterion instead of
-re-deriving; spot-check FAIL-adjacent and Deferred items yourself.
-- Everything implemented → done.
-- Gaps exist → write them into the plan as an explicit **Deferred** section,
-  one entry per gap: what was not implemented, why, and what finishing it
-  takes. Present the gap list to the user verbatim and require explicit
-  acknowledgement that each may remain unimplemented.
-- User declines or is unavailable → STOP: report what remains and point back
-  to `/plan implement docs/plans/<name>.md`.
-- Never mark gaps complete without evidence; never bury a gap in prose.
+Refuse close unless the Status Log has `FEATURE_WRITEUP: sent link=` or
+`FEATURE_WRITEUP: sent skip reason=`. Missing send and missing named skip → stop. If the log shows
+`FEATURE_WRITEUP: published` without send, send that already generated `/summary` link unsolicited,
+append `FEATURE_WRITEUP: sent link=`, then continue. If the log shows a named skip
+(`not-user-visible`, `tools-missing`, or `capture-unreachable`) without
+`FEATURE_WRITEUP: sent skip reason=`, send Andy one line that no write-up was published and why,
+log the sent-skip token, then continue. Done does not invent a new publisher or recapture unless
+the skip token is `capture-unreachable` and the surface is reachable again. A Project worker's
+coordinator message is not the send unless the coordinator puts the URL in the user-facing Project
+reply in the same turn. Do not print a hub token.
 
-## 4.1 Refresh report metadata and record done facts
-- Refresh the plan header's `Summary:`, `User impact:` and `Origin:` lines to
-  describe the finished work in one sentence / 1–2 sentences (≤240 / ≤400
-  chars); add any relationship lines if still missing. Commit them on main.
-  The done gate refuses a done transition with an empty `User impact:` or
-  `Origin:` — engineering-only work sets `User impact: No user impact —
-  engineering only`; origin is always required.
-- Record the done-state facts Agent HQ cannot infer (`verifiedBy` /
-  `verifiedAt` / `doneAt` and, where known, `landedSha` (merged),
-  `deployedSha` and `deployRunId` (live)) in the transition that enters done
-  at step 7.1, after the merge and push. The report distinguishes merged
-  (landedSha) from live (deployedSha/deployRunId); never invent a value. Do
-  not use the space-form `/plan done` now: it enters done with no facts, and
-  a facts-only `record_plan_outcome` afterwards is recorded as a flagged
-  backfill (`backfill: true`, plan `factsBackfilled: true`) — the exception,
-  not the default.
+The plan header must also carry non-empty `Summary:`, `User impact:`, and `Origin:`
+(`User impact: No user impact — engineering only` when the work is engineering-only). Refresh the
+header on main through the docs lane before closing if it is missing them.
 
-## 5. Archive the plan on main
-- `git mv docs/plans/<name>.md docs/plans/done/<name>.md` (create `done/`
-  first if absent); commit once with explicit pathspecs covering both paths:
-  `plan: <name> — done, complete` (or `complete with N deferrals`).
-  Agent HQ watches the plans directory and records the archive move itself —
-  the registration re-points to `done/`; nothing else to do.
-- If anything after this step aborts the finish, update the Status Log
-  honestly (commit `plan: <name> — merge pending, conflicts`) before stopping.
+## 2. Completeness audit
 
-## 6. Remove the worktree
-Call the git-worktrees `worktrees_remove` tool with `{name: "<name>"}` —
-after step 3 it is clean, so no force; the branch `zcode/<name>` is kept
-deliberately until the merge lands.
+Audit the plan's Steps, Verification Evidence, and Deferred section. Acknowledge every deferral
+explicitly; a plan lands as complete or complete with acknowledged deferrals only. Do not reopen
+what verification repaired.
 
-## 7. Merge and push — in main
-- `git pull --rebase` (local `plan: <name> —` docs commits rebase cleanly over
-  an advanced origin; if the rebase itself conflicts, stop and report).
-- `git merge zcode/<name>` with message `merge plan: <name> — <title>`.
-  - Clean → continue.
-  - Conflicts → attempt resolution first, using the plan and the branch
-    history as ground truth (the plan file cannot conflict — it never lived
-    in the branch). Test after resolving. If you cannot resolve cleanly:
-    stop, list the conflicted files with each side's intent, and work through
-    them with the user interactively.
-- `git push origin main` — the ONE push: plan commits + merge together.
+## 3. Land the branch
 
-## 7.1 Close the plan in Agent HQ with facts
-The plan is still `verified`: the colon prompt did not move it. Close it now in
-the transition that enters done, with the facts the hub cannot infer:
-`update_plan_status` with `status: "done"` plus `verifiedBy` / `verifiedAt` /
-`doneAt` and `landedSha` (the merge commit on main) and, where known,
-`deployedSha` / `deployRunId`; or `record_plan_outcome` with a `status` of
-`done` plus the same facts. The archived file's `User impact:` / `Origin:`
-header satisfies the done gate (refresh them in step 4.1 if missing, then edit
-the archived copy if it was already moved), and the hub records evidence gaps
-from the archived Status Log. If the hub refuses naming missing metadata, fix
-the header and retry. Do not fall back to the facts-less space form.
+From the plan's workspace, use the repository's land verb (NASTV: `scripts/nastv-land.sh`; otherwise
+the repository's documented land/push path). Do not remove the workspace before land. The land
+actor automatically records the `landed` receipt; do not call `record landed` as the normal path.
+Keep the workspace until after land, and do not archive before deploy.
 
-## 8. Clean up and verify zero leftovers
-- `git branch -d zcode/<name>` — must succeed as merged; if it refuses,
-  investigate, never force-delete blindly.
-- Confirm with `worktrees_list`: no worktree `<name>`. Confirm
-  `git branch --list "zcode/<name>"` is empty.
+- `LAND: plan-receipt=FAILED` / exit 21 means the code IS on main but the receipt was NOT recorded.
+  Run the exact printed strict `record-landed ... --base ...` recovery (it carries `--branch`,
+  `--head`, `--base`, and the real `--classification`), then the printed
+  `bash scripts/nastv-land.sh` re-run to finish shared-checkout reconcile and archived-plan
+  store-close (exit 18 names an open store item). Do not substitute `record landed`; do not re-land
+  code already on main.
+- `plan-receipt=skipped`: follow the printed reason. `content-identity-changed` means the verified
+  content changed — re-verify it; `no-receipts` means the plan is unbaselined (no landed receipt).
+  Do not hand-record `landed` for a skip.
+- Manual fallback only: the separate `record landed <plan> --classification deployable` or
+  `record landed <plan> --classification docs-only` forms are only for an actor-less/legacy land;
+  `next` still prints them. They are not the strict content-identity gate and must not override an
+  actor `FAILED`/skip result.
 
-## 9. Report
-One block: completion outcome (complete / with N acknowledged deferrals, one
-line each mirroring the Deferred section) · commits landed (branch list +
-merge sha) · push sha · plan archived at `docs/plans/done/<name>.md` ·
-leftovers check: worktree gone ✓ branch gone ✓ · hub shows the plan `done`.
+## 4. Deploy and probe
+
+Await the deploy and probe the live surface. `next` should name `deployed`. Record it via the
+printed `RECORD:` — normally `record deployed <plan> --result green --run "<run id>" --probe "<live
+probe result>"`. Green requires a real run and probe; use `--result undeployable-by-design` or
+`--result no-run` only per the real classification. A red or queued deploy gets no `deployed`
+receipt; a quiet stop leaves the plan active and `next` still names `deployed`.
+
+## 5. Store-close and archive
+
+Run the repository's store-close done gate (NASTV: `scripts/nastv-store-close.sh done-gate`), then
+record the archive via `next` and the printed `RECORD:` — normally `record archived <plan>`. This
+is the archive actor: the engine moves the plan to `docs/plans/done/<Plan-Id>.md`, sets the
+mechanical `Status:`, and lands the receipt. Do not hand-write the archive commit or run `git mv`;
+never pre-write `Status:`. The legacy file watcher's archive/done adoption is board bookkeeping,
+never a substitute for this receipt.
+
+## Legacy board refresh (Phase 2; removed when the projection lands)
+
+If the repository's plan workflow includes a labelled legacy board refresh, perform it after the
+receipt exactly as that workflow describes. It is board bookkeeping for the Agent HQ UI only —
+never the transition and never evidence; a hub error does not undo the receipt. Do not add
+hub-only transitions.
+
+## 6. Legacy HQ close and cleanup
+
+Only after the receipt chain is done, close the legacy Agent HQ board as the repository's done
+workflow describes (NASTV: `scripts/nastv-hq-close.sh close`, re-read and fail loudly if the board
+is not `done`). It is transitional bookkeeping, never the transition; do not close it before
+land/deploy/archive. Then remove the worktree and branch; confirm the leftovers are gone.
+
+## 7. Report
+
+One block: completion outcome (complete / with N acknowledged deferrals, one line each) · commits
+landed and push sha · deploy run and probe · receipt chain from `next` (landed, deployed, archived,
+or the real next state) · plan archived at `docs/plans/done/<Plan-Id>.md` · leftover check: worktree
+gone ✓ branch gone ✓ · legacy board closed ✓ · store-close done gate ✓.

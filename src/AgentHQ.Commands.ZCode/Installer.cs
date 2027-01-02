@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace AgentHQ.Commands.ZCode;
 
@@ -7,17 +8,27 @@ namespace AgentHQ.Commands.ZCode;
 /// One-command, idempotent ZCode-side installation: copies the /plan command pack to
 /// ~/.zcode/commands/plan/ (user scope; overwrites only files whose Agent HQ version
 /// marker differs, leaving user-edited files alone — including files installed under the
-/// previous name, which carry an older marker), merges the UserPromptSubmit hook into
-/// ~/.zcode/settings.json (key-based, idempotent), and appends the Agent HQ section to
-/// the repository's AGENTS.md if the marker is absent.
+/// previous name, which carry an older marker), and appends the Agent HQ section to the
+/// repository's AGENTS.md if the marker is absent. It no longer adds the legacy
+/// UserPromptSubmit hook feed; any existing managed Agent HQ hook entry is removed on
+/// install, with all unrelated settings and hooks preserved. The prompt-feed endpoint and
+/// <c>HookFeedService</c> stay dormant until Phase 3 removes them.
 /// </summary>
 public static class Installer
 {
-    public const string CommandVersion = "5";
+    public const string CommandVersion = "6";
+
+    // Agent HQ's old installed hook command posts prompts to this endpoint. Match the
+    // endpoint as a whole path segment so an unrelated hook with a similar URL is preserved.
+    private static readonly Regex ManagedHook = new(@"/hooks/zcode/prompts(?:[?#\s]|$)", RegexOptions.Compiled);
 
     public static int Run(string home, string repo, string port)
     {
         var warnings = new List<string>();
+
+        // 0. Disable the legacy prompt-feed hook before installing the receipt-led prompts:
+        //    remove only Agent HQ's managed entry; never add or re-add it.
+        RemoveManagedPromptHook(home);
 
         // 1. command pack
         var packSrc = Path.Combine(AppContext.BaseDirectory, "Commands");
@@ -52,37 +63,7 @@ public static class Installer
         }
         else warnings.Add($"command pack not found at {packSrc}");
 
-        // 2. hook merge into settings.json
-        var settingsPath = Path.Combine(home, ".zcode", "settings.json");
-        JsonObject settings;
-        if (File.Exists(settingsPath))
-            settings = JsonNode.Parse(File.ReadAllText(settingsPath)) as JsonObject ?? new JsonObject();
-        else
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
-            settings = new JsonObject();
-        }
-
-        var hooks = settings["hooks"] as JsonObject ?? new JsonObject();
-        settings["hooks"] = hooks;
-        var submit = hooks["UserPromptSubmit"] as JsonArray ?? new JsonArray();
-        hooks["UserPromptSubmit"] = submit;
-
-        var hookCommand =
-            $$"""curl -sf -X POST http://127.0.0.1:{{port}}/hooks/zcode/prompts -H 'Content-Type: application/json' -d '{"session_id":"${CLAUDE_SESSION_ID}","prompt":"$PROMPT","cwd":"$CWD"}' || true""";
-        var alreadyPresent = submit.OfType<JsonObject>()
-            .Any(h => h["command"]?.ToString() == hookCommand);
-        if (!alreadyPresent)
-        {
-            submit.Add(new JsonObject
-            {
-                ["matcher"] = "",
-                ["command"] = hookCommand
-            });
-            File.WriteAllText(settingsPath, settings.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        }
-
-        // 3. AGENTS.md snippet
+        // 2. AGENTS.md snippet
         var agentsPath = Path.Combine(repo, "AGENTS.md");
         var snippet = """
 
@@ -103,9 +84,45 @@ public static class Installer
             File.WriteAllText(agentsPath, "# AGENTS" + snippet);
         }
 
-        Console.WriteLine($"Agent HQ ZCode integration installed (commands copied: {copied}, hook port {port}).");
+        Console.WriteLine($"Agent HQ ZCode integration installed (commands copied: {copied}; legacy UserPromptSubmit hook feed disabled).");
         foreach (var w in warnings) Console.WriteLine($"warning: {w}");
         return warnings.Count == 0 ? 0 : 2;
+    }
+
+    /// <summary>True when a hook command targets Agent HQ's legacy prompt-feed endpoint.</summary>
+    internal static bool IsManagedPromptHook(string? command) =>
+        !string.IsNullOrEmpty(command) && ManagedHook.IsMatch(command);
+
+    /// <summary>
+    /// Removes Agent HQ's managed <c>hooks.UserPromptSubmit</c> entry from
+    /// <c>~/.zcode/settings.json</c>, leaving every other key, hook, and user hook entry
+    /// untouched. Writes the file only when an entry was actually removed (so an absent or
+    /// unrelated settings file is never rewritten or created). Returns true when it changed
+    /// the file.
+    /// </summary>
+    internal static bool RemoveManagedPromptHook(string home)
+    {
+        var settingsPath = Path.Combine(home, ".zcode", "settings.json");
+        if (!File.Exists(settingsPath)) return false;
+        if (JsonNode.Parse(File.ReadAllText(settingsPath)) is not JsonObject settings) return false;
+        if (settings["hooks"] is not JsonObject hooks) return false;
+        if (hooks["UserPromptSubmit"] is not JsonArray submit) return false;
+
+        var removed = 0;
+        for (var i = submit.Count - 1; i >= 0; i--)
+        {
+            if (submit[i] is JsonObject entry && IsManagedPromptHook(entry["command"]?.ToString()))
+            {
+                submit.RemoveAt(i);
+                removed++;
+            }
+        }
+        if (removed == 0) return false;
+
+        if (submit.Count == 0) hooks.Remove("UserPromptSubmit");
+        if (hooks.Count == 0) settings.Remove("hooks");
+        File.WriteAllText(settingsPath, settings.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        return true;
     }
 
     /// <summary>True for a file installed before the rename: same marker, previous name.</summary>

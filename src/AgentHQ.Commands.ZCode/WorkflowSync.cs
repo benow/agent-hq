@@ -3,18 +3,22 @@ using System.Text.RegularExpressions;
 namespace AgentHQ.Commands.ZCode;
 
 /// <summary>
-/// Installs the colon workflow command pack (WorkflowCommands/*.md, invoked as
-/// /plan:&lt;verb&gt;) into a repository's project-scope `.zcode/commands/plan/`. The pack is
-/// mastered in this repository — target repositories (including nastv) sync FROM here; this is
-/// the one sync path. The overwrite rules mirror the installer's: a destination carrying our
-/// version marker is upgraded, a file without the marker is treated as user-authored and left
-/// alone unless --force (the documented one-time cutover for repositories whose pack predates
-/// the marker).
+/// Installs the generic colon workflow command pack (WorkflowCommands/*.md, invoked as
+/// /plan:&lt;verb&gt;) into a repository's project-scope `.zcode/commands/plan/`. The overwrite
+/// rules mirror the installer's: a destination carrying our version marker is upgraded, a file
+/// without the marker is treated as user-authored and left alone unless --force (the documented
+/// one-time cutover for repositories whose pack predates the marker).
+///
+/// A repository that owns a repository-specific pack (NASTV) marks its files with the fork marker
+/// <c>&lt;!-- agent-hq-fork &lt;repo&gt; v&lt;N&gt; --&gt;</c>. When any fork-marked file is present,
+/// the whole sync is refused (exit 1) and nothing is written — even with --force. The fork pack is
+/// authoritative there; the generic master must never replace it.
 /// </summary>
 public static class WorkflowSync
 {
-    public const string CommandVersion = "5";
+    public const string CommandVersion = "6";
     private static readonly Regex Marker = new(@"^<!-- agent-hq v(\d+) -->", RegexOptions.Compiled);
+    private static readonly Regex ForkMarker = new(@"^<!-- agent-hq-fork (\S+) v(\d+) -->", RegexOptions.Compiled);
 
     public static int Run(string repo, bool force, string? sourceDir = null)
     {
@@ -26,6 +30,21 @@ public static class WorkflowSync
             return 1;
         }
         var destDir = Path.Combine(repo, ".zcode", "commands", "plan");
+
+        // Repository-specific fork protection: a fork-marked pack is authoritative and is never
+        // overwritten by the generic master, even under --force.
+        if (Directory.Exists(destDir))
+        {
+            var forkFile = Directory.GetFiles(destDir, "*.md")
+                .OrderBy(f => f, StringComparer.Ordinal)
+                .FirstOrDefault(f => ForkMarker.IsMatch(File.ReadAllText(f).TrimStart()));
+            if (forkFile is not null)
+            {
+                Console.Error.WriteLine(
+                    $"refusing to sync workflow commands into {destDir}: {Path.GetFileName(forkFile)} is a repository-specific fork pack (fork marker); it is authoritative and is never replaced by sync-workflow");
+                return 1;
+            }
+        }
         Directory.CreateDirectory(destDir);
 
         var installed = 0;

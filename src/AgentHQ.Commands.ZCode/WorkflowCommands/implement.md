@@ -1,76 +1,81 @@
-<!-- agent-hq v5 -->
+<!-- agent-hq v6 -->
 ---
 name: plan:implement
-description: Implement the plan — all code work in its worktree, self-verify, claim completion with evidence
+description: Implement the plan — code in its worktree, self-verify, record `implementation-started` / `implemented`
 argument-hint: <plan path or name>
 ---
 
 # /plan:implement — build the plan
 
-Two trees, one rule each: CODE happens in the plan's worktree (branch
-`zcode/<name>`); the PLAN happens on main (`docs/plans/<name>.md`, local
-commits, pushed only at /plan:done). You stop before merge — /plan:done is
-the user's gate.
+Implement this plan: $ARGUMENTS.
 
-Typing `/plan:implement <file>` already recorded `in_review → implementing`.
+## Receipt contract
 
-## 1. Identify the plan and check the hub state
-- `$ARGUMENTS` contains `/` or ends `.md` → it is a path; plan name is the
-  basename without `.md`. Otherwise it is the name directly. Resolve against
-  main's `docs/plans/`; the file must carry a `Worktree:` header — no header
-  means a legacy plan outside this flow: say so and stop.
-- Read the plan's status in Agent HQ (hub, MCP `get_overview`). `in_review` →
-  proceed. `implementing` → this is a RESUME: call `worktrees_status` on the
-  header's worktree, read the plan, continue where it leaves off.
-  `refining`/`draft` → review was skipped: warn and get the user's explicit
-  go-ahead first. If Agent HQ does not know the plan at all, register it
-  (hub UI, or the project manager via `submit_plan`) before working.
-- Header names a worktree that no longer exists → stop and report: the plan
-  survived on main; the branch `zcode/<name>` still holds prior code;
-  re-creating the worktree is the user's call.
+Run `scripts/nastv-plan-state.sh next <plan>` first. `NEXT GATE` is authoritative;
+follow its `WORK:` / `RECORD:` / `WAIT:` / `ALT:` / `ADMIN:` lines. Do not do work ahead
+of the gate and do not record a stage the gate did not name. Work first, then record with
+the printed `RECORD:` and real evidence. A missed receipt is recorded late from the printed
+command; receipts are idempotent — never hand-write `.state/<Plan-Id>.jsonl` and never
+fabricate evidence. When `WAIT:` is printed, resolve the linked record and run the printed
+`unblocked` or `reactivated`; never stage work or use an override while a wait is open.
+Never write a `Status:` line; the engine sets the mechanical `Status:` only when it archives
+the plan. The receipt ledger on main is the authority; Agent HQ remains the board until the
+Phase 3 projection. Any hub section is transitional and labelled “Legacy board refresh
+(Phase 2)”; it is never the transition. Typing this prompt records nothing; the receipt does.
 
-## 2. Read before building
-The repository's AGENTS.md cross-cutting rules plus the `AGENTS.{feature}.md`
-for every area the plan touches — before the first edit, not after the first
-bug. Read `docs/plans/lessons.md` and account for each relevant lesson. The
-plan's own trip-hazard notes (from /plan:review) are part of the contract.
+If this repository has no `scripts/nastv-plan-state.sh`, the receipt path is unavailable:
+follow that repository's AGENTS.md and plan command docs and its documented board path; never
+write hub state directly.
 
-## 3. Work contract
-- Do ALL code work inside the worktree: `git -C "<worktree-path>"` and
-  absolute paths for everything. Never modify, commit, or push code in the
-  main checkout.
-- Commit small and often on `zcode/<name>`, explicit pathspecs only, real
-  messages — never a bare commit, never `git add -A`.
-- Tick the plan's Steps checkboxes as you complete them — they are what Agent
-  HQ counts as progress. Record any deviation in the Status Log. Discoveries
-  that change the plan (design pivots, found constraints, settled open
-  questions) update MAIN's plan file with a local pathspec commit. The plan
-  is the record; do not let it drift from reality.
-- Documentation is part of the deliverable: write/update it as the plan's
-  Documentation section specifies, alongside the code.
-- New code logs everything; catches are specific, named, and rethrow or log —
-  never silent.
+This command does the implementation work and records the optional `implementation-started`
+overlay and the `implemented` receipt. Typing `/plan:implement` records nothing; the receipt does.
 
-## 4. Self-verify
-Run what the plan's Verification Criteria call for: the relevant test suites
-per the repo's test bar, typecheck/build, diff eyeball
-(`git -C <worktree> diff main...HEAD --stat` and skim). Fix what your own
-work broke. Report pre-existing failures you choose not to fix, with output —
-never imply green when it is not.
+## 1. Identify and load the contract
 
-## 5. Claim with evidence
-Write the claim into the plan's Status Log on main: summary, commit hashes
-and subjects, tests run with results, documentation updated, lessons consulted
-and how, deviations from the plan. Then the claim itself:
-`/plan implemented docs/plans/<name>.md` (typed by the user, or via the hub) —
-it records `implementing → implemented`, which is what puts the plan in the
-verification queue. Never claim inside this command.
+Resolve the plan on main; read the full plan, AGENTS.md, and `docs/plans/lessons.md`. Account for
+each relevant lesson in your work. Two trees, one rule each: CODE happens in the plan's workspace
+on branch `zcode/<name>`; the PLAN reads/writes happen on main through the repository's docs lane
+— never write the plan inside the worktree.
 
-## 6. Report and stop
-- what was built (files + commits on `zcode/<name>`)
+## 2. Build in the worktree
+
+Implement step by step. Tick Steps checkboxes only for content actually built; record deviations in
+the Status Log. Documentation is part of the deliverable: write/update it as the plan's
+Documentation section specifies, alongside the code. Write and run the tests the plan calls for.
+Stop before merge — verify is the next gate.
+
+## 3. Markers and completion
+
+After `reviewed` and the work branch exists and is pushed, you may record the overlay
+`record implementation-started <plan>` (once per contract/branch; never a substitute for
+`implemented`).
+
+At handoff, after the branch is pushed and the tree is clean, run `next`; when it names
+`implemented`, use the printed `RECORD:`. The normal form is:
+
+`record implemented <plan> --test "<test command>: <result>" --clean-tree clean --implemented-by "<implementer>"`
+
+`--test` is repeatable. The engine refuses failing test text or a dirty-tree claim and checks the
+pushed branch head. There is no separate `/plan implemented` step — this workflow owns the
+implemented receipt; the `implemented` prompt is only a record/recovery alias. On a verify-failed
+return, follow `next`: a new `implemented` is recorded only when `next` names it at the new head.
+If a gate is the only blocker, record a typed `blocked` wait through `next` and the printed
+`RECORD:` (normally `record blocked <plan> --link-type decision|outstanding|dependsOn|external --link "<slug/path/plan>" --reason "<why waiting>" --owner "<who resolves>"`;
+add `--expiry` or `--recheck` as required); never leave it silent or tick unbuilt work. Do not verify
+your own work.
+
+## Legacy board refresh (Phase 2; removed when the projection lands)
+
+If the repository's plan workflow includes a labelled legacy board refresh, perform it after the
+receipt exactly as that workflow describes. It is board bookkeeping for the Agent HQ UI only —
+never the transition and never evidence; a hub error does not undo the receipt. Do not add
+hub-only transitions.
+
+## 4. Report and stop
+
+- what was built (files and commits on `zcode/<name>`)
 - self-verification results (suites, outcomes)
 - what a verifier should run, and anything the user must check by hand
 - anything left open or deferred
-- `Next: /plan verify docs/plans/<name>.md` — in a DIFFERENT session from
-  this one; the session that claims completion cannot verify it (Agent HQ
-  flags that permanently).
+- `Next: /plan verify docs/plans/<name>.md` — in a DIFFERENT session from this one; the verified
+  receipt records separation of duties (`--sod`).

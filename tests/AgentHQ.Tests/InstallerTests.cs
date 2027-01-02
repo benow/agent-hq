@@ -9,6 +9,9 @@ public class InstallerTests : IDisposable
     private readonly string _home = Path.Combine(Path.GetTempPath(), "agenthq-home-" + Guid.NewGuid().ToString("N"));
     private readonly string _repo = Path.Combine(Path.GetTempPath(), "agenthq-repo-" + Guid.NewGuid().ToString("N"));
 
+    private static readonly string ManagedHookCommand =
+        """curl -sf -X POST http://127.0.0.1:5317/hooks/zcode/prompts -H 'Content-Type: application/json' -d '{"session_id":"${CLAUDE_SESSION_ID}","prompt":"$PROMPT","cwd":"$CWD"}' || true""";
+
     public InstallerTests()
     {
         Directory.CreateDirectory(Path.Combine(_home, ".zcode"));
@@ -22,8 +25,9 @@ public class InstallerTests : IDisposable
     }
 
     [Fact]
-    public void InstallsCommandsHookAndAgentsSnippet()
+    public void InstallsCommandsAndAgentsSnippet_WithoutAddingHook()
     {
+        var settingsPath = Path.Combine(_home, ".zcode", "settings.json");
         var exit = Installer.Run(_home, _repo, "5317");
         Assert.Equal(0, exit);
 
@@ -32,22 +36,117 @@ public class InstallerTests : IDisposable
         // The marker is the installer's own version (bump both together, per the commands
         // feature file): every shipped template must carry the current one.
         var marker = $"<!-- agent-hq v{Installer.CommandVersion} -->";
+        Assert.Equal("6", Installer.CommandVersion);
         foreach (var file in commands)
             Assert.StartsWith(marker, File.ReadAllText(file));
 
-        var settings = JsonDocument.Parse(File.ReadAllText(Path.Combine(_home, ".zcode", "settings.json")));
-        var cmd = settings.RootElement.GetProperty("hooks").GetProperty("UserPromptSubmit")[0]
-            .GetProperty("command").GetString()!;
-        Assert.Contains("http://127.0.0.1:5317/hooks/zcode/prompts", cmd);
-        Assert.Contains("${CLAUDE_SESSION_ID}", cmd);
-        Assert.EndsWith("|| true", cmd);
-
+        // The legacy prompt-feed hook must not be added, nor a settings.json created just to
+        // hold it. The endpoint/service code lives on for Phase 3 removal.
+        Assert.False(File.Exists(settingsPath), "installer must not create settings.json just to add a hook");
         Assert.Contains("<!-- agent-hq -->", File.ReadAllText(Path.Combine(_repo, "AGENTS.md")));
+    }
+
+    [Fact]
+    public void RemovesManagedHook_AndPreservesUnrelatedSettingsKeysAndHooks()
+    {
+        var settingsPath = Path.Combine(_home, ".zcode", "settings.json");
+        File.WriteAllText(settingsPath, JsonSerializer.Serialize(new
+        {
+            theme = "dark",
+            nested = new { a = 1 },
+            hooks = new
+            {
+                Stop = new[] { new { command = "echo bye" } },
+                UserPromptSubmit = new object[]
+                {
+                    new { matcher = "", command = ManagedHookCommand },
+                    new { matcher = "", command = "echo my own prompt hook" }
+                }
+            }
+        }));
+
+        Installer.Run(_home, _repo, "5317");
+
+        var doc = JsonDocument.Parse(File.ReadAllText(settingsPath));
+        Assert.Equal("dark", doc.RootElement.GetProperty("theme").GetString());
+        Assert.Equal(1, doc.RootElement.GetProperty("nested").GetProperty("a").GetInt32());
+        Assert.Equal("echo bye", doc.RootElement.GetProperty("hooks").GetProperty("Stop")[0]
+            .GetProperty("command").GetString());
+        var submit = doc.RootElement.GetProperty("hooks").GetProperty("UserPromptSubmit").EnumerateArray().ToList();
+        Assert.Single(submit);
+        Assert.Equal("echo my own prompt hook", submit[0].GetProperty("command").GetString());
+        Assert.DoesNotContain(ManagedHookCommand, File.ReadAllText(settingsPath));
+    }
+
+    [Fact]
+    public void RemovesManagedHookWhenItIsTheOnlyHookEntry()
+    {
+        var settingsPath = Path.Combine(_home, ".zcode", "settings.json");
+        File.WriteAllText(settingsPath, JsonSerializer.Serialize(new
+        {
+            hooks = new
+            {
+                UserPromptSubmit = new[] { new { matcher = "", command = ManagedHookCommand } }
+            }
+        }));
+
+        Installer.Run(_home, _repo, "5317");
+
+        var doc = JsonDocument.Parse(File.ReadAllText(settingsPath));
+        Assert.False(doc.RootElement.TryGetProperty("hooks", out _));
+        Assert.DoesNotContain("/hooks/zcode/prompts", File.ReadAllText(settingsPath));
+    }
+
+    [Fact]
+    public void PreservesUnrelatedUserHookThatMerelyContainsSimilarPath()
+    {
+        var settingsPath = Path.Combine(_home, ".zcode", "settings.json");
+        var unrelated = "curl -sf http://127.0.0.1:5317/hooks/zcode/prompts-extra || true";
+        File.WriteAllText(settingsPath, JsonSerializer.Serialize(new
+        {
+            hooks = new
+            {
+                UserPromptSubmit = new[]
+                {
+                    new { matcher = "", command = ManagedHookCommand },
+                    new { matcher = "", command = unrelated }
+                }
+            }
+        }));
+
+        Installer.Run(_home, _repo, "5317");
+
+        var doc = JsonDocument.Parse(File.ReadAllText(settingsPath));
+        var submit = doc.RootElement.GetProperty("hooks").GetProperty("UserPromptSubmit").EnumerateArray().ToList();
+        Assert.Single(submit);
+        Assert.Equal(unrelated, submit[0].GetProperty("command").GetString());
+    }
+
+    [Fact]
+    public void ExistingSettingsWithoutManagedHookIsNotRewritten()
+    {
+        var settingsPath = Path.Combine(_home, ".zcode", "settings.json");
+        var original = "{\n  \"theme\": \"dark\",\n  \"hooks\": {\"Stop\": [{\"command\": \"echo bye\"}]}\n}";
+        File.WriteAllText(settingsPath, original);
+
+        Installer.Run(_home, _repo, "5317");
+
+        Assert.Equal(original, File.ReadAllText(settingsPath));
     }
 
     [Fact]
     public void SecondRunChangesNothing()
     {
+        var settingsPath = Path.Combine(_home, ".zcode", "settings.json");
+        File.WriteAllText(settingsPath, JsonSerializer.Serialize(new
+        {
+            theme = "dark",
+            hooks = new
+            {
+                Stop = new[] { new { command = "echo bye" } },
+                UserPromptSubmit = new[] { new { matcher = "", command = ManagedHookCommand } }
+            }
+        }));
         Installer.Run(_home, _repo, "5317");
         var snapshot = Snapshot();
         var agentSnapshot = File.ReadAllText(Path.Combine(_repo, "AGENTS.md"));
@@ -55,20 +154,6 @@ public class InstallerTests : IDisposable
         Installer.Run(_home, _repo, "5317");
         Assert.Equal(snapshot, Snapshot());
         Assert.Equal(agentSnapshot, File.ReadAllText(Path.Combine(_repo, "AGENTS.md")));
-    }
-
-    [Fact]
-    public void MergePreservesUnrelatedSettingsKeys()
-    {
-        File.WriteAllText(Path.Combine(_home, ".zcode", "settings.json"),
-            """{ "theme": "dark", "hooks": { "Stop": [ { "command": "echo bye" } ] }, "nested": { "a": 1 } }""");
-        Installer.Run(_home, _repo, "5317");
-        var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(_home, ".zcode", "settings.json")));
-        Assert.Equal("dark", doc.RootElement.GetProperty("theme").GetString());
-        Assert.Equal(1, doc.RootElement.GetProperty("nested").GetProperty("a").GetInt32());
-        Assert.Equal("echo bye", doc.RootElement.GetProperty("hooks").GetProperty("Stop")[0]
-            .GetProperty("command").GetString());
-        Assert.Single(doc.RootElement.GetProperty("hooks").GetProperty("UserPromptSubmit").EnumerateArray());
     }
 
     [Fact]

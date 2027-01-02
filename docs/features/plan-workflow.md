@@ -1,119 +1,120 @@
 # The plan workflow commands
 
-Agent HQ's `/plan` lifecycle and the worktree-based plan workflow are one mechanism with two
-command surfaces. The **workflow commands** (colon spelling: `/plan:start`) do a phase's work —
-drafting on main, the plan worktree, evidence, archiving. The **state commands** (space
-spelling: `/plan start`) are the hub's state interface, installed everywhere by
-[the ZCode integration](zcode-integration.md). Both spellings are one-to-one: typing either
-moves the hub identically, because the prompt hook parses both and runs the same
-[state machine](plan-lifecycle.md) — **except `/plan:done`**: the colon form is a workflow prompt
-the hook ignores (`matched: false`, no state move). The plan stays `verified` while it is
-audited, archived, merged and pushed, and the close is a facts-carrying `update_plan_status` /
-`record_plan_outcome` transition entering done (or `close_archived_plan` with facts for an
-already-archived inactive row).
+The `/plan` lifecycle has two receipt-led command surfaces. The **workflow commands** (colon
+spelling: `/plan:start`, project scope) do a phase's full work — drafting/adopting on main, the
+plan workspace, evidence, archiving. The **state prompts** (space spelling: `/plan start`,
+installed user scope by [the ZCode integration](zcode-integration.md)) carry the same receipt
+contract. Both surfaces tell the agent to run `scripts/nastv-plan-state.sh next <plan>` first and
+record the printed receipt where the repository has the receipt engine; typing either spelling
+records nothing (the legacy prompt hook feed is disabled in Phase 2b).
+
+In a repository without `scripts/nastv-plan-state.sh`, the prompts' fallback applies: follow that
+repository's AGENTS.md and plan command docs and its documented board path; never write hub state
+directly.
 
 ## The mapping
 
-Each workflow command maps to exactly one state command; the remaining state commands have no
-workflow wrapper and are used directly.
-
-| Workflow command | State command | Hub transition | What the workflow command adds |
+| Workflow command | State prompt | Receipts | What the workflow command adds |
 |---|---|---|---|
-| `/plan:start <name>` | `/plan start <file>` | `submitted → refining` | Drafts the plan on main, creates the namesake worktree (`zcode/<name>`), registers the plan |
-| `/plan:review <file>` | `/plan review <file>` | `refining → in_review` | The adversarial plan review: gaps, inconsistencies, trip hazards, lessons; rewrites on main |
-| `/plan:implement <file>` | `/plan implement <file>` | `in_review → implementing` | The worktree work contract; ends by claiming via `/plan implemented` with evidence |
-| `/plan:verify <file>` | `/plan verify <file>` | `implemented → verifying` | Per-criterion adversarial verification; records `## Verification Evidence`; ends with `/plan pass` or `/plan fail` |
-| `/plan:done <file>` | `/plan done <file>` | none at prompt time; the workflow closes `verified → done` with facts after landing | The completeness audit (deferrals acknowledged, never silent), archive to `docs/plans/done/`, worktree merge/remove, the one push, then a facts-carrying close (`update_plan_status` status done + facts, or `record_plan_outcome` status done + facts) |
-| `/plan:abandon <file>` | `/plan abandon <file>` | any → `abandoned` | Confirmation with the user, the abandonment record, snapshot, worktree/branch removal, archive |
+| `/plan:start <name>` | `/plan start <file>` | `started` | Drafts/adopts the plan on main through the docs lane, creates the namesake workspace on `zcode/<name>`, pushes the branch, records `started` after the facts exist |
+| `/plan:review <file>` | `/plan review <file>` | `reviewed` | The adversarial plan review: gaps, inconsistencies, trip hazards, lessons; rewrites on main; records `reviewed --reviewer --note --verdict approved` (binds the reviewed contract) |
+| `/plan:implement <file>` | `/plan implement <file>` | `implementation-started` (optional), `implemented` | The worktree work contract; ends at handoff with the pushed head, clean tree, tests, and implementer recorded via `record implemented` (no separate `/plan implemented` step) |
+| `/plan:verify <file>` | `/plan verify <file>` | `verification-started`, `verify-failed`, `verified` | Per-criterion adversarial verification with in-pass repair of evident defects, criterion→test map, mutation check, write-up send/skip gate, `--sod`/`--implemented-by`/`--repair` evidence |
+| `/plan:done <file>` | `/plan done <file>` | `landed` (auto by the land actor), `deployed`, `archived` | The completeness audit (deferrals acknowledged, never silent), the write-up send gate, land (`nastv-land.sh` auto-records `landed`), deploy/probe, `record deployed`, store-close, `record archived` (engine moves the plan), legacy HQ close, cleanup |
+| `/plan:abandon <file>` | `/plan abandon <file>` | `abandoned` | Confirmation, the abandonment record, real worktree/branch cleanup, `record abandoned --reason --cleanup`; the engine archives the plan and lands the receipt |
 
-State-only commands: `sendback`, `block`, `unblock`, `defer`, `reactivate`, `implemented`,
-`pass`, `fail`. They are orthogonal to the worktree mechanics and are used as-is in both flows
-(the workflow templates name the moments that call for them).
+Record-only aliases and no-receipt prompts:
 
-## Report evidence at verify and done
+- `/plan sendback` has **no receipt stage**: refine on main through the docs lane and re-review;
+  do not record `reviewed`, and the next `reviewed` receipt moves the plan.
+- `/plan implemented` is a record/recovery alias for the `implemented` gate owned by
+  `/plan implement`; `/plan pass` and `/plan fail` are record aliases for `verified` and
+  `verify-failed` owned by `/plan verify`.
+- `/plan block`, `/plan unblock`, `/plan defer`, `/plan reactivate` carry typed waits
+  (`blocked`/`unblocked`, `deferred`/`reactivated`) with required owners, links, expiries and
+  recheck dates; while `WAIT:` is printed, do no stage work and use no override.
 
-- **Done gate.** Entering `done` requires non-empty `User impact:` and `Origin:` in the plan
-  header; engineering-only work sets `User impact: No user impact — engineering only` (`Origin:`
-  stays required). The `/plan:done` (and `/plan:verify`) templates tell the agent to refresh
-  these header lines before closing; if the hub refuses, fix the header and re-run. The gate
-  applies to the archived copy's header for `close_archived_plan` and to command / manual /
-  reconcile transitions alike.
-- **Native done facts.** Pass `landedSha` / `deployedSha` / `deployRunId` / `verifiedBy` /
-  `verifiedAt` / `doneAt` on the transition that enters `done` (`update_plan_status`,
-  `record_plan_outcome(status: "done")`; `close_archived_plan` with facts covers an
-  already-archived inactive row). The colon-form `/plan:done` hook prompt does not enter done;
-  the bare space-form `/plan done` carries no facts, so facts recorded afterwards with
-  `record_plan_outcome` on the already-done plan are the flagged backfill exception
-  (`backfill: true` on the event/digest, `factsBackfilled` on the plan). Pass `verifiedBy` /
-  `verifiedAt` in the transition entering `verified` where known (`/plan:verify` and
-  `/plan:pass` templates say so); the bare hook-fed `/plan pass` carries none.
-- **Write-up evidence gaps.** The Status Log's `FEATURE_WRITEUP:` tokens are data at done time:
-  `FEATURE_WRITEUP: skip reason=capture-unreachable` records a `writeup-capture-unreachable`
-  gap; no linked write-up and no deliberate skip (`not-user-visible`, `tools-missing`) records
-  `writeup-missing`. The gap rows are exposed on `read_plan`/`list_plans`/`get_overview` and in
-  `get_daily_digest` items plus a top-level flattened `evidenceGaps` list. A deliberate skip, a
-  linked write-up, or a `published`/`sent link=` token produces no gap. The template version
-  marker is `<!-- agent-hq v5 -->` for both the state and workflow command packs.
+## Receipt evidence at verify and done
+
+- **Verify evidence.** `record verification-started <plan> --verifier "<verifier>"` binds the
+  implemented head and opens the repair window. A failure not repaired in pass is
+  `record verify-failed <plan> --failed "<failing criterion/test>" --verifier "<verifier>"`
+  (`--failed` repeatable, **not** `--criterion`; optional `--note`). Passing records
+  `record verified <plan>` with repeatable `--criterion "<criterion → test>"`, `--mutation`,
+  `--verifier`, `--verdict pass`, `--writeup "sent: <link>"` or `"skip: <reason>"`, `--sod
+  "different-actor"` or `"same-actor"`, `--implemented-by`, plus `--repair` when the head was
+  repaired. Bare `--repair`, missing write-up evidence, failing test text, a missing
+  criterion→test map or mutation check, and a dishonest `--sod`/`--implemented-by` are refused. The
+  write-up send gate (`FEATURE_WRITEUP: sent link=` / `sent skip reason=`) is a precondition of
+  `verified`; the named skips are `not-user-visible`, `tools-missing` (only for a feature verified
+  before the write-up tools existed) and `capture-unreachable` (after one logged retry).
+- **Write-up gaps are legacy-board data.** On the legacy Agent HQ board, the Status Log's
+  `FEATURE_WRITEUP:` tokens are still read at done time and exposed as `evidenceGaps`
+  (`writeup-capture-unreachable` / `writeup-missing`). The receipt-led path keeps the same token
+  rules as the gate; the tokens are evidence, never a substitute for the receipt.
+- **Done evidence.** The plan header must carry non-empty `Summary:`, `User impact:` and `Origin:`
+  (`User impact: No user impact — engineering only` for engineering-only work). The land actor
+  automatically records `landed`; an exit-21/`plan-receipt=FAILED` result prints the strict
+  `record-landed ... --base ...` recovery and the land re-run, while `content-identity-changed`
+  requires re-verification and `no-receipts` is an unbaselined plan. `record deployed` requires
+  `--result` (`green` needs a real `--run` and `--probe`; `undeployable-by-design`/`no-run` are the
+  real classifications) and `record archived` is the archive actor (the engine moves the plan and
+  sets the mechanical `Status:`; no manual `git mv`, no watcher substitute). **Do not archive
+  before deploy** until the deploy-fact actor is proven. On the legacy Agent HQ board, the done
+  gate still needs `User impact:`/`Origin:`, and facts recorded after a done transition are the
+  flagged backfill exception — but that hub transition is never the receipt.
+- The template version marker is `<!-- agent-hq v6 -->` for both the state and workflow packs.
 
 ## Rules of the unified flow
 
 - **One identifier everywhere.** The plan name is the worktree name, the branch `zcode/<name>`,
-  and the plan file `docs/plans/<name>.md`. The hub slug is derived from the same name, so the
-  plan file, the slug and the worktree all address identically.
-- **The plan lives on main; code lives in the worktree.** Plan files are committed locally on
-  main (pathspec commits, pushed only at `/plan:done`) and never written inside the worktree.
-  For this to work, the repository's `.zcode/worktree.json` must set `"autoSession": false` —
-  an auto-session worktree cannot edit main's plan file.
-- **The hub is the single status authority.** No `Status:` header line is written into the plan
-  file — that was a second state machine. The header block carries mechanical facts
-  (`Worktree:` / `Branch:` / `Started:`) and the author-written **report metadata** lines
-  Agent HQ parses deterministically: `Summary:` (≤240 chars), `User impact:` (≤400),
-  `Origin:` (≤240), optional `Depends on:` / `Supersedes:` / `Superseded by:` (slug or id
-  lists), and `Waiting on: andy|agent|external`. The plan's **title** is its first `# ` H1
-  (falling back to the plan name). No model writes these; empty means the author has not
-  stated them (summary falls back to the terse description extraction; userImpact never does).
-  A document parse updates only fields the document declares, so an explicit metadata write
-  to a field the document does not declare is never reverted. Status is read from Agent HQ
-  (web UI, MCP, or a command's response). Evidence and narrative live in the plan file
-  (Status Log, Verification Evidence, Deferred), exactly as in
-  [the lifecycle](plan-lifecycle.md#how-a-transition-is-recorded).
-- **New plans are registered, not auto-ingested.** `/plan:start` on a brand-new plan does the
-  file and worktree work; Agent HQ records the state once the plan is registered (hub UI or
-  `submit_plan`), then `/plan start docs/plans/<name>.md` records the ownership. A command for
-  an unregistered plan is rejected with a `hook.rejected` event, never silently dropped.
-- **Worktree prompts resolve back to the repository.** Sessions run inside
-  `~/.zcode/worktrees/<repo-directory-name>/<worktree>`; the hook maps that cwd back to the
-  registered repository (override the tree root with `AGENTHQ_WORKTREES_ROOT`).
-- **Archiving is recorded, not lossy.** `/plan:done` and `/plan:abandon` move the plan file to
-  `docs/plans/done/<name>.md`; the plans watcher re-points the registration at the archived
-  copy, so the plan stays addressable by slug and by `done/<name>.md`.
-
-## One plan file format
-
-Header block (worktree facts + `Summary:` / `User impact:` / `Origin:` / relationship lines) · `## Goal` · `## Context` · `## Decision` · `## Steps`
-(checkboxes — these drive hub progress) · `## Dependencies` · `## Verification Criteria` ·
-`## Documentation` · `## Status Log`, with `## Verification Evidence` appended by verification
-and `## Deferred` written at done when gaps were acknowledged. See
-[the lifecycle page](plan-lifecycle.md#anatomy-of-a-plan) for what each section means to the hub.
+  and the plan file `docs/plans/<name>.md` (single-file; multi-file/directory shapes follow the
+  repository's documented plan shape). Commands accept a plan path or name interchangeably.
+- **The plan lives on main; code lives in the worktree.** Plan edits land on main through the
+  repository's docs lane (NASTV: docs-mode workspace + `nastv-land.sh`) — never local-only commits
+  on a shared checkout and never inside the worktree. Code commits live on `zcode/<name>`.
+- **The receipt ledger is the authority; Agent HQ remains the board until the Phase 3 projection.**
+  Never write a `Status:` line into the plan file — the engine sets the mechanical field only when
+  it archives the plan. The header block carries mechanical facts (`Worktree:` / `Branch:` /
+  `Started:`) and the report metadata `Summary:`, `User impact:`, `Origin:`, optional relationship
+  lines, and `Waiting on:`. Any hub section is transitional and labelled **"Legacy board refresh
+  (Phase 2)"**; it is never the transition or evidence, and a hub error never undoes a receipt.
+- **New plans are written first, then recorded.** `/plan:start` lands the plan doc on main and
+  creates/pushes the workspace branch; only then does `next` resolve the plan and `record started`
+  run. A `next` lookup failure before a brand-new plan is landed is expected, not a gate failure.
+  Legacy/unbaselined plans follow a printed `record baseline` action when `next` offers one.
+- **Waits block stage progress.** Create waits through `next`/`record blocked` or `record deferred`
+  with typed links, owner, expiry/recheck dates; resolve the linked record and run the printed
+  `unblocked`/`reactivated`. Nothing stages work or overrides its way past an open wait.
+- **Archiving is recorded, not lossy.** `record archived` and `record abandoned` move the plan to
+  `docs/plans/done/<Plan-Id>.md` through the engine and land the receipt. On the legacy board the
+  plans watcher re-points the registration at the archived copy.
 
 ## Master location and sync
 
-The workflow pack is **mastered in this repository** at
-`src/AgentHQ.Commands.ZCode/WorkflowCommands/`. Target repositories — including the ones the
-flow originated in — sync from here:
+The generic workflow pack is **mastered in this repository** at
+`src/AgentHQ.Commands.ZCode/WorkflowCommands/` (6 files, v6). It is receipt-aware generic guidance,
+not the full NASTV contract. Sync it into a repository that wants the generic colon commands:
 
 ```
 dotnet run --project src/AgentHQ.Api -- sync-workflow --repo <target-repo>
 ```
 
-The verb writes `<target-repo>/.zcode/commands/plan/<verb>.md` (project scope, which is what
-makes the colon spelling). Overwrite rules mirror [the installer](zcode-integration.md): a file
-carrying the `<!-- agent-hq v<N> -->` marker is upgraded; a file without the marker is treated
-as user-authored and left alone (exit code 2, a visible partial install); `--force` overwrites
-regardless — the documented one-time cutover for repositories whose pack predates the marker.
+The verb writes `<target-repo>/.zcode/commands/plan/<verb>.md` (project scope, which is what makes
+the colon spelling). Overwrite rules: a file carrying the `<!-- agent-hq v<N> -->` marker is
+upgraded; a file without the marker is treated as user-authored and left alone (exit code 2, a
+visible partial install); `--force` overwrites an unmarked generic file (not a fork pack).
 Re-running is a no-op.
+
+**A repository-specific fork pack is authoritative and never overwritten.** Mark its files with
+the fork marker on line one, `<!-- agent-hq-fork <repo> v<N> -->` (the NASTV repo pack is
+`<!-- agent-hq-fork nastv v4 -->`). If any destination `.md` carries a fork marker, `sync-workflow`
+refuses the whole sync (exit 1), writes nothing, and **not even `--force` bypasses it**. Never sync
+the generic Agent HQ templates over the NASTV receipt-led pack; the NASTV repo pack is the
+authoritative contract there and has its own repo-specific work (docs lane, `nastv-land.sh`,
+guides, store-close, single-file plans).
 
 ## See also
 
-- [Plan lifecycle](plan-lifecycle.md) — the states, transitions and separation of duties
-- [ZCode integration](zcode-integration.md) — the installer, the state command pack, the hook
+- [Plan lifecycle](plan-lifecycle.md) — the legacy hub states, transitions and separation of duties
+- [ZCode integration](zcode-integration.md) — the installer, the state prompt pack, hook removal

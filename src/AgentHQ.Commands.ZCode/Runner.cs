@@ -1,7 +1,9 @@
 namespace AgentHQ.Commands.ZCode;
 
 /// <summary>CLI surface: `dotnet run --project AgentHQ.Api -- install-zcode [--home DIR] [--port N] [--repo DIR]`
-/// and `sync-workflow [--repo DIR] [--force]` (install the /plan:* workflow pack into a repository).</summary>
+/// (copies the receipt-led /plan prompt pack and removes any managed legacy prompt-feed hook;
+/// --port is accepted for compatibility but no hook is written) and
+/// `sync-workflow [--repo DIR] [--force]` (install the /plan:* workflow pack into a repository).</summary>
 public static class Runner
 {
     public static int Run(string[] args, string zcodeDbPath)

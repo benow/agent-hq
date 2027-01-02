@@ -1,69 +1,77 @@
-<!-- agent-hq v5 -->
+<!-- agent-hq v6 -->
 ---
 name: plan:abandon
-description: Abandon a plan — remove its worktree and branch, archive the plan, keep the record
+description: Abandon a plan — remove its worktree and branch, record `abandoned` (the engine archives and lands the receipt)
 argument-hint: <plan path or name> [reason]
 ---
 
 # /plan:abandon — abandon the plan, keep the record
 
-The plan file on main is durable by design: abandon never deletes it. What
-abandons is the CODE container — worktree and branch — with the plugin's
-snapshot as the safety net for anything uncommitted.
+Abandon this plan: $ARGUMENTS.
 
-Typing `/plan:abandon <file> <reason>` already recorded the abandonment in
-Agent HQ (legal from any state) and kept the reason in the hub history. The
-reason should be restated in the plan's abandonment record.
+## Receipt contract
 
-## 1. Identify the plan
-- Path-or-name: `/` or `.md` in `$ARGUMENTS` → path, name = basename minus
-  `.md`; otherwise the name. Resolve on main; require the `Worktree:` header
-  (a legacy plan is not part of this flow — say so and stop). First word
-  after the file, if any, is the reason.
+Run `scripts/nastv-plan-state.sh next <plan>` first. `NEXT GATE` is authoritative;
+follow its `WORK:` / `RECORD:` / `WAIT:` / `ALT:` / `ADMIN:` lines. Do not do work ahead
+of the gate and do not record a stage the gate did not name. Work first, then record with
+the printed `RECORD:` and real evidence. A missed receipt is recorded late from the printed
+command; receipts are idempotent — never hand-write `.state/<Plan-Id>.jsonl` and never
+fabricate evidence. When `WAIT:` is printed, resolve the linked record and run the printed
+`unblocked` or `reactivated`; never stage work or use an override while a wait is open.
+Never write a `Status:` line; the engine sets the mechanical `Status:` only when it archives
+the plan. The receipt ledger on main is the authority; Agent HQ remains the board until the
+Phase 3 projection. Any hub section is transitional and labelled “Legacy board refresh
+(Phase 2)”; it is never the transition. Typing this prompt records nothing; the receipt does.
 
-## 2. Show what abandoning means — then confirm
-Gather, and show the user before touching anything:
-- worktree state via the git-worktrees `worktrees_status` tool: commits on
-  `zcode/<name>` (`git log --oneline main...HEAD`), dirty file count, size
-- what happens: worktree removed · branch `zcode/<name>` deleted (it is
-  unmerged — this is a force operation) · uncommitted changes auto-snapshotted
-  to a restorable directory by the plugin · plan file KEPT, archived
-- because the branch is deleted, capture the branch's commit list in the
-  plan's abandonment record NOW (step 3) — after deletion it survives only in
-  reflog until GC.
-Require an explicit go from the user. No go → stop, nothing touched.
+If this repository has no `scripts/nastv-plan-state.sh`, the receipt path is unavailable:
+follow that repository's AGENTS.md and plan command docs and its documented board path; never
+write hub state directly.
 
-## 3. Write the abandonment record on main
-Edit `docs/plans/<name>.md` BEFORE the removal (the worktree diff is still
-available as evidence). Append an **Abandoned** section: why it was abandoned,
-what (if anything) was built — the branch commit list verbatim — and what
-reviving the work would take. Commit with an explicit pathspec:
-`git -C <main> commit -m "plan: <name> — abandoned, <one-line reason>" -- docs/plans/<name>.md`
+This command does the abandonment work and records the terminal `abandoned` receipt. Typing
+`/plan:abandon` records nothing; the receipt does.
 
-## 4. Remove the worktree and branch
-Call the git-worktrees `worktrees_remove` tool with
-`{name: "<name>", force: true, deleteBranch: true}` — force is required
-because the branch is unmerged; the plugin still snapshots uncommitted work
-first. On `isError`: show the message and stop — never fall back to raw git
-commands.
-- Worktree already absent (cleanup sweep): skip the tool call; delete the
-  branch directly only if it still exists (`git branch -D zcode/<name>` — the
-  user already confirmed the force semantics in step 2). Run the git-worktrees
-  `worktrees_prune` tool if state entries look stale.
+The plan file on main is durable by design: abandon never deletes it. What abandons is the CODE
+container — worktree and branch — with the plugin's snapshot as the safety net for anything
+uncommitted. Read and execute the repository's `/plan:abandon` workflow (normally
+`.zcode/commands/plan/abandon.md`) for the full steps.
 
-## 5. Archive and commit on main — never push
-- Append the snapshot path (from the remove result) to the Abandoned section.
-- `git mv docs/plans/<name>.md docs/plans/done/<name>.md`, commit once with
-  explicit pathspecs covering both paths. Local commit only: it rides the
-  next push. Do not push, do not fire deploys for an abandonment. Agent HQ
-  records the archive move itself.
+## 1. Identify the plan and show what abandoning means
 
-## 6. Report
-One block:
-- abandoned: worktree removed · branch deleted · snapshot at <path> (if any)
-- plan archived at `docs/plans/done/<name>.md` with the abandonment record
-- hub shows the plan `abandoned` with the reason in its history
-- leftovers check via `worktrees_list` + `git branch --list "zcode/<name>"`:
-  gone ✓
-- `Next:` none — or, if the user signalled a retry intent,
-  `/plan start <new-name>` noting the old plan as prior art.
+Resolve the plan path or name on main. The first word after the plan, if any, is the reason. Gather
+and show the user before touching anything: worktree state (commits on `zcode/<name>`, dirty file
+count, size), what will be removed (worktree, branch), the snapshot path if any, and the archive
+result. Confirm with the user. Legacy plans are allowed: a legacy plan may have no `Worktree:`
+header, and the cleanup fact may truthfully be "no namesake worktree".
+
+## 2. Real cleanup
+
+Do the real cleanup: remove the worktree and delete the branch `zcode/<name>`. Both facts must be
+truthful. Do not run `git mv` or hand-write the archive, and never pre-write `Status:`. There is no
+bypass for code: cleanup is real work.
+
+## 3. Record `abandoned`
+
+Only after the cleanup, run `next` and the printed `RECORD:`. The normal form is:
+
+`record abandoned <plan> --reason "<why>" --cleanup "<worktree/branch cleanup fact>"`
+
+`abandoned` is the terminal transition, legal from any non-terminal state, including legacy
+unbaselined plans (printed as `ALT:`). The engine archives the active plan with `Status: Abandoned`
+and lands the receipt. There is no hub-only abandoned transition.
+
+## Legacy board refresh (Phase 2; removed when the projection lands)
+
+If the repository's plan workflow includes a labelled legacy board refresh, perform it after the
+receipt exactly as that workflow describes. It is board bookkeeping for the Agent HQ UI only —
+never the transition and never evidence; a hub error does not undo the receipt. Do not add
+hub-only transitions.
+
+## 4. Report
+
+- what was removed · snapshot at <path> (if any)
+- plan archived at `docs/plans/done/<Plan-Id>.md` with the abandonment record, engine-owned
+- receipt state from `next` (abandoned/terminal); the legacy board shows abandoned after any
+  labelled refresh
+- leftovers check via the worktree tooling and `git branch --list "zcode/<name>"`: gone ✓
+- `Next:` none — or, if the user signalled a retry intent, `/plan start <new-name>` noting the old
+  plan as prior art.

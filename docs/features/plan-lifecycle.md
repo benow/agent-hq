@@ -4,6 +4,14 @@ A plan is the unit of work in Agent HQ: a markdown file in a repository that mov
 fixed set of states, with every move recorded. This page covers what a plan is, who moves it,
 what each state means, and the rules that keep claims honest.
 
+**Receipt-led repositories (NASTV Phase 2).** Stage state and gates are derived from machine-written
+receipts in `docs/plans/.state/<Plan-Id>.jsonl` on main, recorded through
+`scripts/nastv-plan-state.sh next <plan>` → work → the printed `RECORD:`. The receipt ledger is the
+authority; Agent HQ remains the board until the Phase 3 projection, and the hub state machine and
+writers described on this page are the board path for repositories without the receipt engine and
+for legacy rows. The installed `/plan` prompts are receipt-led (v6), and the legacy prompt hook feed
+is disabled in Phase 2b — see [plan workflow](plan-workflow.md).
+
 ## Anatomy of a plan
 
 Plans live at `docs/plans/<slug>.md` inside the repository they belong to. The file is the
@@ -93,6 +101,10 @@ files (`01-…md`, `02-…md`) sit beside it.
   should track itself.
 
 ## States
+
+On the receipt-led path the stage chain is `started → reviewed → implemented → verified → landed →
+deployed → archived` (plus side receipts and typed waits); the states below are the legacy Agent HQ
+board states, still used where no receipt engine exists.
 
 | State | Meaning | Who usually moves it out |
 |---|---|---|
@@ -249,9 +261,15 @@ never parses prose into decisions.
 
 ### Ways to move a plan
 
+**Receipt-led path.** Stage transitions are receipts in the repository's ledger
+(`scripts/nastv-plan-state.sh record ...`). The table below lists Agent HQ's legacy hub writers,
+which remain until the Phase 3 projection. The ZCode `UserPromptSubmit` hook feed is **disabled in
+Phase 2b**: its installed entry is removed and the installer no longer adds it; the endpoint and
+`HookFeedService` code stay dormant until Phase 3 removes them.
+
 | Path | Used by | Attribution |
 |---|---|---|
-| `POST /hooks/zcode/prompts` — a `/plan` command prompt | Worker agents, via the hook | The agent's session id |
+| `POST /hooks/zcode/prompts` — legacy `/plan` prompt hook feed (**disabled in Phase 2b**; endpoint dormant until Phase 3) | Worker agents, via the old hook | The agent's session id |
 | `POST /plans/{id}/commands` | The browser | `andy` |
 | `PATCH /plans/{id}/status`, MCP `update_plan_status` | The project-manager agent, or recovery | `openclaw` (or the session you name) |
 | `POST /plans/{id}/close-archived`, MCP `close_archived_plan` | Closing a plan whose file is already archived | `openclaw` (or the session you name) |
@@ -306,7 +324,8 @@ stale-no-file abandons have no identifiable successor and stay unlinked.
 
 ### The short-cut entry
 
-`/plan verify` accepts a plan in `implementing` or `fixing` as well as `implemented`. If the
+On the legacy Agent HQ board path (and where the repository has no receipt engine), `/plan verify`
+accepts a plan in `implementing` or `fixing` as well as `implemented`. If the
 plan was not already `implemented`, Agent HQ first records `→ implemented` **attributed to the
 verifying session**, then `→ verifying`. The response includes a warning saying so.
 
@@ -315,9 +334,12 @@ a claim it never made. The history shows exactly who recorded what.
 
 ## Separation of duties
 
-The cardinal rule: **the session that claims `implemented` cannot verify that plan**.
+The cardinal rule: **the session that claims `implemented` cannot verify that plan**. On the
+receipt-led path the `verified` receipt records the honest `--sod` fact (`different-actor` or
+`same-actor`, same-actor flagged) and `--implemented-by`; the Agent HQ session-linked checks below
+are the legacy board behavior.
 
-`/plan implemented` records the claiming session in `implemented_by_session_id`. When a later
+`/plan implemented` (legacy board) records the claiming session in `implemented_by_session_id`. When a later
 `pass` comes from that same session, the transition still happens but:
 
 - the API response carries a warning,
@@ -368,51 +390,49 @@ makes "refining" and "reviewing" two real phases rather than one self-approved p
 
 ## The `/plan` command reference
 
-Every command is a prompt template installed by [the ZCode integration](zcode-integration.md).
-The transition is recorded by Agent HQ when the prompt reaches the hook; the template tells the
-agent what the phase means and how to do the work.
+Every command is a prompt template installed by [the ZCode integration](zcode-integration.md); the
+six colon twins are project-scope workflow commands. The prompts are receipt-led (v6): run
+`scripts/nastv-plan-state.sh next <plan>` first and record the printed receipt where the repository
+has the receipt engine. Typing a prompt records nothing (the legacy hook feed is disabled). The
+receipt commands and evidence flags are the contract; the table below maps each prompt to the
+receipts it owns.
 
-| Command | Transition | Takes a reason | Run it when |
+| Command | Receipts (owned / alias) | Takes a reason | Run it when |
 |---|---|---|---|
-| `/plan start <file>` | `submitted → refining` | — | Taking ownership of a plan's refinement |
-| `/plan review <file>` | `refining → in_review` | — | Reviewing a refined plan (different session from `start`) |
-| `/plan sendback <file> <reason>` | `in_review → refining` | yes | The review found author-level problems |
-| `/plan implement <file>` | `in_review → implementing` | — | Executing an approved plan |
-| `/plan implemented <file>` | `implementing`/`fixing → implemented` | — | Claiming completion **with evidence** in the Status Log |
-| `/plan verify <file>` | `implemented → verifying` (short-cut from `implementing`/`fixing`) | — | Starting adversarial verification. After criteria pass, capture or named-skip the feature write-up and send Andy the generated `/summary` link (or the skip note) before `/plan pass`. |
-| `/plan pass <file>` | `verifying → verified` | — | Every criterion checked ✓, and the Status Log already has the feature write-up send or named-skip send token |
-| `/plan fail <file> <reason>` | `verifying → fixing` | yes | A criterion failed; draft a lesson if foreseeable |
-| `/plan block <file> <reason>` | sets the blocked flag | yes | Something outside your control stops the work |
-| `/plan unblock <file>` | clears the blocked flag | — | Resuming after the obstacle cleared |
-| `/plan defer <file> <reason>` | any → `deferred` | yes | Postponing, with the revival condition recorded |
-| `/plan reactivate <file>` | `deferred → refining` | — | Reviving a deferred plan |
-| `/plan done <file>` | `verified → done` | — | Closing out. Refuse close unless the Status Log has the feature write-up send or named-skip send token, and the plan header has non-empty `User impact:` and `Origin:` (engineering-only uses `No user impact — engineering only`). Native done facts go in the transition entering `done`; a later `record_plan_outcome` is flagged as a backfill. |
-| `/plan abandon <file> <reason>` | any → `abandoned` | yes | Superseded or no longer needed |
+| `/plan start <file>` | `started` | — | A new/adopted plan: plan doc on main via the docs lane, workspace/branch pushed, then record `started`; an already-started refinement needs no new receipt |
+| `/plan review <file>` | `reviewed` (`--reviewer --note --verdict approved`) | — | After review edits land on main; different session from start; binds the reviewed contract |
+| `/plan sendback <file> <reason>` | **none** | yes | Reviewer's concerns: refine on main via the docs lane and re-review; do not record `reviewed` |
+| `/plan implement <file>` | `implementation-started` (optional), `implemented` (`--test --clean-tree clean --implemented-by`) | — | Code in the plan workspace; at handoff after push and clean tree; no separate `/plan implemented` transition |
+| `/plan implemented <file>` | record/recovery alias for `implemented` | — | Only when the work is done and `next` names `implemented`; never record unbuilt work |
+| `/plan verify <file>` | `verification-started`, `verify-failed`, `verified` (`--criterion --mutation --verifier --verdict pass --writeup --sod --implemented-by [--repair]`) | — | Adversarial verification and in-pass repair; different session; write-up send/skip gate before `verified` |
+| `/plan pass <file>` | record alias for `verified` | — | Only when `next` names `verified` and the write-up send/skip token exists |
+| `/plan fail <file> <reason>` | record alias for `verify-failed` | yes | After `verification-started` at the head; `--failed --verifier` (optional `--note`), classify lesson vs novel |
+| `/plan block <file> <reason>` | `blocked` typed wait (`--link-type --link --reason --owner`, `--expiry`/`--recheck`) | yes | Something outside your control stops the work; no stage work while `WAIT:` is open |
+| `/plan unblock <file>` | `unblocked --reason` | — | After the linked record actually resolves; `--repair` only for a false hold/invalid link |
+| `/plan defer <file> <reason>` | `deferred --reason --owner --recheck [--until]` | yes | Postponing, with the revival condition and reactivation owner recorded |
+| `/plan reactivate <file>` | `reactivated --reason` | — | The revival condition holds; follow `next` |
+| `/plan done <file>` | `landed` (auto by the land actor), `deployed`, `archived` | — | Write-up gate; land (`nastv-land.sh` auto-records `landed`; exit-21 `record-landed ... --base ...` recovery or re-verify on `content-identity-changed`); await deploy/probe and `record deployed`; store-close; `record archived` (engine moves the plan); legacy HQ close; cleanup. Do not archive before deploy; no manual `git mv` or pre-written `Status:` |
+| `/plan abandon <file> <reason>` | `abandoned --reason --cleanup` | yes | Real worktree/branch cleanup; legal from any non-terminal state, including legacy unbaselined plans; the engine archives (`Status: Abandoned`) and lands the receipt |
 
-Every command also accepts the colon spelling of its
-[workflow twin](plan-workflow.md) (`/plan:start`, `/plan:review`, `/plan:implement`,
-`/plan:verify`, `/plan:done`, `/plan:abandon`): the two spellings are one-to-one and move the
-hub identically — the colon form carries the worktree workflow, the space form is the state
-interface — **with one exception**: the colon-form `/plan:done <file>` is a workflow prompt
-only; the hook feed ignores it (`matched: false`, no state move), the hub stays `verified` while
-the plan lands/archives, and the close is a facts-carrying `update_plan_status` /
-`record_plan_outcome` transition entering done (or `close_archived_plan` with facts for an
-already-archived inactive row). The space-form `/plan done <file>` remains the explicit
-no-facts state command (a later facts-only outcome is the flagged backfill). When a plan is
-closed it may be archived to `docs/plans/done/<slug>.md`; the plans
-watcher re-points the registration at the archived copy, so closed plans stay addressable by
-slug and by `done/<slug>.md`.
+The colon spelling (`/plan:start`, `/plan:review`, `/plan:implement`, `/plan:verify`,
+`/plan:done`, `/plan:abandon`) is the [workflow twin](plan-workflow.md): it does the phase's work
+and records the same receipts. Neither spelling is hook-driven; the legacy hook feed is disabled,
+so the agent runs `next` and records the receipt. `/plan sendback` has no receipt;
+`/plan implemented`, `/plan pass` and `/plan fail` are record/recovery aliases for gates owned by
+`implement`/`verify`. `record archived` and `record abandoned` are the archive actors: the engine
+moves the plan to `docs/plans/done/<Plan-Id>.md` and sets the mechanical `Status:`. On the legacy
+board, the plans watcher re-points the registration at the archived copy.
 
-The `<file>` argument may be a slug, a path relative to the repository root, or an absolute path.
-It is resolved against the repository derived from the hook's working directory, then — for
-`start` and `implement` — against the calling session's own repository. The working directory
-also resolves when the prompt is typed inside a ZCode worktree
-(`~/.zcode/worktrees/<repo-directory-name>/<worktree>`), which is how the
+On the legacy Agent HQ hook path (disabled in Phase 2b), the `<file>` argument may be a slug, a
+path relative to the repository root, or an absolute path. It is resolved against the repository
+derived from the hook's working directory, then — for `start` and `implement` — against the calling
+session's own repository. The working directory also resolves when the prompt is typed inside a
+ZCode worktree (`~/.zcode/worktrees/<repo-directory-name>/<worktree>`), which is how the
 [worktree plan workflow](plan-workflow.md) addresses its repository.
 
-Two behaviours are worth knowing because they are easy to trip over:
+On the legacy Agent HQ board path, two behaviours are worth knowing because they are easy to trip over:
 
-- **A real file is adopted, not rejected (registration-gap close).** A `/plan` command naming a
+- **A real file is adopted, not rejected (registration-gap close).** On the legacy hook path, a `/plan` command naming a
   markdown file that exists under the repository's plans directory but was never registered
   adopts it first (a `plan.created` event, no history row), then applies the command. A direct
   subdirectory of the plans directory adopts its alphabetically-first markdown (the
@@ -420,8 +440,9 @@ Two behaviours are worth knowing because they are easy to trip over:
   session: a work command links it as always, and a non-work command links it at adoption
   time. What is still rejected with a `hook.rejected` event: a path that does not exist, sits
   outside the plans directory, or is `lessons.md` — never adopted by any path.
-- **The watcher adopts what nobody registered.** A markdown file freshly written under
-  `docs/plans/` with no registered row is adopted by the plan watcher: `lessons.md` never, a
+- **The watcher adopts what nobody registered.** On the legacy board, a markdown file freshly
+  written under `docs/plans/` with no registered row is adopted by the plan watcher (this is board
+  bookkeeping, never a substitute for the `record archived` receipt): `lessons.md` never, a
   file under a `done/` directory registers with status `done` **only when no canonical row
   already owns that slug** — an archive copy of a registered plan is re-pointed (live file
   gone) or left alone (live file still present), never adopted as `{slug}-2`. Timestamps are

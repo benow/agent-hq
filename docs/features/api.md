@@ -536,9 +536,14 @@ See [Events](events.md).
 
 ## Hook feed
 
+**Dormant in the normal path (Phase 2b).** The installed ZCode `UserPromptSubmit` hook entry is
+removed and the installer no longer adds or re-adds it (see
+[the ZCode integration](zcode-integration.md)). The endpoint and `HookFeedService` remain until
+Phase 3 removes them, so the contract below is still the code's behavior if a caller posts.
+
 ### `POST /hooks/zcode/prompts`
 
-Called by the ZCode `UserPromptSubmit` hook for every prompt:
+Called by the legacy ZCode `UserPromptSubmit` hook for every prompt:
 
 ```json
 {"session_id": "ses_…", "prompt": "/plan implemented docs/plans/export-csv.md", "cwd": "/home/me/projects/my-app"}

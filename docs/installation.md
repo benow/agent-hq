@@ -130,13 +130,17 @@ Then [Basic usage](usage.md): register a repository, submit a plan, connect MCP.
 ./scripts/install-zcode-integration.sh --repo /path/to/your/project
 ```
 
-This copies the `/plan` command pack into `~/.zcode/commands/plan/`, merges a `UserPromptSubmit`
-hook into `~/.zcode/settings.json`, and appends a short section to the repository's `AGENTS.md`.
-It is idempotent and never overwrites a command template you have edited.
+This copies the receipt-led `/plan` prompt pack into `~/.zcode/commands/plan/`, removes any legacy
+Agent HQ `UserPromptSubmit` hook entry from `~/.zcode/settings.json` (it never adds one), and
+appends a short section to the repository's `AGENTS.md`. It is idempotent and never overwrites a
+command template you have edited. The prompts tell the agent to run the repository's receipt
+engine (`scripts/nastv-plan-state.sh next <plan>`) and record the printed receipt; typing a prompt
+records nothing. See [the ZCode integration](features/zcode-integration.md) for the hook-feed
+disable and the Phase 3 removal note.
 
-ZCode is optional. Without it, plans, the UI, REST, and MCP still work. You lose automatic
-`/plan` attribution and ZCode session digests (`providerSchema: "missing"`). Other harnesses
-use the UI, REST, and MCP; a second installable adapter is not shipped.
+ZCode is optional. Without it, plans, the UI, REST, and MCP still work — you just lose the installed
+`/plan` prompt pack. Other harnesses use the UI, REST, and MCP; a second installable adapter is not
+shipped.
 
 ### Optional: see it populated without agents
 
